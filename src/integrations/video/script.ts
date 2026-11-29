@@ -1,4 +1,112 @@
-import type { Character, Scene, Script, Series, VideoFormat, VideoJob } from "./types.js";
+import { REALISM_SHORT } from "./realism.js";
+import { briefControls } from "./brief.js";
+import type { Character, Scene, SceneKind, Script, Series, VideoDuration, VideoFormat, VideoJob } from "./types.js";
+
+export const HOOK_WORDS = 14;
+
+/** The first seconds decide whether a viewer stays. */
+export const HOOK_RULE = `- Scene 1, first line: at most ${HOOK_WORDS} words, said in under 3 seconds — a counter-intuitive question, a surprising number, or a misconception the viewer holds. Never a greeting, never an announcement of the topic. Scene 1 always has onScreenText (it shows from second 0).`;
+
+/** Written to be heard: what makes narration sound like a person talking, not a text being read. */
+export const SPOKEN_RULES = `- Write to be heard, not read: sentences of at most ~15 words, one idea each, short and longer ones mixed; talk to the viewer as "bạn"; a concrete everyday example comes before any definition; say numbers the way people say them.
+- No filler: never "Trong video này", "Như chúng ta đã biết", "Hãy cùng tìm hiểu", "vô cùng/cực kỳ quan trọng", "đóng vai trò quan trọng", "có thể nói rằng", greetings, or calls to like and subscribe.
+- Pattern interrupt: every 3–5 seconds something changes — a new fact, a question to the viewer, a contrast, a picture of another kind, or a short on-screen text.`;
+
+const LONG_SENTENCE = 22;
+export const CLICHES = [
+  "trong video này",
+  "trong video hôm nay",
+  "như chúng ta đã biết",
+  "như các bạn đã biết",
+  "hãy cùng tìm hiểu",
+  "cùng tìm hiểu nhé",
+  "hãy cùng khám phá",
+  "vô cùng quan trọng",
+  "cực kỳ quan trọng",
+  "đóng vai trò quan trọng",
+  "có thể nói rằng",
+  "nói một cách đơn giản",
+  "không phải ai cũng biết",
+  "thật thú vị phải không",
+  "đừng quên like",
+  "đăng ký kênh",
+  "chào mừng các bạn",
+];
+const GREETING = /(xin chào|chào (các )?bạn|chào mừng|^hello|hôm nay (chúng ta|mình|tôi) sẽ|trong video (này|hôm nay))/i;
+const words = (t: string) => t.split(/\s+/).filter(Boolean).length;
+
+export interface ScriptIssue {
+  scene: number;
+  text: string;
+}
+
+/** What a script still does wrong against the hook and spoken-language rules, found by code (explainers). */
+export function scriptLint(script: Script): ScriptIssue[] {
+  const issues: ScriptIssue[] = [];
+  const first = script.scenes[0]?.lines[0]?.text ?? "";
+  if (words(first) > HOOK_WORDS) issues.push({ scene: 1, text: `Câu mở đầu dài ${words(first)} từ (nên ≤ ${HOOK_WORDS}, khoảng 3 giây).` });
+  if (GREETING.test(script.scenes[0]?.lines.map((l) => l.text).join(" ") ?? "")) issues.push({ scene: 1, text: "Cảnh 1 chào hỏi hoặc giới thiệu chủ đề thay vì vào thẳng điểm chạm." });
+  if (!script.scenes[0]?.onScreenText) issues.push({ scene: 1, text: "Cảnh 1 chưa có chữ nhấn hiện ngay từ giây đầu." });
+  for (const [i, sc] of script.scenes.entries()) {
+    const text = sc.lines.map((l) => l.text).join(" ");
+    const lower = text.toLowerCase();
+    for (const c of CLICHES) if (lower.includes(c)) issues.push({ scene: i + 1, text: `Cụm sáo rỗng: "${c}".` });
+    for (const sentence of text.split(/(?<=[.!?…])\s+/)) {
+      if (words(sentence) > LONG_SENTENCE) issues.push({ scene: i + 1, text: `Câu dài ${words(sentence)} từ, khó nghe: "${sentence.slice(0, 60)}…"` });
+    }
+  }
+  return issues;
+}
+
+/** Rough timing of the narration, for the retention editor: VieNeu reads ~4.5 syllables (words) a second. */
+export function sceneTiming(script: Script): { scene: number; start: number; end: number }[] {
+  let t = 0;
+  return script.scenes.map((sc, i) => {
+    const sec = sc.lines.reduce((n, l) => n + words(l.text) / 4.5 + 0.3, 0.45);
+    const out = { scene: i + 1, start: Math.round(t * 10) / 10, end: Math.round((t + sec) * 10) / 10 };
+    t += sec;
+    return out;
+  });
+}
+
+/** Claude as a scrolling viewer: where would people leave, and the script fixed there (plus what the checker found). */
+export function polishPrompt(job: VideoJob, script: Script, brief: string, issues: ScriptIssue[]): string {
+  return `SCRIPT POLISH: You are the retention editor of a Vietnamese explainer channel. Read the script below as a viewer scrolling Shorts, Reels or YouTube: at every moment they decide whether to stay.
+Topic: ${job.topic}
+Format: ${lengthOf(job)}
+${briefControls(job, "script")}${job.feedback.length ? `--- Owner's requests (they must stay done) ---\n${job.feedback.map((f) => `- ${f}`).join("\n")}\n` : ""}--- Research brief (the only source of facts) ---
+${brief}
+--- Script (JSON) ---
+${JSON.stringify(script)}
+--- Estimated timing ---
+${sceneTiming(script).map((t) => `Scene ${t.scene}: ${t.start}–${t.end} s`).join("\n")}
+${issues.length ? `--- Problems the checker found (all must be fixed) ---\n${issues.map((x) => `- Scene ${x.scene}: ${x.text}`).join("\n")}\n` : ""}
+Tasks:
+1. Find the drop-off points: a stretch of more than ~5 s without a new fact, a surprise or a change; a slow setup; a definition before an example; a line that only repeats.
+2. Fix them in the script itself: tighten or cut lines, bring the most surprising fact earlier, add a concrete everyday example, break long sentences, add a short onScreenText where the eye needs a change.
+3. Keep every fact as the brief has it: no new claims, numbers or names. Keep the length within ±10 %, the scene order, the "music" line as it is, and each scene's "kind", "visual", "search" and "graphic" unless you merge or remove that scene.
+Rules:
+${HOOK_RULE}
+${SPOKEN_RULES}
+
+Answer in two parts:
+NOTES: up to 6 Vietnamese bullet points — where viewers would leave and what you changed.
+Then exactly one \`\`\`json block: the full revised script in the same JSON shape.`;
+}
+
+export function parsePolish(text: string, speakers?: string[]): { notes: string; script: Script } {
+  const at = text.search(/\`\`\`/);
+  const notes = (at === -1 ? "" : text.slice(0, at)).replace(/^\s*NOTES:\s*/i, "").trim();
+  return { notes, script: parseScript(text, speakers) };
+}
+
+export const SCENE_KINDS: Record<SceneKind, string> = {
+  concept: "Minh hoạ khái niệm",
+  compare: "So sánh / đối chiếu",
+  process: "Sơ đồ / quy trình",
+  example: "Ví dụ thực tế",
+  motion: "Chuyển động thực tế",
+};
 
 /**
  * Prompts and parsing for the writing stages. Gemini researches (explainer)
@@ -7,10 +115,22 @@ import type { Character, Scene, Script, Series, VideoFormat, VideoJob } from "./
  * reward: one clear original angle per video, no mass-produced template text.
  */
 
-const LENGTH: Record<VideoFormat, string> = {
-  short: "SHORT vertical video: 130–170 spoken words in total, 5–9 scenes (about 60 seconds)",
-  long: "LONG horizontal video: 900–1200 spoken words in total, 20–35 scenes (about 6–8 minutes)",
+const FRAME: Record<VideoFormat, string> = { short: "vertical 9:16", long: "horizontal 16:9", square: "square 1:1" };
+
+const SPAN: Record<VideoDuration, string> = {
+  "30s": "about 30 seconds: 65–90 spoken words in total, 3–5 scenes",
+  "60s": "about 60 seconds: 130–170 spoken words in total, 5–9 scenes",
+  "3-5m": "3–5 minutes: 450–750 spoken words in total, 12–22 scenes",
+  "6-8m": "6–8 minutes: 900–1200 spoken words in total, 20–35 scenes",
 };
+
+/** Jobs from before the frame and the length were split: short meant a minute, long 6–8 minutes. */
+export const durationOf = (j: { format: VideoFormat; duration?: VideoDuration }): VideoDuration => j.duration ?? (j.format === "long" ? "6-8m" : "60s");
+
+export const lengthOf = (j: { format: VideoFormat; duration?: VideoDuration }) => `${FRAME[j.format]} video, ${SPAN[durationOf(j)]}`;
+
+/** Scenes a script of this length usually has, before it is written. */
+export const SCENES_GUESS: Record<VideoDuration, number> = { "30s": 4, "60s": 7, "3-5m": 17, "6-8m": 27 };
 
 const SAFETY = [
   "Original work only: no copied text, no existing films' plots or characters, no real people's likeness or names as characters, no brand logos.",
@@ -31,8 +151,8 @@ export function bibleText(s: Series): string {
 export function researchPrompt(job: VideoJob): string {
   return `RESEARCH: You are the research desk of a Vietnamese-language channel (YouTube + Facebook) that explains knowledge.
 Topic: ${job.topic}
-Format: ${LENGTH[job.format]}
-${job.notes ? `Notes from the channel owner: ${job.notes}\n` : ""}
+Format: ${lengthOf(job)}
+${job.notes ? `Notes from the channel owner: ${job.notes}\n` : ""}${briefControls(job, "research")}
 Write a research brief in Vietnamese, plain text, no preamble:
 1. The angle: the one question this video answers and why a viewer would care (a concrete everyday hook, not clickbait).
 2. 6–12 key facts. For each: how certain it is and what kind of source supports it. Mark anything disputed or uncertain. Never invent numbers, dates or quotes.
@@ -49,7 +169,7 @@ ${bibleText(series)}
 ${previous.length ? previous.map((p) => `Episode ${p.episode}: ${p.summary}`).join("\n") : "(none — this is episode 1)"}
 --- This episode ---
 Episode ${job.episode}. ${job.topic ? `The owner's idea for it: ${job.topic}` : "Continue the story naturally from the previous episode."}
-Format: ${LENGTH[job.format]}
+Format: ${lengthOf(job)}
 ${job.notes ? `Notes from the owner: ${job.notes}\n` : ""}
 Write the outline in Vietnamese, plain text, no preamble: a one-line logline; 4–8 beats (who is in each, what changes); the emotional turn; the hook that makes viewers want the next episode.
 Keep every character consistent with the bible and with what already happened.
@@ -60,8 +180,10 @@ export function scriptPrompt(opts: {
   job: VideoJob;
   series?: Series;
   brief: string;
-  imageSource: "ai" | "stock";
+  imageSource: "ai" | "stock" | "mixed";
   previousScript?: Script;
+  /** Extra section before the rules (the collab engine's reviewers' notes). */
+  extra?: string;
 }): string {
   const { job, series, brief, imageSource } = opts;
   const speakers = series ? `"narrator" or exactly one of: ${series.characters.map((c) => JSON.stringify(c.name)).join(", ")}` : `always "narrator"`;
@@ -70,7 +192,15 @@ export function scriptPrompt(opts: {
       ? `2–4 English search words for a stock photo that fits the scene (e.g. "city traffic night"). Stock photos cannot show specific people or diagrams, so pick concrete scenery or objects.`
       : series
         ? `an English image prompt for this scene's single frame: setting, which characters (by name), their pose and expression, camera angle, lighting. Do not describe the characters' looks or the art style — those are added automatically.`
-        : `an English image prompt for one illustrative frame: subject, composition, lighting. No text inside the image.`;
+        : `an English image prompt (40–80 words) for one photographic frame: subject and what they are doing, setting, light source, camera angle. Make it ${REALISM_SHORT}.`;
+  // Explainers label each scene by what its picture does; with mixed sources the label picks the source.
+  const kinds = series
+    ? ""
+    : `\n- kind: what the scene's picture does — "concept" (illustrate an idea), "compare" (two or more things side by side), "process" (a diagram, cause → effect, or steps), "example" (a real-world case or object), "motion" (something that must be seen moving to be understood). Use compare/process wherever the narration compares or lists steps.${
+        imageSource === "mixed"
+          ? `\n- Pictures come from different sources by kind: concept/motion → "visual" is drawn by an image AI; example → "search": 2–4 English words for a real stock photo; compare/process → "graphic": {"title": "...", "items": ["...", "..."]} in Vietnamese, drawn as a motion-graphics diagram (2–5 short items, each at most 8 words; for compare one item per side, e.g. "Pin Li-ion: 250 Wh/kg"). Still give "visual" for every scene (the fallback picture).`
+          : ""
+      }`;
   const revision = opts.previousScript
     ? `\n--- Your previous draft (rewrite it; keep what works) ---\n${JSON.stringify(opts.previousScript)}\n--- Owner's revision requests (every one must be done) ---\n${job.feedback.map((f) => `- ${f}`).join("\n")}\n`
     : job.feedback.length
@@ -79,21 +209,21 @@ export function scriptPrompt(opts: {
   return `VIDEO SCRIPT: Write the final script of one ${series ? `episode (episode ${job.episode}) of an original series` : "explainer video"} for a Vietnamese channel on YouTube and Facebook.
 ${series ? `--- Series bible ---\n${bibleText(series)}\n` : ""}--- ${series ? "Episode outline" : "Research brief"} ---
 ${brief}
-${job.notes ? `--- Notes from the owner ---\n${job.notes}\n` : ""}${revision}
+${job.notes ? `--- Notes from the owner ---\n${job.notes}\n` : ""}${series ? "" : briefControls(job, "script")}${revision}${opts.extra ? `\n${opts.extra}\n` : ""}
 Rules:
-- Length: ${LENGTH[job.format]}.
+- Length: ${lengthOf(job)}.
 - Every spoken line, title, description, tags, thumbnailText, onScreenText and summary in natural spoken Vietnamese. Only "visual" is in English.
-- The first scene opens on the concrete question or conflict within 3 seconds — no greeting, no "xin chào các bạn".
+${series ? '- The first scene opens on the concrete question or conflict within 3 seconds — no greeting, no "xin chào các bạn".' : `${HOOK_RULE}\n${SPOKEN_RULES}`}
 - speaker: ${speakers}.${series ? "" : " Every claim must come from the research brief; say plainly when something is uncertain."}
-- Each scene: 1–4 lines and one picture. visual: ${visual}
-- onScreenText (optional): at most 6 words — a key number or term, not a repeat of the line.
+- Each scene: 1–4 lines and one picture. visual: ${visual}${kinds}
+- onScreenText: the scene's key takeaway shown big on screen, at most 6 words — a number with its unit or a short key phrase (e.g. "3 nguyên lý chính", "Chênh lệch 40%"), never a repeat of the whole line. ${series ? "Optional." : "Give it in at least half of the scenes, and always where a number is said."}
 - title: at most 70 characters, honest — it must not promise what the video does not deliver.
 - description: 2–4 sentences, then 3–5 hashtags on the last line.
 - tags: 5–12 short tags. thumbnailText: at most 5 words, different from the title.
-${series ? '- summary: 2–4 sentences of what happened in this episode, for continuity.\n' : ""}- ${SAFETY}
+${series ? '- summary: 2–4 sentences of what happened in this episode, for continuity.\n' : `- music, in English: the mood and 2–3 instruments of an instrumental background bed, at most 20 words (e.g. "curious and light, soft piano, pizzicato strings, gentle pulse"). ${job.musicMood ? `The owner wants this music: "${job.musicMood}" — write exactly that, in English, adding only instruments if none are named.` : "Fit it to the topic and the audience."}\n`}- ${SAFETY}
 
 Answer with exactly one \`\`\`json block and nothing else:
-{"title": "...", "description": "...", "tags": ["..."], "thumbnailText": "...",${series ? ' "summary": "...",' : ""} "scenes": [{"lines": [{"speaker": "narrator", "text": "..."}], "visual": "...", "onScreenText": "..."}]}`;
+{"title": "...", "description": "...", "tags": ["..."], "thumbnailText": "...",${series ? ' "summary": "...",' : ' "music": "...",'} "scenes": [{"lines": [{"speaker": "narrator", "text": "..."}],${series ? "" : ' "kind": "concept",'} "visual": "...",${imageSource === "mixed" ? ' "search": "...", "graphic": {"title": "...", "items": ["..."]},' : ""} "onScreenText": "..."}]}`;
 }
 
 export function biblePrompt(input: { premise: string; genre: string; style?: string; voices: string[] }): string {
@@ -140,7 +270,16 @@ export function parseScript(text: string, speakers?: string[]): Script {
     }
     const visual = s(sc?.visual);
     if (!visual) throw new Error(`scene ${i + 1} has no "visual"`);
-    return { lines, visual, onScreenText: s(sc?.onScreenText) || undefined };
+    const kind = typeof sc?.kind === "string" && sc.kind in SCENE_KINDS ? (sc.kind as SceneKind) : undefined;
+    const items = Array.isArray(sc?.graphic?.items) ? sc.graphic.items.map(s).filter(Boolean).slice(0, 6) : [];
+    return {
+      lines,
+      visual,
+      onScreenText: s(sc?.onScreenText) || undefined,
+      kind,
+      search: s(sc?.search) || undefined,
+      graphic: items.length ? { title: s(sc.graphic.title), items } : undefined,
+    };
   });
   return {
     title: title.slice(0, 100), // YouTube's limit
@@ -148,6 +287,7 @@ export function parseScript(text: string, speakers?: string[]): Script {
     tags: (Array.isArray(o.tags) ? o.tags : []).map(s).filter(Boolean).slice(0, 15),
     thumbnailText: s(o.thumbnailText) || title.slice(0, 30),
     summary: s(o.summary) || undefined,
+    music: s(o.music).slice(0, 200) || undefined,
     scenes,
   };
 }
@@ -178,9 +318,13 @@ export const mockWriter = {
       thumbnailText: "Bản thử",
       summary: series ? "Nhân vật chính tìm thấy manh mối đầu tiên." : undefined,
       scenes: [
-        { lines: [{ speaker: "narrator", text: `Bạn có biết điều gì đứng sau ${job.topic || "câu chuyện này"} không?` }], visual: "a curious person looking at the night sky", onScreenText: "Câu hỏi" },
-        { lines: [{ speaker: who, text: "Đây là cảnh thứ hai, dùng để kiểm tra giọng đọc và phụ đề." }], visual: "a quiet library with warm light" },
-        { lines: [{ speaker: "narrator", text: "Và đây là cảnh cuối cùng của bản thử." }], visual: "sunrise over a city" },
+        { lines: [{ speaker: "narrator", text: `Bạn có biết điều gì đứng sau ${job.topic || "câu chuyện này"} không?` }], visual: "a curious person looking at the night sky", onScreenText: "Câu hỏi", ...(series ? {} : { kind: "concept" as const }) },
+        {
+          lines: [{ speaker: who, text: "Đây là cảnh thứ hai, dùng để kiểm tra giọng đọc và phụ đề." }],
+          visual: "a quiet library with warm light",
+          ...(series ? {} : { kind: "compare" as const, graphic: { title: "So sánh nhanh", items: ["Cách cũ: 5 bước", "Cách mới: 2 bước"] }, onScreenText: "Nhanh hơn 60%" }),
+        },
+        { lines: [{ speaker: "narrator", text: "Và đây là cảnh cuối cùng của bản thử." }], visual: "sunrise over a city", ...(series ? {} : { kind: "example" as const, search: "city sunrise" }) },
       ],
     };
   },

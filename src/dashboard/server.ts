@@ -32,8 +32,9 @@ const notifier = createMacNotifier();
 
 // One set of agents for the whole process: in particular one Muse MCP
 // server, so there's only ever one Chrome on the Muse profile.
+const agents = buildAgents();
 const company = new Company({
-  agents: buildAgents(),
+  agents,
   pipeline: buildPipelineConfig(),
   settings: buildSchedulerSettings(),
   projectConfig: buildProjectConfigSnapshot,
@@ -43,7 +44,7 @@ const company = new Company({
 });
 
 const contentSeo = process.env.CONTENTSEO_DIR?.trim() ? new ContentSeoService(process.env.CONTENTSEO_DIR.trim()) : undefined;
-const video = new VideoService(buildVideoDeps());
+const video = new VideoService(buildVideoDeps(agents.muse));
 
 const app = express();
 app.disable("x-powered-by");
@@ -132,7 +133,8 @@ contentSeo?.on("change", debounced(300, () => broadcast("contentseo", contentSeo
 video.on("change", debounced(300, () => broadcast("video", video.snapshot())));
 video.on("finished", (job) => {
   const what: Record<string, string> = { script_review: "Kịch bản chờ duyệt", final_review: "Video chờ xem", published: "Đã đăng", failed: "Lỗi" };
-  if (what[job.stage]) notifier?.(`Auto Video · ${what[job.stage]}`, job.script?.title ?? job.topic ?? "");
+  const title = job.script?.title ?? job.topic ?? "";
+  if (what[job.stage]) notifier?.(`Auto Video · ${what[job.stage]}`, job.stage === "failed" && job.error ? `${title} — ${job.error.slice(0, 140)}` : title);
 });
 contentSeo?.on("finished", (run) => {
   const what = { done: "Xong", partial: "Xong một phần", quota: "Dừng vì hết quota Gemini", failed: "Lỗi", stopped: "Đã dừng", running: "" }[run.status as string] ?? run.status;
@@ -260,6 +262,7 @@ app.post("/api/contentseo/check", route(async (_req, res) => ok(res, await needC
 // ---------- Auto Video tab ----------
 app.get("/api/video", (_req, res) => res.json(video.snapshot()));
 app.get("/api/video/voices", route(async (_req, res) => res.json(await video.voices())));
+app.get("/api/video/music", route(async (_req, res) => res.json(await video.musicTracks())));
 app.get("/api/video/file/:kind/:id/:name", (req, res) => {
   const kind = req.params.kind === "series" ? "series" : "job";
   const file = video.filePath(kind, req.params.id, req.params.name);
@@ -276,17 +279,35 @@ app.get("/api/video/lumreels/thumb/:id", route(async (req, res) => {
 app.post("/api/video/voices", express.raw({ type: () => true, limit: "20mb" }), route(async (req, res) => {
   ok(res, await video.addVoice(String(req.query.name ?? ""), req.body as Buffer, String(req.query.ext ?? "").toLowerCase()));
 }));
+app.post("/api/video/voices/remove", route(async (req, res) => ok(res, await video.removeVoice(String(req.body?.name ?? "")))));
+app.post("/api/video/voices/fx", route(async (req, res) => ok(res, { fx: await video.setVoiceFx(String(req.body?.name ?? ""), req.body ?? {}) })));
+app.get("/api/video/voices/preview", route(async (req, res) => res.sendFile(await video.previewVoice(String(req.query.name ?? "")))));
+app.get("/api/video/voices/clip", route(async (req, res) => res.sendFile(await video.voiceClip(String(req.query.name ?? "")))));
+app.get("/api/video/jobs/:id/script.txt", route(async (req, res) => {
+  const { name, text } = video.scriptText(req.params.id);
+  res.attachment(name).type("text/plain; charset=utf-8").send(text);
+}));
+app.get("/api/video/jobs/:id/narration.wav", route(async (req, res) => {
+  const f = await video.narrationFile(req.params.id);
+  res.download(f.path, f.name);
+}));
 app.post("/api/video/explainer", route(async (req, res) => ok(res, { job: await video.createExplainer(req.body ?? {}) })));
 app.post("/api/video/series", route(async (req, res) => ok(res, { series: await video.createSeries(req.body ?? {}) })));
 app.post("/api/video/series/:id", route(async (req, res) => ok(res, { series: await video.updateSeries(req.params.id, req.body ?? {}) })));
 app.post("/api/video/series/:id/portraits", route(async (req, res) => ok(res, { series: await video.makePortraits(req.params.id) })));
 app.post("/api/video/series/:id/episode", route(async (req, res) => ok(res, { job: await video.createEpisode(req.params.id, req.body ?? {}) })));
 app.post("/api/video/jobs/:id/script", route(async (req, res) => ok(res, await video.decideScript(req.params.id, String(req.body?.action), str(req.body?.feedback)))));
+app.post("/api/video/jobs/:id/images", route(async (req, res) => ok(res, await video.decideImages(req.params.id, String(req.body?.action), req.body?.redo))));
 app.post("/api/video/jobs/:id/final", route(async (req, res) => ok(res, await video.decideFinal(req.params.id, String(req.body?.action), str(req.body?.feedback)))));
 app.post("/api/video/jobs/:id/publish", route(async (req, res) =>
   ok(res, await video.publish(req.params.id, { youtube: req.body?.youtube === true, facebook: req.body?.facebook === true, privacy: str(req.body?.privacy) })),
 ));
-app.post("/api/video/jobs/:id/retry", route(async (req, res) => ok(res, await video.retry(req.params.id))));
+app.post("/api/video/jobs/:id/retry", route(async (req, res) => ok(res, await video.retry(req.params.id, req.body?.scene === undefined ? undefined : Number(req.body.scene), str(req.body?.from)))));
+app.post("/api/video/jobs/:id/pause", route(async (req, res) => ok(res, await video.pause(req.params.id))));
+app.post("/api/video/jobs/:id/resume", route(async (req, res) => ok(res, await video.resume(req.params.id))));
+app.post("/api/video/jobs/:id/music", route(async (req, res) => ok(res, await video.setMusicMood(req.params.id, String(req.body?.mood ?? "")))));
+app.post("/api/video/jobs/:id/followup", route(async (req, res) => ok(res, { job: await video.createFollowUp(req.params.id, Number(req.body?.index)) })));
+app.post("/api/video/jobs/:id/seo", route(async (req, res) => ok(res, await video.updateSeo(req.params.id, req.body ?? {}))));
 app.post("/api/video/jobs/:id/stop", route(async (req, res) => ok(res, await video.stop(req.params.id))));
 app.post("/api/video/jobs/:id/remove", route(async (req, res) => ok(res, await video.remove(req.params.id))));
 app.post("/api/video/jobs/:id/stats", route(async (req, res) => ok(res, await video.refreshStats(req.params.id))));

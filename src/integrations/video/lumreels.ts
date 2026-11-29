@@ -1,7 +1,7 @@
 import { spawn, type ChildProcess } from "node:child_process";
 import { mkdir, readFile, writeFile } from "node:fs/promises";
 import path from "node:path";
-import type { Script } from "./types.js";
+import type { Scene, Script } from "./types.js";
 
 /**
  * LumReels (github.com/lumtekvn/lumreels, MIT) as a second way to build an
@@ -157,6 +157,21 @@ export function lumreelsContent(script: Script): string {
   ]
     .join("\n")
     .slice(0, 4000); // LumReels' limit
+}
+
+/** One explainer scene as a short LumReels clip: only the picture is used (muted), over our own voice. */
+export function lumreelsSceneContent(scene: Scene, kindLabel: string): string {
+  const lines = scene.lines.map((l) => l.text.trim()).filter(Boolean);
+  return [
+    `Chỉ MỘT cảnh "${kindLabel}" trong một video giải thích dài hơn: không mở đầu, không kết thúc, không tên kênh, không lời chào — chỉ hình minh hoạ đúng nội dung dưới đây. Chữ và số trên màn hình phải đúng chính tả tiếng Việt.`,
+    scene.graphic ? `Sơ đồ: ${scene.graphic.title}\n${scene.graphic.items.map((t) => `- ${t}`).join("\n")}` : `Hình: ${scene.visual}`,
+    "",
+    "LỜI ĐỌC — đọc NGUYÊN VĂN, đúng thứ tự, không thêm, không bớt:",
+    ...lines.map((t, i) => `${i + 1}. ${t}`),
+    ...(scene.onScreenText ? ["", `Chữ nổi bật trên màn hình: ${scene.onScreenText}`] : []),
+  ]
+    .join("\n")
+    .slice(0, 4000);
 }
 
 /**

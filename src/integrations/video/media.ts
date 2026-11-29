@@ -63,7 +63,8 @@ export function silence(seconds: number, like: Omit<Pcm, "data">): Pcm {
 }
 
 /** Joins clips (same format) with `gapSec` of silence between them; returns where each clip starts. */
-export function concatPcm(clips: Pcm[], gapSec: number): { pcm: Pcm; starts: number[] } {
+/** Joins clips with silence between them: one gap for all, or the gap before each clip (the first is ignored). */
+export function concatPcm(clips: Pcm[], gapSec: number | number[]): { pcm: Pcm; starts: number[] } {
   if (!clips.length) throw new Error("no audio to join");
   const fmt = { sampleRate: clips[0].sampleRate, channels: clips[0].channels, bitsPerSample: clips[0].bitsPerSample };
   for (const c of clips) {
@@ -71,14 +72,14 @@ export function concatPcm(clips: Pcm[], gapSec: number): { pcm: Pcm; starts: num
       throw new Error("audio clips of one scene have different formats");
     }
   }
-  const gap = silence(gapSec, fmt).data;
+  const gapAt = (i: number) => (Array.isArray(gapSec) ? (gapSec[i] ?? 0) : gapSec);
   const parts: Buffer[] = [];
   const starts: number[] = [];
   let t = 0;
   clips.forEach((c, i) => {
-    if (i > 0) {
-      parts.push(gap);
-      t += gapSec;
+    if (i > 0 && gapAt(i) > 0) {
+      parts.push(silence(gapAt(i), fmt).data);
+      t += gapAt(i);
     }
     starts.push(t);
     parts.push(c.data);
@@ -123,28 +124,112 @@ function crc32(buf: Buffer): number {
  * real audio duration. Each line has its own TTS clip, so the line
  * boundaries are exact; only the split inside a line is estimated.
  */
-export function captionChunks(text: string, start: number, duration: number, maxWords = 7): { start: number; end: number; text: string }[] {
-  const words = text.trim().split(/\s+/).filter(Boolean);
-  if (!words.length) return [];
-  const groups: string[] = [];
-  let cur: string[] = [];
-  for (const w of words) {
-    cur.push(w);
-    // Break after punctuation, or when the chunk is full.
-    if (cur.length >= maxWords || /[.,!?;:…]$/.test(w)) {
-      groups.push(cur.join(" "));
-      cur = [];
-    }
-  }
-  if (cur.length) groups.push(cur.join(" "));
-  const total = groups.reduce((n, g) => n + g.length, 0);
+export interface CaptionWord {
+  start: number;
+  end: number;
+  text: string;
+}
+
+export interface Caption {
+  start: number;
+  end: number;
+  text: string;
+  /** Each word's own moment, so the captions can light up the word being said. */
+  words?: CaptionWord[];
+}
+
+/**
+ * Splits the time of a run of words in proportion to how long each takes
+ * to say: a Vietnamese word is one syllable, longer spellings take a little
+ * longer, and punctuation adds the pause after it.
+ */
+function spread(words: string[], start: number, duration: number): CaptionWord[] {
+  const weight = (w: string) => 2 + w.replace(/[^\p{L}\p{N}]/gu, "").length * 0.5 + (/[.!?…]$/.test(w) ? 3 : /[,;:]$/.test(w) ? 2 : 0);
+  const total = words.reduce((n, w) => n + weight(w), 0) || 1;
   let t = start;
-  return groups.map((g) => {
-    const d = (g.length / total) * duration;
-    const out = { start: round(t), end: round(t + d), text: g };
+  return words.map((w) => {
+    const d = (weight(w) / total) * duration;
+    const out = { start: round(t), end: round(t + d), text: w };
     t += d;
     return out;
   });
 }
 
+export function captionChunks(text: string, start: number, duration: number, maxWords = 7): Caption[] {
+  const words = text.trim().split(/\s+/).filter(Boolean);
+  if (!words.length) return [];
+  const groups: string[][] = [];
+  let cur: string[] = [];
+  for (const w of words) {
+    cur.push(w);
+    // Break after punctuation, or when the chunk is full.
+    if (cur.length >= maxWords || /[.,!?;:…]$/.test(w)) {
+      groups.push(cur);
+      cur = [];
+    }
+  }
+  if (cur.length) groups.push(cur);
+  // Chunks and words share one timeline, so a word never lights up outside its chunk.
+  const timed = spread(words, start, duration);
+  let k = 0;
+  return groups.map((g) => {
+    const ws = timed.slice(k, k + g.length);
+    k += g.length;
+    return { start: ws[0].start, end: ws[ws.length - 1].end, text: g.join(" "), words: ws };
+  });
+}
+
+/**
+ * Where the voice really is in a clip: TTS files carry silence at both
+ * ends, and captions timed over the whole file run early and late. 20 ms
+ * windows; voiced = louder than 6 % of the loudest window.
+ */
+export function voicedRange(p: Pcm): { start: number; end: number } {
+  const bytes = p.bitsPerSample / 8;
+  const frame = p.channels * bytes;
+  const win = Math.max(1, Math.round(p.sampleRate * 0.02));
+  const n = Math.floor(p.data.length / frame);
+  if (bytes !== 2 || n < win) return { start: 0, end: n / p.sampleRate };
+  const levels: number[] = [];
+  for (let i = 0; i + win <= n; i += win) {
+    let sum = 0;
+    for (let j = i; j < i + win; j++) {
+      const v = p.data.readInt16LE(j * frame) / 32768;
+      sum += v * v;
+    }
+    levels.push(Math.sqrt(sum / win));
+  }
+  const peak = Math.max(...levels);
+  if (peak < 0.003) return { start: 0, end: n / p.sampleRate };
+  const first = levels.findIndex((l) => l > peak * 0.06);
+  let last = levels.length - 1;
+  while (last > first && levels[last] <= peak * 0.06) last--;
+  return { start: round((first * win) / p.sampleRate), end: round(((last + 1) * win) / p.sampleRate) };
+}
+
 const round = (n: number) => Math.round(n * 1000) / 1000;
+
+/**
+ * A soft whoosh for cuts, synthesised here (filtered noise with a rising
+ * sweep), so the video carries no sound effect that belongs to anyone else.
+ * Seeded: every render gets the same file.
+ */
+export function whooshWav(sampleRate = 44100, seconds = 0.42): Buffer {
+  const n = Math.round(sampleRate * seconds);
+  const data = Buffer.alloc(n * 2);
+  let seed = 7;
+  const rand = () => ((seed = (seed * 1103515245 + 12345) & 0x7fffffff) / 0x7fffffff) * 2 - 1;
+  let low = 0;
+  let band = 0;
+  for (let i = 0; i < n; i++) {
+    const t = i / n;
+    // Rises then falls, a little after the middle, like air passing by.
+    const env = Math.pow(Math.sin(Math.PI * Math.pow(t, 0.8)), 2);
+    const cutoff = 0.02 + 0.18 * t;
+    low += cutoff * (rand() - low);
+    band += 0.5 * (low - band);
+    const v = Math.max(-1, Math.min(1, (low - band) * 4 * env));
+    data.writeInt16LE(Math.round(v * 0.6 * 32767), i * 2);
+  }
+  return encodeWav({ sampleRate, channels: 1, bitsPerSample: 16, data });
+}

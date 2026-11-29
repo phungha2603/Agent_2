@@ -47,7 +47,7 @@ export interface SendOptions {
    * context — the reason a ~4k-token prompt cost ~286k input tokens.
    */
   maxTurns?: number;
-  /** Model for this call only (Claude); unset = the agent's configured model. */
+  /** Model for this call only (Claude, Gemini); unset = the agent's configured model. */
   model?: string;
 }
 

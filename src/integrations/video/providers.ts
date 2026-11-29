@@ -1,5 +1,5 @@
 import { spawn, type ChildProcess } from "node:child_process";
-import { mkdir, readFile, readdir, writeFile } from "node:fs/promises";
+import { mkdir, readFile, readdir, rm, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { HttpStatusError, createKeyPool, withKeyRotation, withRetry } from "../../agents/retry.js";
 import { encodeWav, parseWav, solidPng } from "./media.js";
@@ -17,10 +17,14 @@ export interface Voice {
 export interface TtsProvider {
   readonly kind: "vieneu" | "mock";
   /** Synthesises one line to a WAV file (LINEAR16). */
-  synthesize(text: string, voice: string, outPath: string): Promise<void>;
+  synthesize(text: string, voice: string, outPath: string, opts?: { temperature?: number }): Promise<void>;
   voices(): Promise<Voice[]>;
   /** Registers a cloned voice from a 3–8 s reference clip (VieNeu only). */
   addVoice?(name: string, clip: Buffer, ext: string): Promise<void>;
+  /** Forgets a cloned voice: its clip is deleted; the server drops it on its next restart. */
+  removeVoice?(name: string): Promise<void>;
+  /** The uploaded clip of a cloned voice. */
+  clipPath?(name: string): Promise<string | undefined>;
   close?(): void;
 }
 
@@ -40,6 +44,8 @@ export function createVieneuTts(opts: { baseUrl?: string; dir?: string; voicesDi
   let child: ChildProcess | null = null;
   let starting: Promise<void> | null = null;
   const enrolled = new Set<string>();
+  // Removed this session: the running server still knows them until it restarts.
+  const removed = new Set<string>();
 
   const healthy = () => fetch(`${base}/health`, { signal: AbortSignal.timeout(2000) }).then((r) => r.ok, () => false);
 
@@ -85,29 +91,29 @@ export function createVieneuTts(opts: { baseUrl?: string; dir?: string; voicesDi
     enrolled.add(name);
   }
 
-  async function speak(text: string, voice: string): Promise<Response> {
+  async function speak(text: string, voice: string, temperature?: number): Promise<Response> {
     return fetch(`${base}/v1/audio/speech`, {
       method: "POST",
       headers: { "Content-Type": "application/json", ...auth },
-      body: JSON.stringify({ input: text, voice: voice || undefined, response_format: "wav", sample_rate: 48000 }),
+      body: JSON.stringify({ input: text, voice: voice || undefined, response_format: "wav", sample_rate: 48000, ...(temperature !== undefined ? { temperature } : {}) }),
     });
   }
 
   return {
     kind: "vieneu",
-    async synthesize(text, voice, outPath) {
+    async synthesize(text, voice, outPath, sopts) {
       await ensureServer();
       const clip = voice ? await clipFor(voice) : undefined;
       if (clip && !enrolled.has(voice)) await enroll(voice, await readFile(clip), path.extname(clip).slice(1));
       let res = await withRetry(async () => {
-        const r = await speak(text, voice);
+        const r = await speak(text, voice, sopts?.temperature);
         if (r.status === 429) throw new HttpStatusError(429, "VieNeu đang bận");
         return r;
       });
       if (res.status === 400 && clip) {
         // The server restarted since we enrolled: enroll again, once.
         await enroll(voice, await readFile(clip), path.extname(clip).slice(1));
-        res = await speak(text, voice);
+        res = await speak(text, voice, sopts?.temperature);
       }
       if (!res.ok) throw new Error(`VieNeu lỗi ${res.status}: ${(await res.text()).slice(0, 300)}`);
       // The streamed WAV header claims an unknown length; rewrite it with the real one.
@@ -121,20 +127,28 @@ export function createVieneuTts(opts: { baseUrl?: string; dir?: string; voicesDi
       const res = await fetch(`${base}/v1/voices`, { headers: auth });
       if (!res.ok) throw new Error(`VieNeu voices lỗi ${res.status}`);
       const body = (await res.json()) as { data?: { id: string; gender?: string; description?: string }[] };
-      const preset = (body.data ?? []).map((v) => ({ name: v.id, gender: (v.gender ?? "").toUpperCase(), label: v.description || undefined }));
-      const own = await readdir(opts.voicesDir).catch(() => [] as string[]);
-      const cloned = own
-        .map((f) => f.replace(/\.(wav|mp3|m4a|flac|ogg)$/, ""))
-        .filter((n) => !preset.some((p) => p.name === n))
-        .map((name) => ({ name, gender: "", label: "Giọng nhái" }));
-      return [...cloned, ...preset];
+      const own = new Set((await readdir(opts.voicesDir).catch(() => [] as string[])).filter((f) => /\.(wav|mp3|m4a|flac|ogg)$/.test(f)).map((f) => f.replace(/\.\w+$/, "")));
+      // An enrolled clone is listed by the server too; it is still a clone.
+      const preset = (body.data ?? [])
+        .filter((v) => !own.has(v.id) && !removed.has(v.id))
+        .map((v) => ({ name: v.id, gender: (v.gender ?? "").toUpperCase(), label: v.description || undefined }));
+      return [...[...own].map((name) => ({ name, gender: "", label: "Giọng nhái" })), ...preset];
     },
     async addVoice(name, clip, ext) {
       await ensureServer();
       await enroll(name, clip, ext);
       await mkdir(opts.voicesDir, { recursive: true });
       await writeFile(path.join(opts.voicesDir, `${name}.${ext}`), clip);
+      removed.delete(name);
     },
+    async removeVoice(name) {
+      const clip = await clipFor(name);
+      if (!clip) throw new Error(`"${name}" không phải giọng nhái.`);
+      await rm(clip, { force: true });
+      enrolled.delete(name);
+      removed.add(name);
+    },
+    clipPath: clipFor,
     close() {
       child?.kill("SIGTERM");
     },
@@ -170,7 +184,7 @@ export interface ImageProvider {
   close?(): void;
 }
 
-const ASPECT: Record<VideoFormat, string> = { short: "9:16", long: "16:9" };
+const ASPECT: Record<VideoFormat, string> = { short: "9:16", long: "16:9", square: "1:1" };
 
 /**
  * Gemini native image generation, with reference images passed as inline
@@ -231,7 +245,7 @@ export function createGeminiImages(opts: { apiKeys: string[]; model?: string }):
  * The worker starts on the first image and stops with the dashboard.
  */
 export function createMfluxImages(opts: { python: string; script: string; quantize?: number; steps?: number; size?: Record<VideoFormat, [number, number]> }): ImageProvider {
-  const size = opts.size ?? { long: [1280, 720], short: [720, 1280] };
+  const size = opts.size ?? { long: [1280, 720], short: [720, 1280], square: [1024, 1024] };
   let child: ChildProcess | null = null;
   let ready: Promise<void> | null = null;
   let nextId = 1;
@@ -323,7 +337,7 @@ export function createOpenverseImages(opts: { fetchImpl?: typeof fetch } = {}): 
   return {
     kind: "openverse",
     async generate(query, outPath, { format }) {
-      const params = new URLSearchParams({ q: query, license: "cc0,pdm", aspect_ratio: format === "short" ? "tall" : "wide", page_size: "20", mature: "false" });
+      const params = new URLSearchParams({ q: query, license: "cc0,pdm", aspect_ratio: format === "short" ? "tall" : format === "square" ? "square" : "wide", page_size: "20", mature: "false" });
       const search = async (p: URLSearchParams) => {
         const res = await withRetry(async () => {
           const r = await f(`https://api.openverse.org/v1/images/?${p}`, { headers: { "User-Agent": "auto-video/1.0" } });
@@ -383,7 +397,7 @@ export function createMockImages(): ImageProvider {
     kind: "mock",
     async generate(_prompt, outPath, { format }) {
       await mkdir(path.dirname(outPath), { recursive: true });
-      const [w, h] = format === "short" ? [90, 160] : [160, 90];
+      const [w, h] = format === "short" ? [90, 160] : format === "square" ? [120, 120] : [160, 90];
       await writeFile(outPath, solidPng(w, h, palette[i++ % palette.length]));
       return outPath;
     },

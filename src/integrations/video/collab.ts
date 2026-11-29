@@ -1,0 +1,523 @@
+import type { Agent } from "../../types.js";
+import { MOTION_REALISM, REALISM_AVOID, REALISM_GUIDE, REALISM_STYLE_VI } from "./realism.js";
+import { SHOT_SEC, autoShots, normalizeShots } from "./shots.js";
+import { briefControls } from "./brief.js";
+import { lengthOf, extractJson, parseScript, researchPrompt, scriptPrompt } from "./script.js";
+import type { Script, Shot, VideoFormat, VideoJob } from "./types.js";
+
+/**
+ * The "collab" engine of an explainer: several AIs talk a video through
+ * before the CEO sees it.
+ *
+ *   research  Claude writes the brief → Gemini critiques → Claude answers
+ *             and revises, until Gemini agrees (or the round cap).
+ *   script    Gemini writes the script → Muse critiques → Gemini revises,
+ *             until Muse agrees; then Claude approves it or sends notes back.
+ *   images    Gemini writes one Muse request per scene from Claude's brief.
+ *   motion    Gemini writes one image → video request per approved picture.
+ *   edit      Claude plans the cut (trim, speed, transitions, captions).
+ *
+ * Agreement is read only from a last-line marker (AGREE: YES / VERDICT:
+ * APPROVE), the way verdict.ts reads reviews, so a polite "looks good but…"
+ * never counts as a yes.
+ */
+
+export type CollabWho = "claude" | "gemini" | "muse";
+
+export interface DebateEntry {
+  stage: "research" | "script" | "images" | "motion" | "edit" | "review";
+  who: CollabWho;
+  text: string;
+  at: string;
+}
+
+export interface CollabScene {
+  /** Hash of the scene's lines and visual: a changed scene gets a new picture. */
+  key: string;
+  request?: string;
+  image?: string;
+  /** CEO's note for redrawing this picture. */
+  redo?: string;
+  motion?: string;
+  /** One motion per Muse clip when the scene needs several (the first equals `motion`). */
+  motions?: string[];
+  /** The scene's Muse clips in order; `clip` is them joined (or the only one). */
+  parts?: string[];
+  clip?: string;
+  /** Measured length of `clip`. */
+  clipSec?: number;
+  /** Measured length of each of `parts`. */
+  clipLens?: number[];
+  /** Hash of the picture and motions the clip was made from. */
+  clipKey?: string;
+}
+
+export interface EditPlan {
+  scenes: {
+    shots: Shot[];
+    transition: "cut" | "fade" | "slide" | "zoom";
+    captionPosition: "bottom" | "top";
+    onScreenText?: string;
+    /** Seconds into the scene when onScreenText appears. */
+    textAt?: number;
+    /** Words of the narration the captions highlight. */
+    emphasis?: string[];
+  }[];
+  thumbnail: { scene: number; text: string };
+}
+
+export interface CollabState {
+  researchAgreed?: boolean;
+  researchRounds?: number;
+  scriptAgreed?: boolean;
+  claudeApproved?: boolean;
+  /** Claude's last notes when it never approved within the cap: shown to the CEO. */
+  claudeNotes?: string;
+  style?: string;
+  scenes: CollabScene[];
+  edit?: EditPlan;
+  /** Rounds of the frame review done on the current plan. */
+  reviewRound?: number;
+  debate: DebateEntry[];
+}
+
+export interface CollabCtx {
+  claude: Agent;
+  gemini: Agent;
+  muse: Agent;
+  claudeModel: string;
+  geminiModel: string;
+  /** Cap on critique ↔ revision rounds of one debate. */
+  rounds: number;
+  /** Rounds of Claude looking at frames of the render and fixing the cut; 0 = off. */
+  reviewRounds?: number;
+  signal?: AbortSignal;
+  log: (text: string) => void;
+  record: (e: Omit<DebateEntry, "at">) => void;
+}
+
+/** Muse's clips are 10 s, fixed (measured: manual/MUSE_MANUAL.md §10); a long scene gets several clips in a row. */
+export const CLIP_SEC = 10;
+const MAX_CLIPS = 3;
+const CLAUDE_REVIEWS = 3;
+
+export const ASPECT: Record<VideoFormat, string> = { short: "9:16", long: "16:9", square: "1:1" };
+
+const lastMarker = (text: string, re: RegExp): string | undefined => {
+  const all = [...text.matchAll(re)];
+  return all.length ? all[all.length - 1][1].toUpperCase() : undefined;
+};
+export const agreed = (text: string) => lastMarker(text, /AGREE:\s*\**\s*(YES|NO)\b/gi) === "YES";
+export const approved = (text: string) => lastMarker(text, /VERDICT:\s*\**\s*(APPROVE|REJECT)\b/gi) === "APPROVE";
+
+const BRIEF_MARK = "=== BẢN NGHIÊN CỨU ===";
+
+/** The brief part of Claude's revision (it answers Gemini's notes first). */
+export function splitRevision(reply: string): { answer: string; brief: string } {
+  const at = reply.indexOf(BRIEF_MARK);
+  if (at === -1) return { answer: "", brief: reply.trim() };
+  return { answer: reply.slice(0, at).trim(), brief: reply.slice(at + BRIEF_MARK.length).trim() };
+}
+
+async function ask(ctx: CollabCtx, who: CollabWho, prompt: string, title: string, extra?: { tools?: string; maxTurns?: number; cwd?: string }): Promise<string> {
+  const agent = ctx[who];
+  const model = who === "claude" ? ctx.claudeModel : who === "gemini" ? ctx.geminiModel : undefined;
+  let res;
+  try {
+    res = await agent.send(prompt, { title }, { signal: ctx.signal, model, ...extra });
+  } catch (err) {
+    // One more try for Muse: the pool moves to another account after a failure.
+    if (who !== "muse" || ctx.signal?.aborted) throw err;
+    ctx.log(`Muse lỗi (${(err as Error).message.slice(0, 160)}) — thử lại một lần…`);
+    res = await agent.send(prompt, { title }, { signal: ctx.signal, model });
+  }
+  const text = res.content.trim();
+  if (!text) throw new Error(`${NAME[who]} trả lời rỗng.`);
+  return text;
+}
+
+export const NAME: Record<CollabWho, string> = { claude: "Claude", gemini: "Gemini", muse: "Muse" };
+
+/** Asks for JSON and gives the model one chance to fix an invalid answer. */
+async function askJson<T>(ctx: CollabCtx, who: CollabWho, prompt: string, title: string, parse: (t: string) => T): Promise<{ value: T; text: string }> {
+  let text = await ask(ctx, who, prompt, title);
+  try {
+    return { value: parse(text), text };
+  } catch (err) {
+    if (ctx.signal?.aborted) throw err;
+    text = await ask(ctx, who, `${prompt}\n\nYour previous answer could not be used: ${(err as Error).message}. Answer again with only the corrected \`\`\`json block.`, title);
+    try {
+      return { value: parse(text), text };
+    } catch (err2) {
+      throw new Error(`${NAME[who]} trả JSON không hợp lệ sau 2 lần: ${(err2 as Error).message}`);
+    }
+  }
+}
+
+// ---------------- research: Claude ↔ Gemini ----------------
+
+export function researchCritiquePrompt(job: VideoJob, brief: string, previous?: { notes: string; answer: string }): string {
+  return `RESEARCH CRITIQUE: You are the second researcher of a Vietnamese explainer channel. Claude wrote the research brief below; a script will be written only from it.
+Topic: ${job.topic}
+Format: ${lengthOf(job)}
+${job.notes ? `Notes from the channel owner: ${job.notes}\n` : ""}${briefControls(job, "review")}--- Claude's brief ---
+${brief}
+${previous ? `--- Your notes last round ---\n${previous.notes}\n--- Claude's answer to them ---\n${previous.answer || "(Claude revised the brief without comment)"}\nIf Claude rejected a note with a sound reason, drop it.\n` : ""}
+Check: wrong or unsupported facts, certainty labels that are off, important facts missing, misleading claims, a weak angle. In Vietnamese, list only the changes that matter, numbered, each with the reason. Do not rewrite the brief.
+When nothing important is left to change, say so in one sentence.
+The last line must be exactly AGREE: YES (the brief is ready for the script) or AGREE: NO.`;
+}
+
+export function researchRevisionPrompt(job: VideoJob, brief: string, notes: string): string {
+  return `RESEARCH REVISION: You wrote the research brief below for a Vietnamese explainer video. Gemini, the second researcher, sent notes on it.
+Topic: ${job.topic}
+--- Your brief ---
+${brief}
+--- Gemini's notes ---
+${notes}
+
+For each note decide: accept it (change the brief) or reject it (say why in one sentence — a note can be wrong). Never invent facts to satisfy a note.
+Answer in Vietnamese, in two parts:
+PHẢN HỒI: one line per note, "1. Nhận — …" or "1. Không nhận — …".
+${BRIEF_MARK}
+then the full revised brief with the same five sections.`;
+}
+
+export async function researchDebate(job: VideoJob, ctx: CollabCtx): Promise<{ brief: string; agreed: boolean; rounds: number }> {
+  ctx.log("Claude đang viết bản nghiên cứu…");
+  let brief = await ask(ctx, "claude", researchPrompt(job), job.topic);
+  ctx.record({ stage: "research", who: "claude", text: brief });
+  let previous: { notes: string; answer: string } | undefined;
+  for (let round = 1; round <= ctx.rounds; round++) {
+    ctx.log(`Vòng ${round}: Gemini đọc và góp ý bản nghiên cứu…`);
+    const notes = await ask(ctx, "gemini", researchCritiquePrompt(job, brief, previous), job.topic);
+    ctx.record({ stage: "research", who: "gemini", text: notes });
+    if (agreed(notes)) {
+      ctx.log(`Gemini đồng ý bản nghiên cứu ở vòng ${round}.`);
+      return { brief, agreed: true, rounds: round };
+    }
+    ctx.log(`Vòng ${round}: Claude trả lời góp ý và sửa bản nghiên cứu…`);
+    const reply = await ask(ctx, "claude", researchRevisionPrompt(job, brief, notes), job.topic);
+    ctx.record({ stage: "research", who: "claude", text: reply });
+    const split = splitRevision(reply);
+    brief = split.brief || brief;
+    previous = { notes, answer: split.answer };
+  }
+  ctx.log(`⚠ Sau ${ctx.rounds} vòng Gemini vẫn chưa đồng ý hẳn — dùng bản Claude sửa cuối.`);
+  return { brief, agreed: false, rounds: ctx.rounds };
+}
+
+// ---------------- script: Gemini ↔ Muse, Claude approves ----------------
+
+export function scriptCritiquePrompt(job: VideoJob, brief: string, script: Script): string {
+  return `SCRIPT CRITIQUE: Bạn là biên kịch thứ hai của một kênh video giải thích kiến thức bằng tiếng Việt. Gemini viết kịch bản dưới đây từ bản nghiên cứu.
+Chủ đề: ${job.topic}
+Độ dài yêu cầu: ${lengthOf(job)}
+${briefControls(job, "review")}--- Bản nghiên cứu ---
+${brief}
+--- Kịch bản (JSON) ---
+${JSON.stringify(script)}
+
+Góp ý bằng tiếng Việt, đánh số, chỉ những điều đáng sửa: câu mở có vào thẳng điểm chạm trong 3 giây không (tối đa 14 từ: câu hỏi ngược đời, con số bất ngờ hoặc hiểu lầm quen thuộc; không chào hỏi, không giới thiệu chủ đề); lời đọc có giống người đang nói chuyện thật không (câu ngắn, gọi người xem là "bạn", ví dụ đời sống trước định nghĩa, không cụm sáo rỗng); cứ 3–5 giây có điều gì mới hoặc đổi nhịp không; nhịp giữa các cảnh; mỗi cảnh có một hình cụ thể vẽ được không ("visual"); độ dài; có câu nào nói khác hoặc nói quá bản nghiên cứu không. Không viết lại cả kịch bản.
+Nếu không còn gì quan trọng cần sửa, nói một câu.
+Dòng cuối cùng phải đúng là AGREE: YES (kịch bản dùng được) hoặc AGREE: NO.`;
+}
+
+export function scriptReviewPrompt(job: VideoJob, brief: string, script: Script): string {
+  return `SCRIPT REVIEW: You give the final approval of a Vietnamese explainer script before the channel owner reads it. Gemini wrote it and Muse critiqued it, both from your research brief.
+Topic: ${job.topic}
+Required length: ${lengthOf(job)}
+${briefControls(job, "review")}--- Your research brief ---
+${brief}
+--- Script (JSON) ---
+${JSON.stringify(script)}
+
+Approve only when: every claim matches the brief (no new facts, uncertainty kept), the hook lands in the first 3 seconds (first line ≤ 14 words, no greeting), the lines sound spoken (short sentences, no filler phrases), something changes every 3–5 seconds, the hook comes first${job.hook && job.hook !== "auto" ? " in the opening the owner chose" : ""}, the words fit the audience, the Vietnamese reads naturally aloud, the length fits, each "visual" is one concrete picture without text, and the title does not promise more than the video delivers.
+If not, list the required changes in Vietnamese, numbered.
+The last line must be exactly VERDICT: APPROVE or VERDICT: REJECT.`;
+}
+
+const draftNotes = (script: Script, who: string, notes: string) =>
+  `--- Your current draft ---\n${JSON.stringify(script)}\n--- Notes from ${who} (do each one that is right; keep the draft where a note is wrong) ---\n${notes}`;
+
+export async function scriptDebate(
+  job: VideoJob,
+  brief: string,
+  ctx: CollabCtx,
+  previousScript?: Script,
+): Promise<{ script: Script; agreed: boolean; approved: boolean; claudeNotes?: string }> {
+  const write = async (extra?: string) => {
+    const prompt = scriptPrompt({ job, brief, imageSource: "ai", previousScript: job.feedback.length ? previousScript : undefined, extra });
+    const { value, text } = await askJson(ctx, "gemini", prompt, job.topic, (t) => parseScript(t));
+    ctx.record({ stage: "script", who: "gemini", text });
+    return value;
+  };
+  ctx.log(previousScript ? "Gemini viết lại kịch bản theo yêu cầu của bạn…" : "Gemini đang viết kịch bản…");
+  let script = await write();
+  let museAgreed = false;
+  let claudeNotes: string | undefined;
+  for (let review = 1; review <= CLAUDE_REVIEWS; review++) {
+    museAgreed = false;
+    for (let round = 1; round <= ctx.rounds; round++) {
+      ctx.log(`Vòng ${round}: Muse đọc và góp ý kịch bản…`);
+      const notes = await ask(ctx, "muse", scriptCritiquePrompt(job, brief, script), job.topic);
+      ctx.record({ stage: "script", who: "muse", text: notes });
+      if (agreed(notes)) {
+        museAgreed = true;
+        ctx.log(`Muse đồng ý kịch bản ở vòng ${round}.`);
+        break;
+      }
+      ctx.log(`Vòng ${round}: Gemini sửa kịch bản theo góp ý của Muse…`);
+      script = await write(draftNotes(script, "Muse, the second writer", notes));
+    }
+    if (!museAgreed) ctx.log(`⚠ Sau ${ctx.rounds} vòng Muse vẫn chưa đồng ý hẳn — gửi Claude duyệt bản cuối.`);
+    ctx.log(`Lần ${review}: Claude duyệt kịch bản…`);
+    const verdict = await ask(ctx, "claude", scriptReviewPrompt(job, brief, script), job.topic);
+    ctx.record({ stage: "script", who: "claude", text: verdict });
+    if (approved(verdict)) {
+      ctx.log("Claude duyệt kịch bản.");
+      return { script, agreed: museAgreed, approved: true };
+    }
+    claudeNotes = verdict;
+    if (review === CLAUDE_REVIEWS) break;
+    ctx.log("Claude trả về kịch bản — Gemini sửa theo ghi chú của Claude…");
+    script = await write(draftNotes(script, "Claude, who gives the final approval", verdict));
+  }
+  ctx.log(`⚠ Claude chưa duyệt sau ${CLAUDE_REVIEWS} lần — bạn xem ghi chú của Claude trước khi duyệt.`);
+  return { script, agreed: museAgreed, approved: false, claudeNotes };
+}
+
+// ---------------- pictures and motion: Gemini writes Muse's requests ----------------
+
+export interface SceneRequest {
+  scene: number; // 1-based
+  request: string;
+}
+
+function parseRequests(text: string, want: number[]): { style?: string; scenes: SceneRequest[] } {
+  const o = extractJson(text) as any;
+  const list: SceneRequest[] = (Array.isArray(o?.scenes) ? o.scenes : [])
+    .map((x: any) => ({ scene: Number(x?.scene), request: typeof x?.request === "string" ? x.request.trim() : "" }))
+    .filter((x: SceneRequest) => want.includes(x.scene) && x.request);
+  const missing = want.filter((n) => !list.some((x) => x.scene === n));
+  if (missing.length) throw new Error(`no "request" for scene ${missing.join(", ")}`);
+  return { style: typeof o?.style === "string" ? o.style.trim() : undefined, scenes: list };
+}
+
+const sceneBlock = (script: Script, n: number) => {
+  const s = script.scenes[n - 1];
+  return `Scene ${n}:\n  spoken: ${s.lines.map((l) => l.text).join(" ")}\n  visual idea: ${s.visual}`;
+};
+
+export function imageRequestsPrompt(job: VideoJob, brief: string, script: Script, want: { scene: number; previous?: string; note?: string }[], style?: string): string {
+  return `IMAGE REQUESTS: You are the art director of a Vietnamese explainer video. Muse, an AI image generator, will draw one picture per scene from your request. Base every picture on Claude's research brief: show what is true, never a misleading picture.
+Topic: ${job.topic}
+Aspect ratio: ${ASPECT[job.format]}
+--- Claude's research brief ---
+${brief}
+--- Scenes to draw ---
+${want.map((w) => `${sceneBlock(script, w.scene)}${w.previous ? `\n  previous request: ${w.previous}` : ""}${w.note ? `\n  owner's note on the previous picture (must be done): ${w.note}` : ""}`).join("\n")}
+${style ? `--- Visual style already used for the other scenes (keep it) ---\n${style}\n` : ""}
+Each request is written in natural Vietnamese (Muse reads Vietnamese; the owner reviews these requests) and follows the realism guide below.
+${REALISM_GUIDE}
+${style ? "" : `Also give "style", in Vietnamese: one photographic look shared by every scene (camera, light character, colour), e.g. "${REALISM_STYLE_VI}". Never an illustration or 3D-render style.\n`}Answer with exactly one \`\`\`json block:
+{${style ? "" : '"style": "...", '}"scenes": [{"scene": 1, "request": "..."}]}`;
+}
+
+/**
+ * How many 10-second Muse clips a scene needs: one gives up to ~12 s of
+ * shots (with crops of the picture in between); a longer scene gets more
+ * clips of the same picture, each a different camera move, at most 3.
+ */
+export function clipsNeeded(narrationSec: number): number {
+  return narrationSec <= 12 ? 1 : Math.min(MAX_CLIPS, Math.ceil(narrationSec / 9.5));
+}
+
+export interface MotionPlan {
+  scene: number;
+  /** One camera move per clip, all from the approved picture. */
+  motions: string[];
+}
+
+export function motionRequestsPrompt(job: VideoJob, brief: string, script: Script, scenes: { scene: number; image: string; seconds: number }[]): string {
+  return `MOTION REQUESTS: The owner approved Muse's pictures for a Vietnamese explainer video. Muse turns a picture into a clip of exactly ${CLIP_SEC} seconds (image → video; the length cannot be changed). The editor never plays a clip whole: it cuts each scene into shots of 2–4 seconds, using the most natural moments of the clips between crops of the picture. A long scene gets several clips of the same picture, each a different camera move, so the editor can cut between angles.
+Topic: ${job.topic}
+--- Claude's research brief ---
+${brief}
+--- Scenes ---
+${scenes
+  .map((s) => {
+    const min = clipsNeeded(s.seconds);
+    const max = Math.min(MAX_CLIPS, min + 1);
+    return `${sceneBlock(script, s.scene)}\n  picture request: ${s.image}\n  narration length: ${s.seconds.toFixed(1)} s → ${min === max ? `${min} clip${min > 1 ? "s" : ""}` : `${min} or ${max} clips (one more only when the narration has a clear turn worth its own angle)`}`;
+  })
+  .join("\n")}
+
+For each scene write "clips": one motion per clip, in natural Vietnamese: the camera move and what moves in the picture — real things moving the way they do in life (a hand reaches, steam rises, a person turns to look). Clips of one scene differ in angle or move (e.g. a handheld push toward the subject; a short pan across the detail the narration names). The meaningful moment lands in the first 3–4 seconds. Every clip follows these rules: ${MOTION_REALISM}
+Answer with exactly one \`\`\`json block:
+{"scenes": [{"scene": 1, "clips": ["..."]}]}`;
+}
+
+export function parseMotions(text: string, want: { scene: number; seconds: number }[]): MotionPlan[] {
+  const o = extractJson(text) as any;
+  const got: any[] = Array.isArray(o?.scenes) ? o.scenes : [];
+  return want.map((w) => {
+    const x = got.find((s) => Number(s?.scene) === w.scene);
+    const raw: unknown[] = Array.isArray(x?.clips) ? x.clips : typeof x?.request === "string" ? [x.request] : [];
+    const motions = raw.map((m) => (typeof m === "string" ? m.trim() : "")).filter(Boolean);
+    const min = clipsNeeded(w.seconds);
+    if (motions.length < min) throw new Error(`scene ${w.scene} needs ${min} clips in "clips", got ${motions.length}`);
+    return { scene: w.scene, motions: motions.slice(0, Math.min(MAX_CLIPS, min + 1)) };
+  });
+}
+
+export async function imageRequests(job: VideoJob, brief: string, script: Script, want: { scene: number; previous?: string; note?: string }[], ctx: CollabCtx, style?: string) {
+  ctx.log(`Gemini viết yêu cầu vẽ ảnh cho ${want.length} cảnh…`);
+  const { value, text } = await askJson(ctx, "gemini", imageRequestsPrompt(job, brief, script, want, style), job.topic, (t) => parseRequests(t, want.map((w) => w.scene)));
+  ctx.record({ stage: "images", who: "gemini", text });
+  return value;
+}
+
+export async function motionRequests(job: VideoJob, brief: string, script: Script, scenes: { scene: number; image: string; seconds: number }[], ctx: CollabCtx): Promise<MotionPlan[]> {
+  ctx.log(`Gemini viết yêu cầu chuyển động cho ${scenes.length} cảnh (cảnh dài được nhiều clip nối tiếp)…`);
+  const { value, text } = await askJson(ctx, "gemini", motionRequestsPrompt(job, brief, script, scenes), job.topic, (t) => parseMotions(t, scenes));
+  ctx.record({ stage: "motion", who: "gemini", text });
+  return value;
+}
+
+/** What Muse is sent for a picture: Gemini's request plus the fixed rules. */
+export const museImagePrompt = (request: string, style: string | undefined, format: VideoFormat) =>
+  `Tạo đúng 1 ảnh, tỉ lệ ${ASPECT[format]}.\n${request}\n${style ? `Phong cách ảnh: ${style}.\n` : ""}${REALISM_AVOID}\nKhông có chữ đọc được, số, logo hay watermark trong ảnh. Không hỏi lại, tạo luôn.`;
+
+export const museClipPrompt = (request: string, format: VideoFormat) =>
+  `Tạo 1 video ${CLIP_SEC} giây, tỉ lệ ${ASPECT[format]}, từ ảnh đính kèm. Giữ nguyên bố cục, màu và các vật trong ảnh.\nChuyển động: ${request}\n${MOTION_REALISM}\nKhông chữ, không logo, không nhạc, không lời thoại. Không hỏi lại, tạo luôn.`;
+
+// ---------------- the cut: Claude ----------------
+
+const PLAN_FIELDS = `For each scene choose:
+- shots: cut the scene into shots of ${SHOT_SEC.short[0]}–${SHOT_SEC.short[1]} s (vertical/square) or ${SHOT_SEC.long[0]}–${SHOT_SEC.long[1]} s (horizontal); their "sec" add up to the narration length. Never hold one AI clip for long — that is what makes it look generated. Two kinds:
+  {"sec": 2.8, "source": "clip", "clip": 0, "from": 3.0, "rate": 1} — a window of the scene's clip #0 starting at second 3. Pick its most natural moments (the first seconds are usually cleanest; skip warping or floating parts); never the same window twice; rate 0.9–1.15 (no slow motion).
+  {"sec": 2.5, "source": "still", "zoom": 1.35, "focus": {"x": 40, "y": 30}} — the approved picture cropped: zoom 1 = the whole frame, up to 1.6 = a close-up around focus (percent from left/top, on the subject the narration names).
+  Mix wide, medium and close like several cameras. "cut": "punch" on a shot makes a quick zoom-in cut onto a detail; "cut": "cut" a plain cut.
+- transition into this scene: "cut" (default; scene 1 is always "cut" so the first frame is a picture), "fade" (only where the topic really turns), "slide" (to the next item of a list or a contrast), "zoom" (diving into a detail).
+- captionPosition: "bottom", or "top" when the subject or the busy part of the picture is at the bottom.
+- onScreenText: the key takeaway, at most 6 Vietnamese words — a key number with its unit or a key term — or "" for none. Keep the writer's when it is good. Scene 1 always has one, shown from second 0.
+- textAt: seconds after the scene starts when onScreenText appears — when the narration says it (it stays ~4 s); scene 1: 0.
+- emphasis: 0–2 words or short phrases copied exactly from the narration that the captions highlight (numbers, the key term).
+Something must change every 3–5 seconds across the video: a cut, a new framing, on-screen text.
+And the thumbnail: the scene with the strongest picture, and at most 5 Vietnamese words that are not the title.
+Answer with exactly one \`\`\`json block:
+{"scenes": [{"scene": 1, "shots": [{"sec": 2.5, "source": "clip", "clip": 0, "from": 0, "rate": 1}, {"sec": 2.2, "source": "still", "zoom": 1.4, "focus": {"x": 50, "y": 40}, "cut": "punch"}], "transition": "cut", "captionPosition": "bottom", "onScreenText": "", "textAt": 0, "emphasis": []}], "thumbnail": {"scene": 1, "text": "..."}}`;
+
+export interface EditScene {
+  seconds: number;
+  /** The scene's clips: measured length and the camera move each was made with. */
+  clips: { sec: number; motion?: string }[];
+}
+
+const sceneLine = (script: Script, s: EditScene, i: number) =>
+  `Scene ${i + 1}: narration ${s.seconds.toFixed(2)} s — "${script.scenes[i].lines.map((l) => l.text).join(" ")}"${s.clips.map((c, k) => `\n  clip #${k}: ${c.sec.toFixed(1)} s${c.motion ? ` — ${c.motion}` : ""}`).join("")}${script.scenes[i].onScreenText ? `\n  writer's on-screen text: ${script.scenes[i].onScreenText}` : ""}`;
+
+export function editPlanPrompt(job: VideoJob, script: Script, scenes: EditScene[]): string {
+  return `EDIT PLAN: You are the editor who finishes a Vietnamese explainer video. You have, per scene: the narration (already recorded, its length fixed), the approved picture, and the clips Muse made from it (measured lengths and camera moves below). You cut each scene into short shots of clip windows and picture crops.
+Title: ${script.title}
+Format: ${ASPECT[job.format]}
+--- Scenes ---
+${scenes.map((s, i) => sceneLine(script, s, i)).join("\n")}
+
+${PLAN_FIELDS}`;
+}
+
+type PlanScene = EditPlan["scenes"][number];
+const TRANSITIONS = ["cut", "fade", "slide", "zoom"] as const;
+
+/** Validates Claude's plan: shots made playable (lengths, windows, crops), only real words emphasised. */
+export function parseEditPlan(text: string, scenes: { seconds: number; clips?: number[]; words?: string }[], fallbackThumb: string, format: VideoFormat = "short"): EditPlan {
+  const o = extractJson(text) as any;
+  const list: any[] = Array.isArray(o?.scenes) ? o.scenes : [];
+  if (list.length < scenes.length) throw new Error(`"scenes" needs ${scenes.length} entries, got ${list.length}`);
+  const num = (v: unknown, d: number) => (typeof v === "number" && Number.isFinite(v) ? v : d);
+  const out = scenes.map(({ seconds: sec, clips = [CLIP_SEC], words = "" }, i): PlanScene => {
+    const x = list.find((s) => Number(s?.scene) === i + 1) ?? list[i];
+    const lens = clips.map((c) => ({ sec: c }));
+    const shots = Array.isArray(x?.shots) && x.shots.length ? normalizeShots(x.shots, sec, lens) : autoShots({ audio: "", image: "", durationSec: sec, captions: [], clips: clips.map((c, k) => ({ file: String(k), sec: c })) }, format);
+    const ost = typeof x?.onScreenText === "string" ? x.onScreenText.trim().split(/\s+/).slice(0, 6).join(" ") : "";
+    const transition = TRANSITIONS.includes(x?.transition) && i > 0 ? (x.transition as PlanScene["transition"]) : "cut";
+    const lower = words.toLowerCase();
+    // Only words the narration really says can be highlighted.
+    const emphasis = (Array.isArray(x?.emphasis) ? x.emphasis : [])
+      .filter((w: unknown): w is string => typeof w === "string" && w.trim().length > 0 && lower.includes(w.trim().toLowerCase()))
+      .map((w: string) => w.trim())
+      .slice(0, 2);
+    return {
+      shots,
+      transition,
+      captionPosition: x?.captionPosition === "top" ? "top" : "bottom",
+      onScreenText: ost || undefined,
+      textAt: ost ? (i === 0 ? 0 : Math.round(Math.min(Math.max(0, sec - 1.5), Math.max(0, num(x?.textAt, 0.3))) * 10) / 10) : undefined,
+      emphasis: emphasis.length ? emphasis : undefined,
+    };
+  });
+  const t = o?.thumbnail ?? {};
+  const scene = Math.min(scenes.length, Math.max(1, Math.round(num(t.scene, 1))));
+  const thumbText = typeof t.text === "string" && t.text.trim() ? t.text.trim().split(/\s+/).slice(0, 5).join(" ") : fallbackThumb;
+  return { scenes: out, thumbnail: { scene, text: thumbText } };
+}
+
+const planInput = (script: Script, scenes: EditScene[]) => scenes.map((s, i) => ({ seconds: s.seconds, clips: s.clips.map((c) => c.sec), words: script.scenes[i].lines.map((l) => l.text).join(" ") }));
+
+export async function editPlan(job: VideoJob, script: Script, scenes: EditScene[], ctx: CollabCtx): Promise<EditPlan> {
+  ctx.log("Claude đang lên kế hoạch dựng (chia đoạn quay, khung cắt, chuyển cảnh, chữ nhấn)…");
+  const { value, text } = await askJson(ctx, "claude", editPlanPrompt(job, script, scenes), job.topic, (t) => parseEditPlan(t, planInput(script, scenes), script.thumbnailText, job.format));
+  ctx.record({ stage: "edit", who: "claude", text });
+  return value;
+}
+
+// ---------------- the look: Claude watches frames of the render ----------------
+
+export function editReviewPrompt(job: VideoJob, script: Script, scenes: EditScene[], plan: EditPlan, frames: { scene: number; at: number; path: string }[], round: number): string {
+  return `EDIT REVIEW: You planned the cut of this Vietnamese explainer video and it has been rendered (round ${round}). Look at the frames below — open every image file with the Read tool before you judge — and fix what looks wrong on screen.
+Title: ${script.title}
+Format: ${ASPECT[job.format]}
+--- Scenes ---
+${scenes.map((s, i) => sceneLine(script, s, i)).join("\n")}
+--- Your current plan ---
+${JSON.stringify(plan)}
+--- Frames of the render (scene, seconds into the scene, file) ---
+${frames.map((f) => `Scene ${f.scene} at ${f.at.toFixed(1)} s: ${f.path}`).join("\n")}
+
+Check each frame: anything that looks AI-generated (warped hands or faces, melting objects, floating motion) — replace that clip window with another moment or a crop of the picture; captions or the on-screen text covering a face or the subject (move the caption, change focus); a crop cutting off the subject; text hard to read on its background; shots that hold too long; transitions that jar against the narration; a weak thumbnail choice.
+Change only what you can see is wrong; keep everything else exactly as it is.
+
+${PLAN_FIELDS}
+
+If nothing needs changing, answer only the line VERDICT: APPROVE.
+Otherwise answer the full corrected plan as one \`\`\`json block, then a short Vietnamese list of what you changed and why, and the last line VERDICT: REVISE.`;
+}
+
+/** Claude looks at frames of the render (Read tool) and answers the plan again, or approves it. */
+export async function reviewEdit(
+  job: VideoJob,
+  script: Script,
+  scenes: EditScene[],
+  plan: EditPlan,
+  frames: { scene: number; at: number; path: string }[],
+  round: number,
+  ctx: CollabCtx,
+  cwd: string,
+): Promise<EditPlan | undefined> {
+  ctx.log(`Claude xem ${frames.length} khung hình của bản dựng (vòng ${round})…`);
+  const prompt = editReviewPrompt(job, script, scenes, plan, frames, round);
+  // The one call with a tool: Claude has to open the frames. A turn per image plus room to answer.
+  const opts = { tools: "Read", maxTurns: frames.length + 6, cwd };
+  let text = await ask(ctx, "claude", prompt, job.topic, opts);
+  ctx.record({ stage: "review", who: "claude", text });
+  if (approved(text)) return undefined;
+  try {
+    return parseEditPlan(text, planInput(script, scenes), plan.thumbnail.text, job.format);
+  } catch (err) {
+    text = await ask(ctx, "claude", `${prompt}\n\nYour previous answer could not be used: ${(err as Error).message}. Answer again: the full corrected plan as one \`\`\`json block and VERDICT: REVISE, or only VERDICT: APPROVE.`, job.topic, opts);
+    ctx.record({ stage: "review", who: "claude", text });
+    return approved(text) ? undefined : parseEditPlan(text, planInput(script, scenes), plan.thumbnail.text, job.format);
+  }
+}

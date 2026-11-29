@@ -49,7 +49,7 @@ export function createGeminiAgent(opts: { apiKeys: string[]; model?: string }): 
 
       async function requestWithKey(apiKey: string): Promise<{ text: string; usage?: Usage }> {
         const headers = { "Content-Type": "application/json", "x-goog-api-key": apiKey };
-        const base = `https://generativelanguage.googleapis.com/v1beta/models/${model}`;
+        const base = `https://generativelanguage.googleapis.com/v1beta/models/${sendOpts?.model ?? model}`;
         const url = onChunk ? `${base}:streamGenerateContent?alt=sse` : `${base}:generateContent`;
         const res = await fetch(url, { method: "POST", headers, body, signal: sendOpts?.signal });
         if (!res.ok) {

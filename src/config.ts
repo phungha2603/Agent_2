@@ -11,7 +11,7 @@ import { createGeminiAgent } from "./agents/gemini.js";
 import { createGeminiImageGenerator } from "./agents/geminiImage.js";
 import { createClaudeAgent } from "./agents/claude.js";
 import { createClaudeCliAgent } from "./agents/claude-cli.js";
-import { createMuseAgent, createMusePoolAgent } from "./agents/muse.js";
+import { createMuseAgent, createMusePoolAgent, type MuseAgent } from "./agents/muse.js";
 import { screenshotBuildOutput } from "./verify/screenshot.js";
 import { DEFAULT_SYNC_EXCLUDE, type IsolationConfig } from "./verify/workspace.js";
 import type { SchedulerSettings } from "./orchestrator/scheduler.js";
@@ -21,6 +21,8 @@ import type { VideoDeps } from "./integrations/video/service.js";
 import { createGeminiImages, createMfluxImages, createMockImages, createMockTts, createOpenverseImages, createVieneuTts } from "./integrations/video/providers.js";
 import { createPublisher } from "./integrations/video/publish.js";
 import { createRemotionRenderer } from "./integrations/video/render.js";
+import { createGeminiTextCheck } from "./integrations/video/textCheck.js";
+import { createAcestepMusic, createOpenverseMusic } from "./integrations/video/music.js";
 import { createLumreels } from "./integrations/video/lumreels.js";
 
 function provider(name: string): "real" | "mock" {
@@ -244,7 +246,8 @@ function requireEnv(name: string): string {
  * never takes a slot in the agents' queues. Every provider falls back to a
  * mock, so the tab runs end to end before any key is set.
  */
-export function buildVideoDeps(): VideoDeps {
+/** `muse`: the company's Muse pool, shared so a Muse profile never has two browsers. */
+export function buildVideoDeps(muse?: MuseAgent): VideoDeps {
   const writer = (process.env.VIDEO_WRITER ?? (provider("GEMINI_PROVIDER") === "real" && claudeProvider() !== "mock" ? "real" : "mock")).toLowerCase();
   const dataDir = path.resolve(process.cwd(), "data/video");
   let gemini: Agent | null = null;
@@ -322,6 +325,26 @@ export function buildVideoDeps(): VideoDeps {
           })
         : undefined,
     lumreelsModel: process.env.LUMREELS_MODEL || "auto",
+    musicDir: process.env.VIDEO_MUSIC_DIR || undefined,
+    music: {
+      // ACE-Step composes per video (local, MIT); Openverse CC0 is the fallback, no key.
+      ai: process.env.ACESTEP_DIR || process.env.ACESTEP_URL ? createAcestepMusic({ baseUrl: process.env.ACESTEP_URL || undefined, dir: process.env.ACESTEP_DIR || undefined }) : undefined,
+      stock: process.env.VIDEO_MUSIC_STOCK === "none" ? undefined : createOpenverseMusic(),
+    },
+    muse: muse?.media ? muse : undefined,
+    // Gemini reads every AI picture for stray text before the render; VIDEO_IMAGE_CHECK=off skips it.
+    textCheck:
+      provider("GEMINI_PROVIDER") === "real" && process.env.VIDEO_IMAGE_CHECK !== "off"
+        ? createGeminiTextCheck({ apiKeys: geminiApiKeys(), model: process.env.VIDEO_IMAGE_CHECK_MODEL || process.env.VIDEO_COLLAB_GEMINI_MODEL || "gemini-3.5-flash-lite" })
+        : undefined,
+    collab: {
+      claudeModel: process.env.VIDEO_COLLAB_CLAUDE_MODEL || "claude-opus-5-5",
+      geminiModel: process.env.VIDEO_COLLAB_GEMINI_MODEL || "gemini-3.5-flash-lite",
+      rounds: Math.max(1, num("VIDEO_COLLAB_ROUNDS", 4)),
+      // Claude opens the frames with the Read tool, which only the CLI has.
+      reviewRounds: Math.max(0, num("VIDEO_EDIT_REVIEW_ROUNDS", 2)),
+      claudeSeesImages: claudeProvider() === "cli",
+    },
   };
 }
 

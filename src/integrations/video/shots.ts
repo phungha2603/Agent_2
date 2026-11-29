@@ -1,0 +1,106 @@
+import type { SceneAsset, Shot, VideoFormat } from "./types.js";
+
+/**
+ * Cutting a scene into shots. An AI clip held for 10 s floats and warps;
+ * a still pushed in slowly for a whole scene reads as a slideshow. Short
+ * shots — 2–4 s on vertical/square, 3–6 s on horizontal — alternating a
+ * window of a clip at natural speed with wide, medium and close crops of
+ * the picture read as edited footage.
+ */
+
+export const SHOT_SEC: Record<VideoFormat, [number, number]> = { short: [2, 4], square: [2, 4], long: [3, 6] };
+const MIN_SHOT = 1.2;
+const RATE: [number, number] = [0.9, 1.15];
+const ZOOM: [number, number] = [1, 1.6];
+
+const clamp = (v: number, lo: number, hi: number) => Math.min(hi, Math.max(lo, v));
+const round = (v: number, d = 2) => Math.round(v * 10 ** d) / 10 ** d;
+
+export function clipsOf(a: Pick<SceneAsset, "clip" | "clipSec" | "clips">): { file: string; sec: number }[] {
+  return a.clips?.length ? a.clips : a.clip ? [{ file: a.clip, sec: a.clipSec ?? 10 }] : [];
+}
+
+/** Framings that read as different camera set-ups of one picture: wide, medium, close, medium the other side. */
+function framing(k: number, focus = { x: 50, y: 45 }): Pick<Shot, "zoom" | "focus"> {
+  const f = [
+    { zoom: 1, focus },
+    { zoom: 1.3, focus: { x: clamp(focus.x - 10, 0, 100), y: focus.y } },
+    { zoom: 1.5, focus },
+    { zoom: 1.2, focus: { x: clamp(focus.x + 12, 0, 100), y: clamp(focus.y + 5, 0, 100) } },
+  ][k % 4];
+  return { zoom: f.zoom, focus: { x: Math.round(f.focus.x), y: Math.round(f.focus.y) } };
+}
+
+/** The shots of a scene nobody planned (slides engine, or a plan without usable shots). */
+export function autoShots(a: SceneAsset, format: VideoFormat): Shot[] {
+  const total = a.durationSec;
+  // A diagram card or a whole-frame LumReels clip is one continuous piece.
+  if (a.graphic) return [{ sec: total, source: "still", zoom: 1 }];
+  if (a.clipFit === "contain") return [{ sec: total, source: "clip", clip: 0, from: a.clipStart ?? 0, rate: 1, zoom: 1 }];
+  const [lo, hi] = SHOT_SEC[format];
+  const n = Math.max(1, Math.round(total / ((lo + hi) / 2)));
+  const each = total / n;
+  const clips = clipsOf(a);
+  const used = clips.map(() => 0);
+  const shots: Shot[] = [];
+  for (let k = 0; k < n; k++) {
+    // Clips first (they move), stills in between; a clip window is never reused.
+    const c = clips.length ? (k % 2 === 0 || clips.length > 1 ? k % clips.length : -1) : -1;
+    if (c >= 0 && used[c] + each <= clips[c].sec - 0.2) {
+      shots.push({ sec: each, source: "clip", clip: c, from: round(used[c]), rate: 1, zoom: 1, cut: k ? "cut" : undefined });
+      used[c] += each + 0.5;
+    } else {
+      const fr = framing(shots.filter((s) => s.source === "still").length, a.focus);
+      const prev = shots[shots.length - 1];
+      shots.push({ sec: each, source: "still", ...fr, cut: k ? ((fr.zoom ?? 1) > (prev?.zoom ?? 1) ? "punch" : "cut") : undefined });
+    }
+  }
+  return normalizeShots(shots, total, clips);
+}
+
+/**
+ * Makes a plan's shots playable: lengths add up to the scene, none too
+ * short, clip windows inside their clip at natural speed, crops in range.
+ * Unusable input falls back to the automatic cut.
+ */
+export function normalizeShots(raw: unknown, total: number, clips: { sec: number }[]): Shot[] {
+  const list = (Array.isArray(raw) ? raw : []).filter((s): s is Record<string, any> => Boolean(s) && typeof s === "object");
+  const shots: Shot[] = [];
+  for (const s of list) {
+    const sec = Number(s.sec);
+    if (!(sec > 0)) continue;
+    const focus = s.focus && typeof s.focus === "object" ? { x: Math.round(clamp(Number(s.focus.x) || 50, 0, 100)), y: Math.round(clamp(Number(s.focus.y) || 50, 0, 100)) } : undefined;
+    const zoom = round(clamp(Number(s.zoom) || 1, ZOOM[0], ZOOM[1]));
+    const clip = Math.round(Number(s.clip ?? 0));
+    const cut = s.cut === "punch" ? "punch" : s.cut === "cut" ? "cut" : undefined;
+    if (s.source === "clip" && clips[clip]) {
+      shots.push({ sec, source: "clip", clip, from: Math.max(0, Number(s.from) || 0), rate: round(clamp(Number(s.rate) || 1, RATE[0], RATE[1])), zoom, focus, cut });
+    } else {
+      shots.push({ sec, source: "still", zoom, focus, cut });
+    }
+  }
+  if (!shots.length) return [{ sec: total, source: "still", zoom: 1 }];
+  // Too-short shots flash: fold them into the one before.
+  for (let i = shots.length - 1; i > 0; i--) {
+    if (shots[i].sec < MIN_SHOT) {
+      shots[i - 1].sec += shots[i].sec;
+      shots.splice(i, 1);
+    }
+  }
+  const sum = shots.reduce((n, s) => n + s.sec, 0);
+  for (const s of shots) s.sec = round((s.sec * total) / sum, 3);
+  // The last shot absorbs rounding, so the scene lasts exactly as long as its voice.
+  shots[shots.length - 1].sec = round(total - shots.slice(0, -1).reduce((n, s) => n + s.sec, 0), 3);
+  for (const s of shots) {
+    if (s.source !== "clip") continue;
+    const len = clips[s.clip!].sec;
+    const need = s.sec * (s.rate ?? 1);
+    if (need > len) {
+      // The window cannot cover the shot even from 0: show the still there instead.
+      Object.assign(s, { source: "still", clip: undefined, from: undefined, rate: undefined });
+    } else s.from = Math.floor(Math.min(s.from ?? 0, len - need) * 100) / 100; // down, so the window never runs past the clip
+  }
+  shots[0].cut = undefined;
+  return shots;
+}
+

@@ -1,19 +1,27 @@
 /** Data model of the Auto Video tab. Plain JSON: it is stored in data/video/ and sent to the dashboard as-is. */
 
 export type Niche = "explainer" | "series";
-/** short = vertical 9:16, about a minute (Shorts/Reels); long = horizontal 16:9, several minutes. */
-export type VideoFormat = "short" | "long";
+/** The frame: short = vertical 9:16, long = horizontal 16:9, square = 1:1. (The names predate the separate length.) */
+export type VideoFormat = "short" | "long" | "square";
+/** Target length, chosen apart from the frame. "6-8m" only for jobs made before the two were split. */
+export type VideoDuration = "30s" | "60s" | "3-5m" | "6-8m";
 
 export type VideoStage =
   | "researching" // Gemini: research brief (explainer) or episode outline (series)
   | "writing" // Claude: the scene-by-scene script
   | "script_review" // CEO reads the script
   | "producing" // voice + images per scene
+  | "image_review" // CEO looks at Muse's pictures (collab engine)
+  | "animating" // Muse turns each approved picture into a clip (collab engine)
+  | "editing" // Claude plans the cut from the clips, voice and captions (collab engine)
   | "rendering" // Remotion → final.mp4 + thumbnail.png
+  | "polishing" // collab engine: Claude looks at frames of the render, fixes the cut, renders again
+  | "seo" // AI writes title, description, hashtags and the thumbnail text (only when YouTube/Facebook is connected)
   | "final_review" // CEO watches the video
   | "publishing"
   | "published"
   | "failed"
+  | "paused" // CEO paused it; resumes at pausedStage
   | "stopped";
 
 export interface ScriptLine {
@@ -22,12 +30,29 @@ export interface ScriptLine {
   text: string;
 }
 
+/**
+ * What a scene's picture does (explainers): concept = illustrate an idea,
+ * compare = side by side, process = diagram or steps, example = a real-world
+ * case, motion = something that has to move to be understood.
+ */
+export type SceneKind = "concept" | "compare" | "process" | "example" | "motion";
+
+/** Who the explainer is for: sets the words and the depth. */
+export type Audience = "general" | "student" | "expert";
+/** How the explainer opens. auto = the writer picks. */
+export type Hook = "auto" | "question" | "myth" | "result";
+
 export interface Scene {
   lines: ScriptLine[];
   /** English image prompt (AI image) or search words (stock photo) for this scene's picture. */
   visual: string;
   /** Short text shown big on screen (a key number, a term), optional. */
   onScreenText?: string;
+  kind?: SceneKind;
+  /** 2–4 English stock-photo words (example scenes). */
+  search?: string;
+  /** compare/process scenes: the diagram's title and its items, in Vietnamese. */
+  graphic?: { title: string; items: string[] };
 }
 
 export interface Script {
@@ -39,6 +64,8 @@ export interface Script {
   scenes: Scene[];
   /** 2–4 sentences of what happened, for the next episode's continuity (series only). */
   summary?: string;
+  /** English: the mood and instruments of the background music (explainers), for the music AI. */
+  music?: string;
 }
 
 export interface Character {
@@ -60,17 +87,63 @@ export interface Series {
   /** One visual style for every image of the series, e.g. "2D anime, soft light, muted palette". */
   style: string;
   format: VideoFormat;
+  duration?: VideoDuration;
   characters: Character[];
   narratorVoice?: string;
   createdAt: string;
 }
 
+/**
+ * One piece of a scene on screen. Scenes are cut into shots of a few
+ * seconds — windows of the scene's clips and crops of its picture — so no
+ * AI clip plays long enough to show its drift.
+ */
+export interface Shot {
+  /** Seconds on screen. */
+  sec: number;
+  /** clip = a window of one of the scene's clips; still = the picture, cropped. */
+  source: "clip" | "still";
+  /** clip: which of the scene's clips (0-based), from which second, at what speed. */
+  clip?: number;
+  from?: number;
+  rate?: number;
+  /** Crop: 1 = the whole frame, up to 1.6 = a close-up around focus. */
+  zoom?: number;
+  focus?: { x: number; y: number };
+  /** punch = a quick zoom-in cut onto a detail; cut = a plain cut. */
+  cut?: "cut" | "punch";
+}
+
 export interface SceneAsset {
   audio: string; // file name in the job folder
   image: string;
+  /** A diagram Remotion draws itself (compare/process scenes without LumReels): text by code, never misspelt. */
+  graphic?: { kind: SceneKind; title: string; items: string[] };
   durationSec: number;
-  /** Caption chunks, seconds from the scene start. */
-  captions: { start: number; end: number; text: string }[];
+  /** Caption chunks, seconds from the scene start; each word timed for word-by-word captions. */
+  captions: { start: number; end: number; text: string; words?: { start: number; end: number; text: string }[] }[];
+  /** Collab engine: Muse's clip of this scene, and how Claude cut it. */
+  clip?: string;
+  clipStart?: number;
+  rate?: number;
+  transition?: "cut" | "fade" | "slide" | "zoom";
+  captionPosition?: "bottom" | "top";
+  /** Point of interest, percent from left/top: the crop and the push-in center on it. */
+  focus?: { x: number; y: number };
+  /** Push on the still picture: in (default), out or none. */
+  still?: "in" | "out" | "none";
+  /** Seconds into the scene when onScreenText appears. */
+  textAt?: number;
+  /** Words of the narration the captions highlight. */
+  emphasis?: string[];
+  /** Length of the clip; default 10 s (Muse). */
+  clipSec?: number;
+  /** All the scene's clips with their measured length (several camera moves of one picture). */
+  clips?: { file: string; sec: number }[];
+  /** How the scene is cut on screen; unset = one shot (old jobs). */
+  shots?: Shot[];
+  /** contain = show the whole clip over the blurred picture (a 9:16 LumReels clip in another frame). */
+  clipFit?: "cover" | "contain";
 }
 
 export interface PlatformPost {
@@ -81,14 +154,55 @@ export interface PlatformPost {
   error?: string;
 }
 
+export interface SeoPack {
+  title: string;
+  description: string;
+  /** "#tag" words appended to the description. */
+  hashtags: string[];
+  /** YouTube keywords. */
+  tags: string[];
+  thumbnailText: string;
+  /** Title variants (curiosity, number, plain) with any over-the-top wording flagged. */
+  titleOptions?: { title: string; issues: string[] }[];
+  /** Three key points: for the description or a companion post. */
+  keyPoints?: string[];
+  /** Next topics that follow from this one, for a running knowledge series. */
+  followUps?: string[];
+  /** Rights checklist: what each part of the video is made from. */
+  checks: { ok: boolean; text: string }[];
+  by: string;
+  at: string;
+}
+
 export interface VideoJob {
   id: string;
   niche: Niche;
   format: VideoFormat;
+  duration?: VideoDuration;
   /** Explainer: the topic. Series: what this episode should be about (may be empty: continue the story). */
   topic: string;
   /** Extra instructions from the CEO when creating the job. */
   notes?: string;
+  audience?: Audience;
+  hook?: Hook;
+  /** Reference material pasted by the CEO: text, notes or links. */
+  sources?: string;
+  /** Text read from the links in `sources` (once, at research). */
+  sourceDocs?: { url: string; text?: string; error?: string }[];
+  /** The CEO's wish for the background music's mood (any language); the writer must follow it. */
+  musicMood?: string;
+  /** Background music: "auto" (a track from the music folder), "none", or a file name there. */
+  music?: string;
+  /** The track the last render used. */
+  musicUsed?: string;
+  /** Where the music of the last render came from, for the rights checklist and the description. */
+  musicCredit?: { source: "acestep" | "openverse" | "folder"; title?: string; creator?: string; license: string; url?: string };
+  /** What the retention editor (Claude) found and changed in the script. */
+  scriptNotes?: string;
+  /** What the script checker still finds after the retention edit (shown at the script review). */
+  scriptIssues?: { scene: number; text: string }[];
+  /** AI pictures checked for text/numbers they should not contain (1-based scene). */
+  imageChecks?: { scene: number; ok: boolean; note: string }[];
   seriesId?: string;
   episode?: number;
   stage: VideoStage;
@@ -101,6 +215,16 @@ export interface VideoJob {
   thumbnail?: string;
   publish: { youtube?: PlatformPost; facebook?: PlatformPost };
   progress: { at: string; text: string }[];
+  /** When each stage began: drives the time estimates. */
+  stageLog?: { stage: VideoStage; at: string }[];
+  /** Scenes done in the current per-scene stage. */
+  work?: { done: number; total: number };
+  /** Scenes that failed in the last run (1-based), each retryable on its own. */
+  sceneErrors?: { scene: number; error: string }[];
+  pausedStage?: VideoStage;
+  /** After a failure: the earlier stages it can be run again from ("skip" = go on without the failed step), with what each does. */
+  retryFrom?: { stage: VideoStage | "skip"; label: string }[];
+  seo?: SeoPack;
   error?: string;
   createdAt: string;
   updatedAt: string;
@@ -111,5 +235,11 @@ export interface RenderInput {
   fps: number;
   title: string;
   thumbnailText: string;
-  scenes: { audio: string; image: string; durationSec: number; onScreenText?: string; captions: SceneAsset["captions"] }[];
+  /** Scene whose picture is the thumbnail; default 0. */
+  thumbnailScene?: number;
+  scenes: (Omit<SceneAsset, "durationSec"> & { durationSec: number; onScreenText?: string })[];
+  /** Licensed background music in the job folder, looped under the voice. */
+  music?: { file: string; volume: number };
+  /** A short whoosh played on scene changes and punch cuts. */
+  sfx?: string;
 }

@@ -2356,16 +2356,59 @@ const VID_STAGE = {
   writing: ["q-running", "Đang viết kịch bản"],
   script_review: ["q-waiting_you", "Chờ duyệt kịch bản"],
   producing: ["q-running", "Đang làm giọng + ảnh"],
+  image_review: ["q-waiting_you", "Chờ duyệt ảnh"],
+  animating: ["q-running", "Muse đang dựng clip"],
+  editing: ["q-running", "Claude đang dựng"],
   rendering: ["q-running", "Đang dựng"],
+  polishing: ["q-running", "Claude xem lại bản dựng"],
+  seo: ["q-running", "AI viết tiêu đề + ảnh bìa"],
   final_review: ["q-waiting_you", "Chờ xem video"],
   publishing: ["q-running", "Đang đăng"],
   published: ["q-done", "Đã đăng"],
   failed: ["q-error", "Lỗi"],
+  paused: ["q-waiting_you", "Tạm dừng"],
   stopped: ["", "Đã dừng"],
 };
+/** Short names for the step bar. */
+const VID_STEP = {
+  researching: "Nghiên cứu",
+  writing: "Kịch bản",
+  script_review: "Duyệt kịch bản",
+  producing: "Giọng + ảnh",
+  image_review: "Duyệt ảnh",
+  animating: "Clip",
+  editing: "Kế hoạch dựng",
+  rendering: "Dựng",
+  polishing: "Claude xem lại",
+  seo: "SEO + ảnh bìa",
+  final_review: "Xem lại",
+  publishing: "Đăng",
+  published: "Đã đăng",
+};
+const VID_GATE = { script_review: "chờ bạn duyệt kịch bản", image_review: "chờ bạn duyệt ảnh", final_review: "chờ bạn xem video", published: "đăng xong" };
+const VID_KIND = { concept: "Minh hoạ khái niệm", compare: "So sánh / đối chiếu", process: "Sơ đồ / quy trình", example: "Ví dụ thực tế", motion: "Chuyển động thực tế" };
+const VID_AUDIENCE = { general: "Phổ thông, dễ hiểu", student: "Học sinh / sinh viên", expert: "Chuyên ngành kỹ thuật / khoa học" };
+const VID_HOOK = { auto: "Để AI chọn", question: "Đặt câu hỏi / nghịch lý gây tò mò", myth: "Phá bỏ hiểu lầm phổ biến", result: "Nói kết quả trước, giải thích sau" };
+const VID_FMT = { short: "9:16 dọc", long: "16:9 ngang", square: "1:1 vuông" };
+const VID_DUR = { "30s": "30 giây", "60s": "60 giây", "3-5m": "3–5 phút", "6-8m": "6–8 phút" };
+const vidDuration = (j) => j.duration ?? (j.format === "long" ? "6-8m" : "60s");
 const vidBadge = (s) => `<span class="qstate ${(VID_STAGE[s] ?? ["", s])[0]}">${esc((VID_STAGE[s] ?? ["", s])[1])}</span>`;
 const vidFile = (kind, id, name) => `/api/video/file/${kind}/${encodeURIComponent(id)}/${encodeURIComponent(name)}`;
-const VID_RUNNING = ["researching", "writing", "producing", "rendering", "publishing"];
+const VID_RUNNING = ["researching", "writing", "producing", "animating", "editing", "rendering", "polishing", "seo", "publishing"];
+const VID_WHO = { claude: "Claude", gemini: "Gemini", muse: "Muse" };
+const VID_DEBATE_STAGE = { research: "Nghiên cứu", script: "Kịch bản", images: "Yêu cầu vẽ ảnh", motion: "Yêu cầu chuyển động", edit: "Kế hoạch dựng", review: "Xem bản dựng" };
+const VID_PRIVACY = { private: "Riêng tư", unlisted: "Không công khai", public: "Công khai" };
+const vidAspectSelect = (id, value) => `<select id="${id}">${Object.entries(VID_FMT).map(([v, l]) => `<option value="${v}" ${v === value ? "selected" : ""}>${{ short: "9:16 Dọc", long: "16:9 Ngang", square: "1:1 Vuông" }[v]}</option>`).join("")}</select>`;
+const vidDurationSelect = (id, value) => `<select id="${id}">${["30s", "60s", "3-5m"].map((v) => `<option value="${v}" ${v === value ? "selected" : ""}>${VID_DUR[v]}</option>`).join("")}</select>`;
+
+/** "14:05" today, "14:05 thứ Ba" another day; with "còn ~25 phút" when it is soon. */
+function vidWhen(iso) {
+  const t = new Date(iso);
+  const min = Math.max(1, Math.round((t - Date.now()) / 60000));
+  const day = t.toDateString() === new Date().toDateString() ? "" : ` ${t.toLocaleDateString("vi-VN", { weekday: "long" })}`;
+  const left = min < 90 ? `còn ~${min} phút` : `còn ~${Math.round(min / 6) / 10} giờ`;
+  return `${fmtTime(iso)}${day} (${left})`;
+}
 
 async function loadVideo() {
   const [snap, voices] = await Promise.all([fetch("/api/video").then((r) => r.json()), state.videoVoices ? null : fetch("/api/video/voices").then((r) => (r.ok ? r.json() : []))]);
@@ -2382,22 +2425,15 @@ function renderVideo() {
   if (!el.querySelector("#vid-explainer-form")) {
     el.innerHTML = `
       <div class="vid-grid">
-        <div class="panel vid-wide"><div id="vid-config" class="vid-config"></div>
-          <form id="vid-clone" class="vid-clone" onsubmit="return false" hidden>
-            <span class="panel-sub">Nhái giọng của bạn</span>
-            <input class="feedback-input vid-inline" id="vid-clone-name" placeholder="Tên giọng, vd: Giọng của tôi" />
-            <input type="file" id="vid-clone-file" accept=".wav,.mp3,.m4a,.flac,.ogg,audio/*" />
-            <button class="btn btn-small" data-action="vid-clone">Thêm giọng</button>
-            <span class="muted small">File 3–8 giây, nói rõ, ít tiếng ồn. Chỉ dùng giọng của bạn hoặc người đã đồng ý.</span>
-          </form>
-        </div>
+        <div class="panel vid-wide"><div id="vid-config" class="vid-config"></div></div>
         <div class="panel vid-card">
           <div class="panel-title">Video giải thích kiến thức</div>
           <form id="vid-explainer-form" onsubmit="return false">
-            <label class="panel-sub" for="vid-topic">Chủ đề</label>
-            <input class="feedback-input" id="vid-topic" placeholder="vd: Vì sao máy bay bay được" />
+            <label class="panel-sub" for="vid-topic">Chủ đề — mỗi dòng một video, xếp hàng chạy lần lượt</label>
+            <textarea class="feedback-input" id="vid-topic" rows="2" placeholder="vd: Vì sao máy bay bay được&#10;Vì sao nước biển mặn"></textarea>
             <label class="panel-sub" for="vid-engine">Kiểu dựng</label>
-            <select id="vid-engine"><option value="slides">Ảnh + chuyển động (dọc hoặc ngang)</option><option value="lumreels">Motion graphics LumReels (chỉ dọc)</option></select>
+            <select id="vid-engine"><option value="slides">Ảnh + chuyển động</option><option value="lumreels">Motion graphics LumReels (chỉ 9:16)</option><option value="collab">AI phối hợp: Claude · Gemini · Muse (thử nghiệm)</option></select>
+            <div id="vid-collab" class="muted small" hidden>Claude viết nghiên cứu và bàn với Gemini đến khi thống nhất → Gemini và Muse cùng viết kịch bản, Claude duyệt → bạn duyệt kịch bản → Muse vẽ ảnh theo yêu cầu của Gemini → <b>bạn duyệt ảnh</b> → Muse dựng clip 10 giây mỗi cảnh → Claude lên kế hoạch dựng hoàn chỉnh → bạn xem rồi đăng. Mỗi clip Muse mất vài phút.</div>
             <div id="vid-lr" class="vid-lr" hidden>
               <div class="vid-lr-pick">
                 <img id="vid-lr-thumb" alt="" />
@@ -2413,13 +2449,29 @@ function renderVideo() {
               <div class="muted small">Claude viết code từng cảnh rồi tự xem và sửa: khoảng 5–10 phút mỗi video, dùng hạn mức Claude của bạn. Lời đọc giữ nguyên văn kịch bản bạn đã duyệt; chỉ dùng giọng VieNeu có sẵn.</div>
             </div>
             <div class="vid-row">
-              <label class="panel-sub" id="vid-format-wrap">Định dạng <select id="vid-format"><option value="short">Ngắn dọc (~1 phút)</option><option value="long">Dài ngang (6–8 phút)</option></select></label>
-              <label class="panel-sub">Giọng đọc <select id="vid-voice"></select></label>
-              <label class="panel-sub" id="vid-source-wrap">Ảnh <select id="vid-source"><option value="stock">Ảnh thật Openverse (miễn phí)</option><option value="ai">Ảnh AI vẽ trên máy</option></select></label>
+              <label class="panel-sub">Tỷ lệ khung hình ${vidAspectSelect("vid-aspect", "short")}</label>
+              <label class="panel-sub">Thời lượng mục tiêu ${vidDurationSelect("vid-duration", "60s")}</label>
             </div>
-            <label class="panel-sub" for="vid-notes">Ghi chú cho người viết (tuỳ chọn)</label>
+            <div class="vid-row">
+              <label class="panel-sub">Đối tượng / mức chuyên sâu <select id="vid-audience">${Object.entries(VID_AUDIENCE).map(([v, l]) => `<option value="${v}">${l}</option>`).join("")}</select></label>
+              <label class="panel-sub">Kiểu mở đầu (hook) <select id="vid-hook">${Object.entries(VID_HOOK).map(([v, l]) => `<option value="${v}">${l}</option>`).join("")}</select></label>
+            </div>
+            <div class="vid-row">
+              <label class="panel-sub">Giọng đọc <select id="vid-voice"></select></label>
+              <label class="panel-sub">Nhạc nền <span class="vid-inline-row"><select id="vid-music"><option value="auto">Tự chọn từ thư mục nhạc</option><option value="none">Không nhạc</option></select><button class="btn btn-small-inline" data-action="vid-music-reload" title="Đọc lại thư mục nhạc">↻</button></span></label>
+            </div>
+            <div class="vid-row">
+              <label class="panel-sub" id="vid-source-wrap">Hình minh hoạ <select id="vid-source"><option value="mixed">Tự chọn theo loại cảnh (FLUX · Openverse · sơ đồ · Muse)</option><option value="stock">Ảnh thật Openverse (miễn phí)</option><option value="ai">Ảnh AI vẽ trên máy</option></select></label>
+            </div>
+            <div id="vid-mixed" class="muted small" hidden>Mỗi cảnh được gắn nhãn: <b>khái niệm</b> → ảnh FLUX · <b>ví dụ thực tế</b> → ảnh thật Openverse · <b>so sánh, sơ đồ/quy trình</b> → sơ đồ chữ dựng bằng code (hoặc LumReels) · <b>chuyển động thực tế</b> → clip Muse (khi đã nối Muse).
+              <label class="check" id="vid-mixed-lr-wrap"><input type="checkbox" id="vid-mixed-lr" /> Dùng LumReels cho cảnh so sánh/sơ đồ (mỗi cảnh thêm 5–10 phút và hạn mức Claude)</label></div>
+            <label class="panel-sub" for="vid-music-mood">Không khí nhạc nền (tuỳ chọn) — để trống thì AI tự chọn theo chủ đề</label>
+            <input class="feedback-input" id="vid-music-mood" maxlength="200" placeholder="vd: trầm, chỉ piano và tiếng mưa nhẹ · hoặc: tươi vui, guitar mộc, nhịp nhẹ" />
+            <label class="panel-sub" for="vid-sources">Tài liệu tham khảo (tuỳ chọn) — dán đoạn văn, ghi chú hoặc tối đa 3 link bài viết để AI bám theo</label>
+            <textarea class="feedback-input" id="vid-sources" rows="3" placeholder="vd: https://vi.wikipedia.org/wiki/Tán_xạ_Rayleigh&#10;hoặc dán số liệu, trích đoạn sách…"></textarea>
+            <label class="panel-sub" for="vid-notes">Ghi chú cho người viết (tuỳ chọn, dùng cho mọi chủ đề ở trên)</label>
             <textarea class="feedback-input" id="vid-notes" rows="2" placeholder="vd: dành cho học sinh cấp 2, giọng gần gũi"></textarea>
-            <div class="decision-row"><button class="btn btn-primary" data-action="vid-explainer">Tạo video</button></div>
+            <div class="decision-row"><button class="btn btn-primary" data-action="vid-explainer">Xếp vào hàng đợi</button></div>
           </form>
         </div>
         <div class="panel vid-card">
@@ -2429,7 +2481,8 @@ function renderVideo() {
             <textarea class="feedback-input" id="vid-premise" rows="3" placeholder="vd: Hai học sinh ở Hội An phát hiện chiếc đèn lồng có thể đưa người về quá khứ…"></textarea>
             <div class="vid-row">
               <label class="panel-sub">Thể loại <input class="feedback-input" id="vid-genre" placeholder="phiêu lưu, bí ẩn" /></label>
-              <label class="panel-sub">Định dạng <select id="vid-series-format"><option value="short">Ngắn dọc</option><option value="long">Dài ngang</option></select></label>
+              <label class="panel-sub">Tỷ lệ khung hình ${vidAspectSelect("vid-series-format", "short")}</label>
+              <label class="panel-sub">Thời lượng mỗi tập ${vidDurationSelect("vid-series-duration", "60s")}</label>
             </div>
             <label class="panel-sub" for="vid-style">Phong cách hình (tuỳ chọn, tiếng Anh)</label>
             <input class="feedback-input" id="vid-style" placeholder="vd: 2D anime, soft cel shading, warm muted palette" />
@@ -2437,12 +2490,43 @@ function renderVideo() {
           </form>
         </div>
         <div class="panel vid-wide">
+          <div class="panel-title">Giọng đọc</div>
+          <div class="vid-voices">
+            <div class="vid-voice-row">
+              <label class="panel-sub">Giọng <select id="vid-vm-voice"></select></label>
+              <button class="btn btn-small" data-action="vid-vm-preview">▶ Nghe thử</button>
+              <button class="btn btn-small" data-action="vid-vm-clip" id="vid-vm-clip">Nghe mẫu gốc</button>
+              <button class="btn btn-small btn-danger-ghost" data-action="vid-vm-remove" id="vid-vm-remove">Xoá giọng</button>
+              <audio id="vid-vm-audio" controls hidden></audio>
+            </div>
+            <div class="vid-voice-row">
+              <label class="panel-sub vid-range">Tốc độ đọc <span><input type="range" id="vid-vm-speed" min="0.7" max="1.5" step="0.05" value="1" /> <output id="vid-vm-speed-v">1.00×</output></span></label>
+              <label class="panel-sub vid-range">Cao độ <span><input type="range" id="vid-vm-pitch" min="-4" max="4" step="0.5" value="0" /> <output id="vid-vm-pitch-v">0</output></span></label>
+              <label class="panel-sub vid-range" title="Độ biến thiên khi VieNeu đọc (temperature). 0.8 là mặc định; cao hơn = có cảm xúc hơn nhưng dễ đọc lệch — nghe thử trước khi dùng">Biểu cảm <span><input type="range" id="vid-vm-expr" min="0.5" max="1.2" step="0.05" value="0.8" /> <output id="vid-vm-expr-v">0.80</output></span></label>
+              <button class="btn btn-small" data-action="vid-vm-save">Lưu thiết lập giọng</button>
+              <span class="muted small">Áp dụng cho câu đọc mới của giọng này (kể cả nhân vật phim). Câu có con số hoặc ý chính tự đọc chậm hơn một chút, có nhịp ngừng trước. LumReels tự đọc nên không dùng thiết lập này.</span>
+            </div>
+            <form id="vid-clone" class="vid-clone" onsubmit="return false" hidden>
+              <span class="panel-sub">Nhái giọng của bạn</span>
+              <input class="feedback-input vid-inline" id="vid-clone-name" placeholder="Tên giọng, vd: Giọng của tôi" />
+              <input type="file" id="vid-clone-file" accept=".wav,.mp3,.m4a,.flac,.ogg,audio/*" />
+              <button class="btn btn-small" data-action="vid-clone-play" id="vid-clone-play" disabled>▶ Nghe file vừa chọn</button>
+              <button class="btn btn-small" data-action="vid-clone">Thêm giọng</button>
+              <span class="muted small">File 3–8 giây, nói rõ, ít tiếng ồn. Chỉ dùng giọng của bạn hoặc người đã đồng ý.</span>
+            </form>
+          </div>
+        </div>
+        <div class="panel vid-wide">
+          <div class="panel-title">Hàng đợi xử lý</div>
+          <div id="vid-queue"></div>
+        </div>
+        <div class="panel vid-wide">
           <div class="panel-title">Các bộ phim</div>
-          <div id="vid-series"></div>
+          <div id="vid-series" class="vid-cards"></div>
         </div>
         <div class="panel vid-wide">
           <div class="panel-title">Video</div>
-          <div id="vid-jobs"></div>
+          <div id="vid-jobs" class="vid-cards"></div>
         </div>
       </div>`;
   }
@@ -2454,30 +2538,57 @@ function renderVideo() {
     item(Boolean(c.images.stock), c.images.stock ? "Ảnh thật Openverse" : "Không dùng ảnh thật", "Openverse bật mặc định, không cần key; VIDEO_STOCK=none để tắt"),
     item(Boolean(c.images.ai) && c.images.ai !== "mock", { mflux: "Ảnh AI FLUX.2 (vẽ trên máy)", gemini: "Ảnh AI Gemini (tính phí)" }[c.images.ai] ?? (c.images.ai ? "Ảnh AI: giả lập" : "Không dùng ảnh AI"), "VIDEO_IMAGES=mflux|gemini|mock|none"),
     item(c.lumreels, c.lumreels ? "LumReels (motion graphics)" : "Chưa nối LumReels", "LUMREELS_DIR=đường dẫn tới lumreels"),
+    item(c.collab, c.collab ? `AI phối hợp (${c.collabModels?.claude} · ${c.collabModels?.gemini} · Muse)` : "Chưa dùng được AI phối hợp", "Cần VIDEO_WRITER=real và MUSE_PROVIDER=real; model: VIDEO_COLLAB_CLAUDE_MODEL, VIDEO_COLLAB_GEMINI_MODEL; số vòng bàn luận: VIDEO_COLLAB_ROUNDS"),
+    item(Boolean(c.musicSources?.ai), c.musicSources?.ai ? "Nhạc AI ACE-Step (trên máy)" : "Chưa nối ACE-Step", "ACESTEP_DIR=đường dẫn tới ACE-Step-1.5 (tự bật server cổng 8001)"),
+    item((c.music ?? []).length > 0, (c.music ?? []).length ? `Thư mục nhạc: ${c.music.length} bài` : "Thư mục nhạc trống", `Bỏ file nhạc có giấy phép (mp3, m4a, wav) vào ${c.musicDir ?? "data/video/music"}; thêm <tên bài>.license.txt ghi nguồn/giấy phép`),
     item(c.youtube, c.youtube ? "YouTube" : "Chưa nối YouTube", "YOUTUBE_CLIENT_ID/SECRET + npm run video:youtube-auth"),
     item(c.facebook, c.facebook ? "Facebook" : "Chưa nối Facebook", "FACEBOOK_PAGE_ID + FACEBOOK_PAGE_TOKEN"),
-  ].join("") + `<span class="muted small">Rê chuột lên từng mục để xem biến cần đặt trong .env</span>`;
-  const vsel = $("#vid-voice");
+  ].join("") + `<span class="muted small">${c.youtube || c.facebook ? "Đã nối nơi đăng: sau khi dựng, AI tự viết tiêu đề, mô tả, hashtag và ảnh bìa. " : ""}Rê chuột lên từng mục để xem biến cần đặt trong .env</span>`;
   const vKey = `${(state.videoVoices ?? []).map((v) => v.name).join("|")}|${c.defaultVoice}`;
+  const vsel = $("#vid-voice");
   if (vsel.dataset.key !== vKey) {
     const keep = vsel.value;
     vsel.outerHTML = voiceSelect("voice", keep, c.defaultVoice).replace("<select", `<select id="vid-voice" data-key="${esc(vKey)}"`);
   }
+  const msel = $("#vid-music");
+  const mKey = JSON.stringify([c.music ?? [], c.musicSources]);
+  if (msel.dataset.key !== mKey) {
+    const keep = msel.value;
+    const src = c.musicSources ?? {};
+    msel.innerHTML = `<option value="auto">Tự động: AI sáng tác → Openverse → thư mục</option>
+      <option value="ai" ${src.ai ? "" : "disabled"}>AI sáng tác riêng (ACE-Step)${src.ai ? "" : " — chưa cấu hình"}</option>
+      <option value="openverse" ${src.stock ? "" : "disabled"}>Nhạc CC0 từ Openverse</option>
+      <option value="none">Không nhạc</option>
+      ${(c.music ?? []).length ? `<optgroup label="Thư mục nhạc của bạn">${c.music.map((m) => `<option value="${esc(m.name)}">${esc(m.name)}${m.license ? "" : " ⚠ chưa có giấy phép"}</option>`).join("")}</optgroup>` : ""}`;
+    msel.value = [...msel.options].some((o) => o.value === keep) ? keep : "auto";
+    msel.dataset.key = mKey;
+  }
+  const vm = $("#vid-vm-voice");
+  if (vm.dataset.key !== vKey) {
+    const keep = vm.value;
+    vm.outerHTML = voiceSelect("vm", keep, c.defaultVoice).replace("<select", `<select id="vid-vm-voice" data-key="${esc(vKey)}"`);
+    syncVoiceManager();
+  }
   $("#vid-engine").querySelector('[value="lumreels"]').disabled = !c.lumreels;
-  if (!c.lumreels && $("#vid-engine").value === "lumreels") $("#vid-engine").value = "slides";
+  $("#vid-engine").querySelector('[value="collab"]').disabled = !c.collab;
+  if ((!c.lumreels && $("#vid-engine").value === "lumreels") || (!c.collab && $("#vid-engine").value === "collab")) $("#vid-engine").value = "slides";
   syncVideoEngine();
-  const clone = $("#vid-clone");
-  clone.hidden = c.tts !== "vieneu";
+  $("#vid-clone").hidden = c.tts !== "vieneu";
   const src = $("#vid-source");
   src.querySelector('[value="stock"]').disabled = !c.images.stock;
   src.querySelector('[value="ai"]').disabled = !c.images.ai;
+  src.querySelector('[value="mixed"]').disabled = !c.images.ai;
   if (src.selectedOptions[0]?.disabled) src.value = c.images.stock ? "stock" : "ai";
+  syncVideoEngine();
+
+  renderVideoQueue(d);
 
   const seriesBox = $("#vid-series");
-  const sKey = JSON.stringify([d.series, d.busySeries, state.videoVoices?.length]);
+  const sKey = JSON.stringify([d.series, d.busySeries, state.videoVoices?.length, d.jobs.filter((j) => j.seriesId).map((j) => [j.id, j.stage, j.thumbnail])]);
   if (seriesBox.dataset.key !== sKey) {
+    const open = new Set([...seriesBox.querySelectorAll(".vid-series details[open]")].map((x) => x.closest("[data-series]").dataset.series));
     seriesBox.dataset.key = sKey;
-    seriesBox.innerHTML = d.series.length ? d.series.map((s) => renderSeriesCard(s, d)).join("") : `<div class="muted">Chưa có phim nào. Nhập ý tưởng ở trên để Claude dựng nhân vật.</div>`;
+    seriesBox.innerHTML = d.series.length ? d.series.map((s) => renderSeriesCard(s, d, open.has(s.id))).join("") : `<div class="muted">Chưa có phim nào. Nhập ý tưởng ở trên để Claude dựng nhân vật.</div>`;
   }
 
   const jobsBox = $("#vid-jobs");
@@ -2491,12 +2602,12 @@ function renderVideo() {
   for (const job of d.jobs) {
     seen.add(job.id);
     let card = jobsBox.querySelector(`[data-vjob="${CSS.escape(job.id)}"]`);
-    const key = `${job.updatedAt}|${d.running === job.id}|${d.queued.includes(job.id)}|${JSON.stringify(c)}`;
+    const key = `${job.updatedAt}|${d.running === job.id}|${d.queued.indexOf(job.id)}|${JSON.stringify(d.eta?.[job.id] ?? null)}|${JSON.stringify(c)}`;
     if (!card) {
       card = document.createElement("div");
       card.className = "vid-job";
       card.dataset.vjob = job.id;
-      card.dataset.open = VID_RUNNING.includes(job.stage) || job.stage.endsWith("_review") ? "1" : "";
+      card.dataset.open = job.stage.endsWith("_review") || job.stage === "failed" ? "1" : "";
     }
     if (card.dataset.key !== key) {
       const kept = [...card.querySelectorAll("textarea, select, input")].map((x) => [x.dataset.k, x.type === "checkbox" ? x.checked : x.value]);
@@ -2516,15 +2627,109 @@ function renderVideo() {
   for (const card of [...jobsBox.querySelectorAll("[data-vjob]")]) if (!seen.has(card.dataset.vjob)) card.remove();
 }
 
+/** Running first, then the queue in order, then paused videos; each with its estimate. */
+function renderVideoQueue(d) {
+  const box = $("#vid-queue");
+  const byId = (id) => d.jobs.find((j) => j.id === id);
+  const rows = [...(d.running ? [d.running] : []), ...d.queued].map(byId).filter(Boolean);
+  const paused = d.jobs.filter((j) => j.stage === "paused");
+  const key = JSON.stringify([rows.map((j) => [j.id, j.stage, j.work]), paused.map((j) => j.id), d.eta]);
+  if (box.dataset.key === key) return;
+  box.dataset.key = key;
+  if (!rows.length && !paused.length) {
+    box.innerHTML = `<div class="muted small">Không có video nào đang chạy. Video đang chờ bạn duyệt nằm trong danh sách Video bên dưới.</div>`;
+    return;
+  }
+  const title = (j) => esc(j.script?.title ?? (j.seriesId ? `${d.series.find((s) => s.id === j.seriesId)?.title ?? "Phim"} · Tập ${j.episode}` : j.topic));
+  const row = (j, i) => {
+    const eta = d.eta?.[j.id];
+    const running = d.running === j.id;
+    const work = running && j.work ? ` · ${j.work.done}/${j.work.total} cảnh` : "";
+    const when = eta ? `${eta.startsAt && !running ? `bắt đầu ~${fmtTime(eta.startsAt)} · ` : ""}${VID_GATE[eta.gate] ?? "xong"} lúc ${vidWhen(eta.at)}` : "";
+    return `<div class="vid-q-row">
+      <span class="vid-q-pos">${j.stage === "paused" ? "‖" : running ? "▶" : i}</span>
+      <div class="vid-q-main"><b>${title(j)}</b>
+        <div class="muted small">${vidBadge(j.stage)} ${j.stage === "paused" ? `dừng ở bước ${esc(VID_STEP[j.pausedStage] ?? j.pausedStage ?? "")}` : work.replace(/^ · /, "")}${when ? `${j.stage !== "paused" && !work ? "" : " · "}${esc(when)}` : ""}</div>
+      </div>
+      <span class="vid-tools">${vidRunTools(j)}</span>
+    </div>`;
+  };
+  box.innerHTML = rows.map((j, i) => row(j, i)).join("") + paused.map((j) => row(j, 0)).join("") + `<div class="muted small">Mỗi lúc chạy một video; video sau bắt đầu khi video trước tới bước cần bạn duyệt. Thời gian ước tính theo các lần chạy trước trên máy này.</div>`;
+}
+
+/** Pause/resume/cancel/retry, shared by the queue and the cards. */
+function vidRunTools(job) {
+  const id = esc(job.id);
+  return [
+    VID_RUNNING.includes(job.stage) ? `<button class="btn btn-small-inline" data-action="vid-pause" data-job="${id}">Tạm dừng</button>` : "",
+    job.stage === "paused" ? `<button class="btn btn-small-inline" data-action="vid-resume" data-job="${id}">Tiếp tục</button>` : "",
+    job.stage === "failed" ? `<button class="btn btn-small-inline" data-action="vid-retry" data-job="${id}">${job.sceneErrors?.length ? "Chạy lại cảnh lỗi" : "Chạy lại"}</button>` : "",
+    VID_RUNNING.includes(job.stage) || job.stage.endsWith("_review") || job.stage === "paused" ? `<button class="btn btn-small-inline btn-danger-ghost" data-action="vid-stop" data-job="${id}">Huỷ</button>` : "",
+    ["failed", "stopped", "paused"].includes(job.stage) ? `<button class="btn btn-small-inline btn-danger-ghost" data-action="vid-remove" data-job="${id}">Xoá</button>` : "",
+  ].join("");
+}
+
+/** The step bar: done steps, the current one (running, waiting for you, failed or paused), the rest. */
+function renderSteps(job) {
+  const flow = job.flow ?? [];
+  if (job.stage === "stopped" || !flow.length) return "";
+  const at = job.stage === "failed" ? job.failedStage : job.stage === "paused" ? job.pausedStage : job.stage;
+  const cur = flow.indexOf(at);
+  const shown = flow.filter((s) => s !== "published");
+  return `<ol class="vid-steps">${shown
+    .map((s, i) => {
+      const state =
+        job.stage === "published" || i < cur ? "done" : i === cur ? (job.stage === "failed" ? "error" : job.stage === "paused" ? "paused" : s.endsWith("_review") ? "wait" : "now") : "";
+      return `<li class="${state}" title="${esc(VID_STEP[s] ?? s)}"><span>${esc(VID_STEP[s] ?? s)}</span></li>`;
+    })
+    .join("")}</ol>`;
+}
+
 /** The explainer form for the chosen engine: LumReels is vertical only and draws its own pictures. */
 function syncVideoEngine() {
   const lr = $("#vid-engine")?.value === "lumreels";
-  $("#vid-lr").hidden = !lr;
-  $("#vid-source-wrap").hidden = lr;
-  const fmt = $("#vid-format");
+  const collab = $("#vid-engine")?.value === "collab";
+  const mixed = !lr && !collab && $("#vid-source")?.value === "mixed";
+  const mixedLr = mixed && Boolean(state.video?.config.lumreels) && $("#vid-mixed-lr").checked;
+  $("#vid-lr").hidden = !lr && !mixedLr;
+  $("#vid-collab").hidden = !collab;
+  $("#vid-source-wrap").hidden = lr || collab;
+  $("#vid-mixed").hidden = !mixed;
+  $("#vid-mixed-lr-wrap").hidden = !state.video?.config.lumreels;
+  const fmt = $("#vid-aspect");
   if (lr) fmt.value = "short";
   fmt.disabled = lr;
-  if (lr && !state.lumreelsTemplates) loadLumreelsTemplates();
+  if ((lr || mixedLr) && !state.lumreelsTemplates) loadLumreelsTemplates();
+}
+
+/** Speed/pitch sliders and the clone-only buttons follow the chosen voice. */
+function syncVoiceManager() {
+  const d = state.video;
+  const sel = $("#vid-vm-voice");
+  if (!d || !sel) return;
+  const name = sel.value || d.config.defaultVoice;
+  const fx = d.voiceFx?.[name] ?? { speed: 1, pitch: 0 };
+  $("#vid-vm-speed").value = fx.speed;
+  $("#vid-vm-pitch").value = fx.pitch;
+  $("#vid-vm-expr").value = fx.expr ?? 0.8;
+  syncVoiceLabels();
+  const cloned = (state.videoVoices ?? []).some((v) => v.name === sel.value && v.label === "Giọng nhái");
+  $("#vid-vm-clip").hidden = !cloned;
+  $("#vid-vm-remove").hidden = !cloned;
+}
+
+function syncVoiceLabels() {
+  $("#vid-vm-speed-v").textContent = `${Number($("#vid-vm-speed").value).toFixed(2)}×`;
+  const p = Number($("#vid-vm-pitch").value);
+  $("#vid-vm-pitch-v").textContent = p > 0 ? `+${p}` : String(p);
+  $("#vid-vm-expr-v").textContent = Number($("#vid-vm-expr").value).toFixed(2);
+}
+
+function vidPlay(url) {
+  const a = $("#vid-vm-audio");
+  a.hidden = false;
+  a.src = url;
+  a.play().catch(() => {});
 }
 
 async function loadLumreelsTemplates() {
@@ -2553,8 +2758,13 @@ function showLumreelsTemplate() {
 }
 
 document.addEventListener("change", (e) => {
-  if (e.target.id === "vid-engine") syncVideoEngine();
+  if (e.target.id === "vid-engine" || e.target.id === "vid-source" || e.target.id === "vid-mixed-lr") syncVideoEngine();
   if (e.target.id === "vid-lr-template") showLumreelsTemplate();
+  if (e.target.id === "vid-vm-voice") syncVoiceManager();
+  if (e.target.id === "vid-clone-file") $("#vid-clone-play").disabled = !e.target.files[0];
+});
+document.addEventListener("input", (e) => {
+  if (["vid-vm-speed", "vid-vm-pitch", "vid-vm-expr"].includes(e.target.id)) syncVoiceLabels();
 });
 
 function voiceSelect(k, value, def) {
@@ -2563,35 +2773,57 @@ function voiceSelect(k, value, def) {
   return `<select data-k="${esc(k)}">${opts.join("")}</select>`;
 }
 
-function renderSeriesCard(s, d) {
-  const eps = d.jobs.filter((j) => j.seriesId === s.id);
+/** A picture for a card: the thumbnail, else the first scene's picture, else a character portrait. */
+function vidCover(job) {
+  if (job.thumbnail) return vidFile("job", job.id, job.thumbnail);
+  const first = job.scenes?.[0]?.image ?? job.collab?.scenes?.find((s) => s.image)?.image;
+  return first ? vidFile("job", job.id, first) : "";
+}
+
+function renderSeriesCard(s, d, open) {
+  const eps = d.jobs.filter((j) => j.seriesId === s.id).sort((a, b) => (a.episode ?? 0) - (b.episode ?? 0));
   const busy = d.busySeries.includes(s.id);
   const portraitsMissing = s.characters.some((c) => !c.refImage);
-  return `<div class="vid-series" data-series="${esc(s.id)}">
-    <div class="vid-series-head">
-      <div><b>${esc(s.title)}</b> <span class="muted small">· ${esc(s.genre)} · ${s.format === "long" ? "dài ngang" : "ngắn dọc"} · ${eps.length} tập</span>
-        <div class="muted small">${esc(s.premise)}</div>
-        <div class="small">Phong cách: <input class="feedback-input vid-inline" data-k="style" value="${esc(s.style)}" /></div>
-        <div class="small">Giọng dẫn truyện: ${voiceSelect("narrator", s.narratorVoice, d.config.defaultVoice)}</div>
+  const latest = [...eps].reverse().find((j) => vidCover(j));
+  const face = s.characters.find((c) => c.refImage);
+  const cover = latest ? vidCover(latest) : face ? vidFile("series", s.id, face.refImage) : "";
+  const published = eps.filter((j) => j.stage === "published").length;
+  return `<div class="vid-series vid-tile" data-series="${esc(s.id)}">
+    <div class="vid-cover ${esc(s.format)}">${cover ? `<img src="${cover}" alt="" loading="lazy" />` : `<span class="muted small">Chưa có ảnh</span>`}
+      <span class="vid-cover-badge">${eps.length} tập · ${published} đã đăng</span></div>
+    <div class="vid-tile-info">
+      <b>${esc(s.title)}</b>
+      <div class="muted small">${esc(s.genre)} · ${esc(VID_FMT[s.format] ?? s.format)} · ${esc(VID_DUR[s.duration ?? (s.format === "long" ? "3-5m" : "60s")])}/tập</div>
+      <div class="muted small vid-clamp">${esc(s.premise)}</div>
+      ${eps.length ? `<div class="vid-eps">${eps.map((j) => `<span class="vid-ep" title="${esc(VID_STAGE[j.stage]?.[1] ?? j.stage)}">Tập ${j.episode} ${vidBadge(j.stage)}</span>`).join("")}</div>` : ""}
+      <div class="decision-row">
+        <input class="feedback-input" data-k="ep-topic" placeholder="Ý tưởng tập mới (trống = tự nối tiếp)" />
+        <button class="btn btn-primary btn-small" data-action="vid-episode" data-series="${esc(s.id)}">Tập mới</button>
       </div>
     </div>
-    <div class="vid-chars">${s.characters
-      .map(
-        (ch, i) => `<div class="vid-char" data-char="${i}">
-          ${ch.refImage ? `<img src="${vidFile("series", s.id, ch.refImage)}" alt="${esc(ch.name)}" loading="lazy" />` : `<div class="vid-char-ph">Chưa có ảnh</div>`}
-          <input class="feedback-input" data-k="name-${i}" value="${esc(ch.name)}" aria-label="Tên" />
-          <textarea class="feedback-input" rows="3" data-k="look-${i}" aria-label="Ngoại hình (tiếng Anh)">${esc(ch.look)}</textarea>
-          <input class="feedback-input" data-k="pers-${i}" value="${esc(ch.personality)}" aria-label="Tính cách" />
-          ${voiceSelect(`voice-${i}`, ch.voice, d.config.defaultVoice)}
-        </div>`,
-      )
-      .join("")}</div>
-    <div class="decision-row">
-      <button class="btn btn-small" data-action="vid-series-save" data-series="${esc(s.id)}">Lưu nhân vật</button>
-      <button class="btn btn-small" data-action="vid-portraits" data-series="${esc(s.id)}" ${busy || !d.config.images.ai ? "disabled" : ""}>${busy ? "Đang tạo ảnh…" : portraitsMissing ? "Tạo ảnh nhân vật" : "Tạo lại ảnh thiếu"}</button>
-      <input class="feedback-input vid-inline" data-k="ep-topic" placeholder="Ý tưởng tập mới (để trống = Gemini tự nối tiếp)" />
-      <button class="btn btn-primary" data-action="vid-episode" data-series="${esc(s.id)}">Tập mới</button>
-    </div>
+    <details ${open ? "open" : ""}><summary class="small">Nhân vật, giọng và phong cách</summary>
+      <div class="small">Phong cách: <input class="feedback-input vid-inline" data-k="style" value="${esc(s.style)}" /></div>
+      <div class="vid-row small">
+        <label>Tỷ lệ khung hình <select data-k="s-format">${Object.keys(VID_FMT).map((v) => `<option value="${v}" ${v === s.format ? "selected" : ""}>${VID_FMT[v]}</option>`).join("")}</select></label>
+        <label>Thời lượng mỗi tập <select data-k="s-duration">${["30s", "60s", "3-5m"].map((v) => `<option value="${v}" ${v === (s.duration ?? "") ? "selected" : ""}>${VID_DUR[v]}</option>`).join("")}</select></label>
+        <label>Giọng dẫn truyện ${voiceSelect("narrator", s.narratorVoice, d.config.defaultVoice)}</label>
+      </div>
+      <div class="vid-chars">${s.characters
+        .map(
+          (ch, i) => `<div class="vid-char" data-char="${i}">
+            ${ch.refImage ? `<img src="${vidFile("series", s.id, ch.refImage)}" alt="${esc(ch.name)}" loading="lazy" />` : `<div class="vid-char-ph">Chưa có ảnh</div>`}
+            <input class="feedback-input" data-k="name-${i}" value="${esc(ch.name)}" aria-label="Tên" />
+            <textarea class="feedback-input" rows="3" data-k="look-${i}" aria-label="Ngoại hình (tiếng Anh)">${esc(ch.look)}</textarea>
+            <input class="feedback-input" data-k="pers-${i}" value="${esc(ch.personality)}" aria-label="Tính cách" />
+            ${voiceSelect(`voice-${i}`, ch.voice, d.config.defaultVoice)}
+          </div>`,
+        )
+        .join("")}</div>
+      <div class="decision-row">
+        <button class="btn btn-small" data-action="vid-series-save" data-series="${esc(s.id)}">Lưu</button>
+        <button class="btn btn-small" data-action="vid-portraits" data-series="${esc(s.id)}" ${busy || !d.config.images.ai ? "disabled" : ""}>${busy ? "Đang tạo ảnh…" : portraitsMissing ? "Tạo ảnh nhân vật" : "Tạo lại ảnh thiếu"}</button>
+      </div>
+    </details>
   </div>`;
 }
 
@@ -2601,13 +2833,105 @@ function renderScript(sc) {
     <div class="muted small vid-pre">${esc(sc.description)}</div>
     <div class="small">Thẻ: ${sc.tags.map((t) => `<code>${esc(t)}</code>`).join(" ")} · Chữ thumbnail: <b>${esc(sc.thumbnailText)}</b></div>
     ${sc.summary ? `<div class="small">Tóm tắt tập: ${esc(sc.summary)}</div>` : ""}
+    ${sc.music ? `<div class="small">Nhạc nền: ${esc(sc.music)}</div>` : ""}
     <ol class="vid-scenes">${sc.scenes
       .map(
         (s) => `<li>${s.lines.map((l) => `<div>${l.speaker !== "narrator" ? `<b>${esc(l.speaker)}:</b> ` : ""}${esc(l.text)}</div>`).join("")}
-          <div class="muted small">Hình: ${esc(s.visual)}${s.onScreenText ? ` · Chữ trên hình: ${esc(s.onScreenText)}` : ""}</div></li>`,
+          <div class="small vid-scene-meta">${s.kind ? `<span class="vid-kind k-${esc(s.kind)}">${esc(VID_KIND[s.kind] ?? s.kind)}</span>` : ""}${s.onScreenText ? `<span class="vid-takeaway">${esc(s.onScreenText)}</span>` : ""}</div>
+          ${s.graphic ? `<div class="small">Sơ đồ: <b>${esc(s.graphic.title)}</b> — ${s.graphic.items.map(esc).join(" · ")}</div>` : ""}
+          <div class="muted small">Hình: ${esc(s.visual)}${s.search ? ` · Ảnh thật: "${esc(s.search)}"` : ""}</div></li>`,
       )
       .join("")}</ol>
   </div>`;
+}
+
+/** Where the AIs ended up: agreed or not, and Claude's notes when it never approved. */
+function collabStatus(c) {
+  const tag = (ok, yes, no) => `<span class="qstate ${ok ? "q-done" : "q-error"}">${esc(ok ? yes : no)}</span>`;
+  return `<div class="decision-row small">
+      ${tag(c.researchAgreed, `Claude + Gemini thống nhất nghiên cứu (${c.researchRounds} vòng)`, "Nghiên cứu chưa thống nhất hẳn")}
+      ${tag(c.scriptAgreed, "Muse đồng ý kịch bản", "Muse chưa đồng ý hẳn")}
+      ${tag(c.claudeApproved, "Claude đã duyệt kịch bản", "Claude CHƯA duyệt")}
+    </div>${c.claudeNotes ? `<details class="small" open><summary>Ghi chú cuối của Claude</summary><div class="vid-pre">${esc(c.claudeNotes)}</div></details>` : ""}`;
+}
+
+function renderDebate(list) {
+  return `<details class="small"><summary>Bàn luận giữa các AI (${list.length} lượt)</summary><div class="vid-debate">${list
+    .map((e) => `<div class="vid-turn who-${esc(e.who)}"><div class="muted small"><b>${esc(VID_WHO[e.who] ?? e.who)}</b> · ${esc(VID_DEBATE_STAGE[e.stage] ?? e.stage)} · ${esc(fmtTime(e.at))}</div><div class="vid-pre">${esc(e.text)}</div></div>`)
+    .join("")}</div></details>`;
+}
+
+/** The publishing pack: editable; the keys carry its time so a fresh AI version replaces what was typed. */
+function renderVidSeo(job, d) {
+  const seo = job.seo;
+  const id = esc(job.id);
+  const canMake = job.stage === "final_review" || job.stage === "published";
+  if (!seo) {
+    return canMake
+      ? `<div class="decision-row"><button class="btn btn-small" data-action="vid-seo-regen" data-part="all" data-job="${id}">Sinh gói xuất bản: tiêu đề, mô tả, 3 ý chính, hashtag, gợi ý tập tiếp</button></div>`
+      : "";
+  }
+  const k = (name) => `seo-${name}-${seo.at}`;
+  const regen = (part, label) => (canMake ? `<button class="btn btn-small-inline btn-ghost" data-action="vid-seo-regen" data-part="${part}" data-job="${id}">${label}</button>` : "");
+  const checks = seo.checks?.length
+    ? `<div class="vid-checks"><div class="panel-sub">Kiểm tra bản quyền</div>${seo.checks.map((c) => `<div class="small ${c.ok ? "" : "vid-warn"}">${c.ok ? "✓" : "⚠"} ${esc(c.text)}</div>`).join("")}</div>`
+    : "";
+  const options = (seo.titleOptions ?? []).length > 1
+    ? `<div class="vid-titles">${seo.titleOptions
+        .map(
+          (o) => `<div class="vid-title-opt ${o.title === seo.title ? "on" : ""}">
+            <span>${esc(o.title)}</span>
+            ${o.issues.length ? `<span class="small vid-warn">⚠ ${esc(o.issues.join(" · "))}</span>` : ""}
+            ${o.title === seo.title ? `<span class="small muted">đang dùng</span>` : canMake ? `<button class="btn btn-small-inline" data-action="vid-seo-title" data-title="${esc(o.title)}" data-job="${id}">Dùng</button>` : ""}
+          </div>`,
+        )
+        .join("")}</div>`
+    : "";
+  const issues = (seo.titleOptions ?? []).find((o) => o.title === seo.title)?.issues ?? [];
+  const follow = seo.followUps?.length
+    ? `<div class="vid-follow"><div class="panel-sub">Gợi ý tập tiếp theo ${regen("followups", "Gợi ý khác")}</div>${seo.followUps
+        .map((t, i) => `<div class="vid-follow-row"><span>${esc(t)}</span><button class="btn btn-small-inline" data-action="vid-followup" data-index="${i}" data-job="${id}">Tạo video này</button></div>`)
+        .join("")}</div>`
+    : canMake
+      ? `<div class="decision-row">${regen("followups", "Gợi ý tập tiếp theo")}</div>`
+      : "";
+  return `<div class="vid-seo">
+      <div class="panel-sub">Gói xuất bản (${esc(seo.by)} viết · sửa được trước khi đăng) ${regen("all", "Viết lại tất cả")}</div>
+      <div class="panel-sub">Tiêu đề ${regen("titles", "3 phương án khác")}</div>
+      ${options}
+      <input class="feedback-input" data-k="${k("title")}" value="${esc(seo.title)}" maxlength="100" aria-label="Tiêu đề" />
+      ${issues.length ? `<div class="small vid-warn">⚠ Tiêu đề đang dùng: ${esc(issues.join(" · "))}</div>` : ""}
+      <div class="panel-sub">Mô tả</div>
+      <textarea class="feedback-input" rows="4" data-k="${k("description")}" aria-label="Mô tả">${esc(seo.description)}</textarea>
+      <div class="panel-sub">3 ý chính (mỗi dòng một ý — tự thêm vào cuối mô tả khi đăng) ${regen("points", "Viết lại")}</div>
+      <textarea class="feedback-input" rows="3" data-k="${k("points")}" aria-label="3 ý chính">${esc((seo.keyPoints ?? []).join("\n"))}</textarea>
+      <div class="vid-row">
+        <label class="panel-sub">Hashtag <input class="feedback-input" data-k="${k("hashtags")}" value="${esc(seo.hashtags.join(", "))}" /></label>
+        <label class="panel-sub">Từ khoá YouTube <input class="feedback-input" data-k="${k("tags")}" value="${esc(seo.tags.join(", "))}" /></label>
+        <label class="panel-sub">Chữ trên ảnh bìa <input class="feedback-input" data-k="${k("thumb")}" value="${esc(seo.thumbnailText)}" maxlength="60" ${job.stage === "published" ? "disabled" : ""} /></label>
+      </div>
+      <div class="decision-row">
+        ${canMake ? `<button class="btn btn-small" data-action="vid-seo-save" data-job="${id}" data-at="${esc(seo.at)}">Lưu${job.stage === "final_review" ? " (đổi chữ ảnh bìa thì vẽ lại ảnh bìa)" : ""}</button>` : ""}
+        <button class="btn btn-small" data-action="vid-copy-post" data-job="${id}" data-at="${esc(seo.at)}">Sao chép bài đăng kèm</button>
+      </div>
+      ${follow}
+    </div>${checks}`;
+}
+
+/** Downloads and the quick publish buttons shown on the card itself. */
+function vidQuickActions(job, d) {
+  const id = encodeURIComponent(job.id);
+  const canPublish = job.stage === "final_review" || job.stage === "published" || job.failedStage === "publishing";
+  return [
+    job.output ? `<a class="btn btn-small-inline" href="${vidFile("job", job.id, job.output)}" download>⬇ MP4</a>` : "",
+    job.script ? `<a class="btn btn-small-inline" href="/api/video/jobs/${id}/script.txt" download>⬇ Kịch bản</a>` : "",
+    job.scenes?.length && job.engine !== "lumreels" ? `<a class="btn btn-small-inline" href="/api/video/jobs/${id}/narration.wav" download>⬇ Giọng đọc</a>` : "",
+    job.thumbnail && job.output ? `<a class="btn btn-small-inline" href="${vidFile("job", job.id, job.thumbnail)}" download>⬇ Ảnh bìa</a>` : "",
+    canPublish && d.config.youtube && !job.publish.youtube?.id ? `<button class="btn btn-small-inline" data-action="vid-quick-publish" data-to="youtube" data-job="${esc(job.id)}">Đăng YouTube</button>` : "",
+    canPublish && d.config.facebook && !job.publish.facebook?.id ? `<button class="btn btn-small-inline" data-action="vid-quick-publish" data-to="facebook" data-job="${esc(job.id)}">Đăng Facebook</button>` : "",
+    job.publish.youtube?.url ? `<a class="btn btn-small-inline" href="${esc(job.publish.youtube.url)}" target="_blank" rel="noopener">Xem trên YouTube</a>` : "",
+    job.publish.facebook?.url ? `<a class="btn btn-small-inline" href="${esc(job.publish.facebook.url)}" target="_blank" rel="noopener">Xem trên Facebook</a>` : "",
+  ].join("");
 }
 
 function renderJobCard(job, d) {
@@ -2615,16 +2939,51 @@ function renderJobCard(job, d) {
   const head = series ? `${esc(series.title)} · Tập ${job.episode}` : esc(job.topic);
   const id = esc(job.id);
   const running = d.running === job.id;
-  const queued = d.queued.includes(job.id);
+  const qpos = d.queued.indexOf(job.id);
+  const eta = d.eta?.[job.id];
   let body = "";
+  const collab = job.collab;
   if (job.stage === "script_review" && job.script) {
-    body = `${renderScript(job.script)}
-      <details class="small"><summary>${series ? "Dàn ý của Gemini" : "Bản nghiên cứu của Gemini"}</summary><div class="vid-pre">${esc(job.research ?? "")}</div></details>
+    const notes = job.scriptNotes ? `<details class="small" open><summary>Claude đọc như người xem lướt và đã sửa</summary><div class="vid-pre">${esc(job.scriptNotes)}</div></details>` : "";
+    const issues = job.scriptIssues?.length ? `<div class="vid-checks">${job.scriptIssues.map((x) => `<div class="small vid-warn">⚠ Cảnh ${x.scene}: ${esc(x.text)}</div>`).join("")}</div>` : "";
+    const musicEdit = job.engine === "lumreels" || job.music === "none"
+      ? ""
+      : `<div class="vid-music-edit">
+          <label class="panel-sub">Không khí nhạc nền${job.musicMood ? ` (bạn yêu cầu: "${esc(job.musicMood)}")` : " (AI chọn)"} — sửa nếu chưa ưng, ACE-Step sáng tác theo dòng này
+            <span class="vid-inline-row"><input class="feedback-input" data-k="music-mood" maxlength="200" value="${esc(job.script.music ?? "")}" placeholder="vd: calm, soft piano, light rain" />
+            <button class="btn btn-small" data-action="vid-music-mood" data-job="${id}">Lưu nhạc nền</button></span></label>
+        </div>`;
+    body = `${collab ? collabStatus(collab) : ""}${notes}${issues}${musicEdit}${renderScript(job.script)}
+      <details class="small"><summary>${series ? "Dàn ý của Gemini" : collab ? "Bản nghiên cứu (Claude viết, Gemini góp ý)" : "Bản nghiên cứu của Gemini"}</summary><div class="vid-pre">${esc(job.research ?? "")}</div></details>
       <textarea class="feedback-input" rows="2" data-k="fb" placeholder="Cần sửa gì? (bắt buộc khi bấm Yêu cầu sửa)"></textarea>
       <div class="decision-row">
         <button class="btn btn-primary" data-action="vid-script" data-act="approve" data-job="${id}">Duyệt, làm video</button>
         <button class="btn btn-small" data-action="vid-script" data-act="revise" data-job="${id}">Yêu cầu sửa</button>
         <button class="btn btn-ghost" data-action="vid-script" data-act="reject" data-job="${id}">Bỏ</button>
+      </div>`;
+  } else if (job.stage === "image_review" && job.scenes) {
+    const check = (i) => (job.imageChecks ?? []).find((c) => c.scene === i + 1);
+    const flagged = (job.imageChecks ?? []).filter((c) => !c.ok).length;
+    body = `<div class="small">${collab ? "Muse vẽ theo yêu cầu của Gemini. Đánh dấu cảnh cần vẽ lại và ghi rõ cần sửa gì, hoặc duyệt để Muse dựng clip." : "Gemini thấy chữ/số trong ảnh của vài cảnh (ảnh AI hay viết sai chữ). Vẽ lại cảnh đó, hoặc vẫn dùng nếu chấp nhận được."}</div>
+      ${flagged ? `<div class="small vid-warn">⚠ ${flagged} ảnh có chữ/số — đã đánh dấu sẵn để vẽ lại.</div>` : ""}
+      <div class="vid-imgs ${job.format}">${job.scenes
+        .map((a, i) => {
+          const sc = job.script?.scenes[i];
+          const c = check(i);
+          return `<div class="vid-img ${c && !c.ok ? "flag" : ""}">
+            <a href="${vidFile("job", job.id, a.image)}" target="_blank" rel="noopener"><img src="${vidFile("job", job.id, a.image)}" alt="Cảnh ${i + 1}" loading="lazy" /></a>
+            <div class="small"><b>Cảnh ${i + 1}</b>${sc?.kind ? ` · ${esc(VID_KIND[sc.kind] ?? sc.kind)}` : ""} · ${esc(sc ? sc.lines.map((l) => l.text).join(" ") : "")}</div>
+            ${c ? `<div class="small ${c.ok ? "muted" : "vid-warn"}">${c.ok ? "✓ Không có chữ/số" : `⚠ ${esc(c.note)}`}</div>` : a.graphic || a.clipFit === "contain" ? `<div class="small muted">Sơ đồ dựng bằng code — chữ luôn đúng.</div>` : ""}
+            ${collab ? `<details class="small"><summary>Yêu cầu Gemini gửi Muse</summary><div class="vid-pre">${esc(collab.scenes[i]?.request ?? "")}</div></details>` : ""}
+            <label class="check small"><input type="checkbox" data-k="redo-${i}" ${c && !c.ok ? "checked" : ""} /> Vẽ lại</label>
+            <input class="feedback-input" data-k="note-${i}" placeholder="Cần sửa gì ở ảnh này?" value="${c && !c.ok ? "Bỏ hết chữ và số trong ảnh" : ""}" />
+          </div>`;
+        })
+        .join("")}</div>
+      <div class="decision-row">
+        <button class="btn btn-primary" data-action="vid-images" data-act="approve" data-job="${id}">${collab ? "Duyệt ảnh, dựng clip" : "Vẫn dùng, dựng video"}</button>
+        <button class="btn btn-small" data-action="vid-images" data-act="redo" data-job="${id}">Vẽ lại các cảnh đã đánh dấu</button>
+        <button class="btn btn-ghost" data-action="vid-images" data-act="reject" data-job="${id}">Bỏ</button>
       </div>`;
   } else if (job.stage === "final_review" || job.stage === "published" || (job.stage === "failed" && job.output)) {
     const yt = job.publish.youtube;
@@ -2634,19 +2993,19 @@ function renderJobCard(job, d) {
     body = `<div class="vid-media ${job.format}">
         ${job.output ? `<video controls preload="metadata" src="${vidFile("job", job.id, job.output)}" poster="${job.thumbnail ? vidFile("job", job.id, job.thumbnail) : ""}"></video>` : ""}
         <div class="vid-media-side">
-          ${job.thumbnail ? `<img class="vid-thumb" src="${vidFile("job", job.id, job.thumbnail)}" alt="Thumbnail" />` : ""}
-          ${job.output ? `<a class="btn btn-small" href="${vidFile("job", job.id, job.output)}" download>Tải MP4</a>` : ""}
+          ${job.thumbnail ? `<img class="vid-thumb" src="${vidFile("job", job.id, job.thumbnail)}" alt="Ảnh bìa" />` : ""}
           ${post("YouTube", yt)}${post("Facebook", fb)}
           ${yt || fb ? `<button class="btn btn-small" data-action="vid-stats" data-job="${id}">Cập nhật lượt xem</button>` : ""}
         </div>
       </div>
+      ${renderVidSeo(job, d)}
       ${job.script ? `<details class="small"><summary>Kịch bản</summary>${renderScript(job.script)}</details>` : ""}
       ${
         canPublish && (!yt || !fb)
           ? `<div class="vid-publish">
           ${!yt ? `<label class="check"><input type="checkbox" data-k="yt" ${d.config.youtube ? "checked" : "disabled"} /> YouTube</label>` : ""}
           ${!fb ? `<label class="check"><input type="checkbox" data-k="fb-on" ${d.config.facebook ? "checked" : "disabled"} /> Facebook</label>` : ""}
-          <select data-k="privacy">${["private", "unlisted", "public"].map((p) => `<option value="${p}" ${p === d.config.defaultPrivacy ? "selected" : ""}>${{ private: "Riêng tư", unlisted: "Không công khai", public: "Công khai" }[p]}</option>`).join("")}</select>
+          <select data-k="privacy">${Object.keys(VID_PRIVACY).map((p) => `<option value="${p}" ${p === d.config.defaultPrivacy ? "selected" : ""}>${VID_PRIVACY[p]}</option>`).join("")}</select>
           <button class="btn btn-primary" data-action="vid-publish" data-job="${id}" ${d.config.youtube || d.config.facebook ? "" : "disabled title=\"Chưa nối YouTube/Facebook\""}>Đăng</button>
         </div>`
           : ""
@@ -2661,21 +3020,39 @@ function renderJobCard(job, d) {
           : ""
       }`;
   }
+  const sceneErrors = job.stage === "failed" && job.sceneErrors?.length
+    ? `<div class="vid-scene-errors">${job.sceneErrors
+        .map((e) => `<div class="vid-scene-error"><b>Cảnh ${e.scene}</b> <span class="small">${esc(e.error)}</span> <button class="btn btn-small-inline" data-action="vid-retry-scene" data-scene="${e.scene}" data-job="${id}">Chạy lại cảnh ${e.scene}</button></div>`)
+        .join("")}</div>`
+    : "";
+  const retryFrom = job.stage === "failed" && job.retryFrom?.length
+    ? `<div class="vid-retry-from"><div class="panel-sub">Xử lý: chạy lại từ bước</div>${job.retryFrom
+        .map((r) => `<button class="btn btn-small" data-action="vid-retry-from" data-from="${esc(r.stage)}" data-job="${id}">${esc(r.label)}</button>`)
+        .join("")}</div>`
+    : "";
   const log = `<pre class="live vid-log">${esc(job.progress.map((p) => `${fmtTime(p.at)}  ${p.text}`).join("\n"))}</pre>`;
-  const tools = [
-    VID_RUNNING.includes(job.stage) || job.stage.endsWith("_review") ? `<button class="btn btn-small-inline btn-danger-ghost" data-action="vid-stop" data-job="${id}">Dừng</button>` : "",
-    job.stage === "failed" ? `<button class="btn btn-small-inline" data-action="vid-retry" data-job="${id}">Chạy lại</button>` : "",
-    job.stage === "failed" || job.stage === "stopped" ? `<button class="btn btn-small-inline btn-danger-ghost" data-action="vid-remove" data-job="${id}">Xoá</button>` : "",
-  ].join("");
-  return `<div class="vid-job-head" data-action="vid-toggle" data-job="${id}">
-      ${vidBadge(job.stage)} ${running ? `<span class="muted small">đang chạy</span>` : queued ? `<span class="muted small">trong hàng đợi</span>` : ""}
-      <b>${job.script ? esc(job.script.title) : head}</b>
-      <span class="muted small">${series ? "" : "Giải thích · "}${job.lumreels ? `LumReels mẫu ${esc(job.lumreels.templateId)} ${esc(job.lumreels.templateName)} · ` : ""}${job.format === "long" ? "dài ngang" : "ngắn dọc"}${job.words ? ` · ${job.words} từ` : ""} · ${esc(new Date(job.createdAt).toLocaleString("vi-VN"))}</span>
-      <span class="vid-tools">${tools}</span>
+  const cover = vidCover(job);
+  const where = running ? "đang chạy" : qpos >= 0 ? `thứ ${qpos + 1} trong hàng đợi` : "";
+  const etaText = eta ? `${VID_GATE[eta.gate] ?? "xong"} lúc ${vidWhen(eta.at)}` : "";
+  const work = running && job.work ? ` · ${job.work.done}/${job.work.total} cảnh` : "";
+  return `<div class="vid-cover ${esc(job.format)}" data-action="vid-toggle" data-job="${id}">
+      ${cover ? `<img src="${cover}" alt="" loading="lazy" />` : `<span class="muted small">${esc(VID_STEP[job.stage] ?? "")}</span>`}
+      <span class="vid-cover-badge">${vidBadge(job.stage)}</span>
+    </div>
+    <div class="vid-tile-info">
+      <b class="vid-title" data-action="vid-toggle" data-job="${id}">${job.script ? esc(job.seo?.title ?? job.script.title) : head}</b>
+      <div class="muted small">${series ? "" : "Giải thích · "}${job.lumreels ? `LumReels ${esc(job.lumreels.templateId)} · ` : ""}${job.engine === "collab" ? "AI phối hợp · " : ""}${esc(VID_FMT[job.format] ?? job.format)} · ${esc(VID_DUR[vidDuration(job)])}${job.audience ? ` · ${esc(VID_AUDIENCE[job.audience])}` : ""}${job.sources ? " · có tài liệu" : ""}${job.words ? ` · ${job.words} từ` : ""} · ${esc(new Date(job.createdAt).toLocaleString("vi-VN"))}</div>
+      ${renderSteps(job)}
+      ${where || etaText ? `<div class="small">${esc([where + work, etaText].filter(Boolean).join(" · "))}</div>` : ""}
+      <div class="vid-actions">${vidQuickActions(job, d)}${vidRunTools(job)}
+        <button class="btn btn-small-inline btn-ghost" data-action="vid-toggle" data-job="${id}">${job.stage.endsWith("_review") ? "Duyệt" : "Chi tiết"}</button></div>
     </div>
     <div class="vid-job-body">
       ${job.error ? `<div class="feedback-box is-error">${esc(job.error)}</div>` : ""}
+      ${sceneErrors}
+      ${retryFrom}
       ${body}
+      ${collab?.debate?.length ? renderDebate(collab.debate) : ""}
       <details class="small" ${VID_RUNNING.includes(job.stage) ? "open" : ""}><summary>Nhật ký</summary>${log}</details>
     </div>`;
 }
@@ -2683,9 +3060,23 @@ function renderJobCard(job, d) {
 async function videoAction(action, ds) {
   const card = ds.job ? document.querySelector(`[data-vjob="${CSS.escape(ds.job)}"]`) : null;
   const val = (k, root = card) => root?.querySelector(`[data-k="${k}"]`);
+  const jobUrl = (what) => `/api/video/jobs/${encodeURIComponent(ds.job)}/${what}`;
   if (action === "vid-toggle") {
+    if (!card) return;
     card.dataset.open = card.dataset.open ? "" : "1";
     card.classList.toggle("open", Boolean(card.dataset.open));
+    if (card.dataset.open) card.scrollIntoView({ block: "nearest", behavior: "smooth" });
+    return;
+  }
+  if (action === "vid-music-reload") {
+    const res = await fetch("/api/video/music");
+    const list = res.ok ? await res.json() : [];
+    await loadVideo();
+    return toast(list.length ? `Thư mục nhạc có ${list.length} bài.` : "Thư mục nhạc đang trống.");
+  }
+  if (action === "vid-clone-play") {
+    const file = $("#vid-clone-file").files[0];
+    if (file) vidPlay(URL.createObjectURL(file));
     return;
   }
   if (action === "vid-clone") {
@@ -2699,28 +3090,75 @@ async function videoAction(action, ds) {
     if (!res.ok) return toast(data.error || `Lỗi ${res.status}`);
     $("#vid-clone-name").value = "";
     $("#vid-clone-file").value = "";
+    $("#vid-clone-play").disabled = true;
     state.videoVoices = null;
     $("#vid-series").dataset.key = "";
     await loadVideo();
-    return toast(`Đã thêm giọng "${name}" — chọn nó ở giọng dẫn truyện hoặc nhân vật.`);
+    $("#vid-vm-voice").value = name;
+    syncVoiceManager();
+    return toast(`Đã thêm giọng "${name}". Bấm Nghe thử để nghe VieNeu đọc bằng giọng này.`);
+  }
+  const vmName = () => $("#vid-vm-voice").value;
+  if (action === "vid-vm-preview") {
+    toast("Đang đọc thử…");
+    const res = await fetch(`/api/video/voices/preview?name=${encodeURIComponent(vmName())}`);
+    if (!res.ok) return toast((await res.json().catch(() => ({}))).error || `Lỗi ${res.status}`);
+    return vidPlay(URL.createObjectURL(await res.blob()));
+  }
+  if (action === "vid-vm-clip") return vidPlay(`/api/video/voices/clip?name=${encodeURIComponent(vmName())}`);
+  if (action === "vid-vm-save") {
+    const body = { name: vmName(), speed: Number($("#vid-vm-speed").value), pitch: Number($("#vid-vm-pitch").value), expr: Number($("#vid-vm-expr").value) };
+    if (await post("/api/video/voices/fx", body)) toast("Đã lưu. Câu đọc mới của giọng này sẽ theo thiết lập mới — bấm Nghe thử để nghe.");
+    return;
+  }
+  if (action === "vid-vm-remove") {
+    const name = vmName();
+    if (!name || !confirm(`Xoá giọng nhái "${name}"? File mẫu sẽ bị xoá.`)) return;
+    if (await post("/api/video/voices/remove", { name })) {
+      state.videoVoices = null;
+      $("#vid-series").dataset.key = "";
+      await loadVideo();
+      toast(`Đã xoá giọng "${name}".`);
+    }
+    return;
   }
   if (action === "vid-explainer") {
     const engine = $("#vid-engine").value;
-    const body = { topic: $("#vid-topic").value, format: $("#vid-format").value, imageSource: $("#vid-source").value, notes: $("#vid-notes").value, voice: $("#vid-voice").value, engine };
-    if (engine === "lumreels") Object.assign(body, { templateId: $("#vid-lr-template").value, model: $("#vid-lr-model").value });
-    if (await post("/api/video/explainer", body)) {
-      $("#vid-topic").value = "";
-      $("#vid-notes").value = "";
-      toast("Đã tạo video — Gemini nghiên cứu, rồi Claude viết kịch bản để bạn duyệt.");
+    const topics = $("#vid-topic").value.split("\n").map((t) => t.trim()).filter(Boolean);
+    if (!topics.length) return toast("Nhập ít nhất một chủ đề.");
+    if (topics.length > 20) return toast("Tối đa 20 chủ đề mỗi lần.");
+    const base = {
+      format: $("#vid-aspect").value,
+      duration: $("#vid-duration").value,
+      imageSource: $("#vid-source").value,
+      notes: $("#vid-notes").value,
+      voice: $("#vid-voice").value,
+      engine,
+      music: $("#vid-music").value,
+      musicMood: $("#vid-music-mood").value,
+      audience: $("#vid-audience").value,
+      hook: $("#vid-hook").value,
+      sources: $("#vid-sources").value,
+    };
+    const mixedLr = engine === "slides" && base.imageSource === "mixed" && $("#vid-mixed-lr").checked && !$("#vid-lr").hidden;
+    if (engine === "lumreels" || mixedLr) Object.assign(base, { templateId: $("#vid-lr-template").value, model: $("#vid-lr-model").value });
+    let made = 0;
+    for (const topic of topics) if (await post("/api/video/explainer", { ...base, topic })) made++;
+    if (made) {
+      $("#vid-topic").value = topics.length === made ? "" : $("#vid-topic").value;
+      if (made === topics.length) $("#vid-notes").value = $("#vid-sources").value = $("#vid-music-mood").value = "";
+      toast(made > 1 ? `Đã xếp ${made} video vào hàng đợi — chạy lần lượt, mỗi video dừng lại chờ bạn duyệt kịch bản.` : engine === "collab" ? "Đã tạo video — Claude nghiên cứu và bàn với Gemini trước." : "Đã tạo video — Gemini nghiên cứu, rồi Claude viết kịch bản để bạn duyệt.");
     }
+    return;
   }
   if (action === "vid-series-create") {
     toast("Claude đang dựng nhân vật — mất khoảng một phút.");
-    const body = { premise: $("#vid-premise").value, genre: $("#vid-genre").value, style: $("#vid-style").value, format: $("#vid-series-format").value };
+    const body = { premise: $("#vid-premise").value, genre: $("#vid-genre").value, style: $("#vid-style").value, format: $("#vid-series-format").value, duration: $("#vid-series-duration").value };
     if (await post("/api/video/series", body)) {
       $("#vid-premise").value = "";
-      toast("Đã tạo phim. Xem lại nhân vật, chọn giọng, rồi bấm Tạo ảnh nhân vật.");
+      toast("Đã tạo phim. Mở \"Nhân vật, giọng và phong cách\" để xem lại, rồi bấm Tạo ảnh nhân vật.");
     }
+    return;
   }
   const sRoot = ds.series ? document.querySelector(`[data-series="${CSS.escape(ds.series)}"].vid-series`) : null;
   if (action === "vid-series-save") {
@@ -2728,37 +3166,96 @@ async function videoAction(action, ds) {
       const i = el.dataset.char;
       return { name: val(`name-${i}`, el).value, look: val(`look-${i}`, el).value, personality: val(`pers-${i}`, el).value, voice: val(`voice-${i}`, el).value };
     });
-    const body = { characters: chars, style: val("style", sRoot).value, narratorVoice: val("narrator", sRoot).value };
-    if (await post(`/api/video/series/${encodeURIComponent(ds.series)}`, body)) toast("Đã lưu. Nhân vật đổi ngoại hình sẽ cần tạo lại ảnh.");
+    const body = { characters: chars, style: val("style", sRoot).value, narratorVoice: val("narrator", sRoot).value, format: val("s-format", sRoot).value, duration: val("s-duration", sRoot).value };
+    if (await post(`/api/video/series/${encodeURIComponent(ds.series)}`, body)) toast("Đã lưu. Nhân vật đổi ngoại hình sẽ cần tạo lại ảnh; khung hình và thời lượng mới dùng cho các tập sau.");
+    return;
   }
   if (action === "vid-portraits") {
     toast("Đang tạo ảnh nhân vật…");
     if (await post(`/api/video/series/${encodeURIComponent(ds.series)}/portraits`)) toast("Đã có ảnh nhân vật — các cảnh sẽ vẽ theo ảnh này.");
+    return;
   }
   if (action === "vid-episode") {
     if (await post(`/api/video/series/${encodeURIComponent(ds.series)}/episode`, { topic: val("ep-topic", sRoot).value })) {
       val("ep-topic", sRoot).value = "";
-      toast("Đã tạo tập mới.");
+      toast("Đã xếp tập mới vào hàng đợi.");
     }
+    return;
+  }
+  if (action === "vid-images") {
+    if (ds.act === "reject" && !confirm("Bỏ video này?")) return;
+    const redo = [...card.querySelectorAll('[data-k^="redo-"]')].filter((el) => el.checked).map((el) => {
+      const i = Number(el.dataset.k.slice(5));
+      return { scene: i + 1, note: val(`note-${i}`)?.value ?? "" };
+    });
+    if (ds.act === "redo" && !redo.length) return toast("Đánh dấu ít nhất một cảnh cần vẽ lại.");
+    if (await post(jobUrl("images"), { action: ds.act, redo })) toast(ds.act === "approve" ? "Muse bắt đầu dựng clip." : ds.act === "redo" ? "Gemini và Muse đang vẽ lại." : "Đã bỏ.");
+    return;
   }
   if (action === "vid-script" || action === "vid-final") {
     const feedback = val("fb")?.value ?? "";
     if (ds.act === "reject" && !confirm("Bỏ video này?")) return;
-    if (await post(`/api/video/jobs/${encodeURIComponent(ds.job)}/${action === "vid-script" ? "script" : "final"}`, { action: ds.act, feedback })) {
+    if (await post(jobUrl(action === "vid-script" ? "script" : "final"), { action: ds.act, feedback })) {
       if (val("fb")) val("fb").value = "";
     }
+    return;
   }
-  if (action === "vid-publish") {
-    const body = { youtube: Boolean(val("yt")?.checked), facebook: Boolean(val("fb-on")?.checked), privacy: val("privacy")?.value };
+  if (action === "vid-seo-save") {
+    const k = (name) => val(`seo-${name}-${ds.at}`)?.value;
+    const body = { title: k("title"), description: k("description"), keyPoints: k("points"), hashtags: k("hashtags"), tags: k("tags"), thumbnailText: k("thumb") };
+    if (await post(jobUrl("seo"), body)) toast("Đã lưu gói xuất bản.");
+    return;
+  }
+  if (action === "vid-seo-title") {
+    if (await post(jobUrl("seo"), { title: ds.title })) toast("Đã đổi tiêu đề.");
+    return;
+  }
+  if (action === "vid-seo-regen") {
+    const what = { all: "cả gói xuất bản", titles: "3 phương án tiêu đề", points: "3 ý chính", followups: "gợi ý tập tiếp theo" }[ds.part] ?? "gói xuất bản";
+    if (await post(jobUrl("seo"), { action: "regen", part: ds.part })) toast(`AI đang viết ${what}…`);
+    return;
+  }
+  if (action === "vid-copy-post") {
+    const k = (name) => val(`seo-${name}-${ds.at}`)?.value ?? "";
+    const points = k("points").split("\n").map((x) => x.trim()).filter(Boolean);
+    const tags = k("hashtags").split(/[,\s]+/).filter(Boolean).map((h) => (h.startsWith("#") ? h : `#${h}`));
+    const text = [k("title"), k("description"), points.length ? `Ý chính:\n${points.map((p) => `• ${p}`).join("\n")}` : "", tags.join(" ")].filter(Boolean).join("\n\n");
+    try {
+      await navigator.clipboard.writeText(text);
+      toast("Đã sao chép bài đăng kèm (tiêu đề, mô tả, 3 ý chính, hashtag).");
+    } catch {
+      prompt("Sao chép bài đăng kèm:", text);
+    }
+    return;
+  }
+  if (action === "vid-music-mood") {
+    if (await post(jobUrl("music"), { mood: val("music-mood")?.value ?? "" })) toast("Đã lưu không khí nhạc nền — áp dụng khi dựng video.");
+    return;
+  }
+  if (action === "vid-followup") {
+    if (await post(jobUrl("followup"), { index: Number(ds.index) })) toast("Đã xếp video tiếp theo vào hàng đợi, cùng thiết lập với video này.");
+    return;
+  }
+  if (action === "vid-publish" || action === "vid-quick-publish") {
+    const quick = action === "vid-quick-publish";
+    const body = quick
+      ? { youtube: ds.to === "youtube", facebook: ds.to === "facebook", privacy: val("privacy")?.value ?? state.video.config.defaultPrivacy }
+      : { youtube: Boolean(val("yt")?.checked), facebook: Boolean(val("fb-on")?.checked), privacy: val("privacy")?.value };
     const where = [body.youtube && "YouTube", body.facebook && "Facebook"].filter(Boolean).join(" + ");
     if (!where) return toast("Chọn nơi đăng.");
-    if (!confirm(`Đăng video này lên ${where} (${val("privacy").selectedOptions[0].textContent})?`)) return;
-    if (await post(`/api/video/jobs/${encodeURIComponent(ds.job)}/publish`, body)) toast("Đang tải lên…");
+    const job = state.video.jobs.find((j) => j.id === ds.job);
+    if (!confirm(`Đăng "${job?.seo?.title ?? job?.script?.title ?? ""}" lên ${where} (${VID_PRIVACY[body.privacy] ?? body.privacy})?`)) return;
+    if (await post(jobUrl("publish"), body)) toast("Đang tải lên…");
+    return;
   }
-  if (action === "vid-stats") (await post(`/api/video/jobs/${encodeURIComponent(ds.job)}/stats`)) && toast("Đã cập nhật lượt xem.");
-  if (action === "vid-retry") await post(`/api/video/jobs/${encodeURIComponent(ds.job)}/retry`);
-  if (action === "vid-stop") confirm("Dừng video này?") && (await post(`/api/video/jobs/${encodeURIComponent(ds.job)}/stop`));
-  if (action === "vid-remove") confirm("Xoá video này khỏi danh sách?") && (await post(`/api/video/jobs/${encodeURIComponent(ds.job)}/remove`));
+  if (action === "vid-stats") (await post(jobUrl("stats"))) && toast("Đã cập nhật lượt xem.");
+  if (action === "vid-retry") (await post(jobUrl("retry"))) && toast("Chạy lại — cảnh đã xong được giữ nguyên.");
+  if (action === "vid-retry-from") (await post(jobUrl("retry"), { from: ds.from })) && toast(ds.from === "skip" ? "Bỏ qua bước lỗi, video đi tiếp." : "Đã chạy lại từ bước bạn chọn.");
+  if (action === "vid-retry-scene") (await post(jobUrl("retry"), { scene: Number(ds.scene) })) && toast(`Chạy lại cảnh ${ds.scene}.`);
+  if (action === "vid-pause") (await post(jobUrl("pause"))) && toast("Đã tạm dừng — bấm Tiếp tục để chạy tiếp từ bước này.");
+  if (action === "vid-resume") (await post(jobUrl("resume"))) && toast("Đã xếp lại vào hàng đợi.");
+  if (action === "vid-stop") confirm("Huỷ video này? Không chạy tiếp được nữa.") && (await post(jobUrl("stop")));
+  if (action === "vid-remove") confirm("Xoá video này khỏi danh sách?") && (await post(jobUrl("remove")));
 }
 
 // ---------- roles: playbook drawer & scoreboard ----------

@@ -1,0 +1,56 @@
+import { readFile } from "node:fs/promises";
+import { HttpStatusError, createKeyPool, withKeyRotation, withRetry } from "../../agents/retry.js";
+import { extractJson } from "./script.js";
+
+/**
+ * Image models still misspell text and numbers, and an explainer full of
+ * pseudo-letters looks broken. Every AI picture is shown to Gemini (vision)
+ * before the render; a picture with any text, digits or letter-like marks
+ * is flagged so the CEO can redraw just that scene.
+ */
+
+export interface TextVerdict {
+  ok: boolean;
+  /** What was seen, in Vietnamese; empty when clean. */
+  note: string;
+}
+
+export type TextCheck = (imagePath: string) => Promise<TextVerdict>;
+
+export const TEXT_CHECK_PROMPT = `Look at this picture closely. It must contain no text at all. Is there any visible text, letter, digit, number, label, caption, sign lettering, logo, watermark, or letter-like scribble (fake or garbled writing counts)?
+Answer with exactly one JSON object and nothing else:
+{"text": true or false, "garbled": true or false, "what": "in Vietnamese, under 25 words: what text you see and where, or empty"}`;
+
+export function parseVerdict(raw: string): TextVerdict {
+  const o = extractJson(raw) as any;
+  if (typeof o?.text !== "boolean") throw new Error('no "text" in the answer');
+  const what = typeof o.what === "string" ? o.what.trim().slice(0, 200) : "";
+  if (!o.text) return { ok: true, note: "" };
+  return { ok: false, note: `${o.garbled ? "Chữ/số bị méo hoặc chữ giả" : "Ảnh có chữ/số"}${what ? `: ${what}` : ""}` };
+}
+
+const mime = (p: string) => (/\.jpe?g$/i.test(p) ? "image/jpeg" : /\.webp$/i.test(p) ? "image/webp" : "image/png");
+
+export function createGeminiTextCheck(opts: { apiKeys: string[]; model: string; fetchImpl?: typeof fetch }): TextCheck {
+  const pool = createKeyPool(opts.apiKeys);
+  const f = opts.fetchImpl ?? fetch;
+  return async (imagePath) => {
+    const data = (await readFile(imagePath)).toString("base64");
+    const body = await withRetry(() =>
+      withKeyRotation(pool, async (apiKey) => {
+        const res = await f(`https://generativelanguage.googleapis.com/v1beta/models/${opts.model}:generateContent`, {
+          method: "POST",
+          headers: { "Content-Type": "application/json", "x-goog-api-key": apiKey },
+          body: JSON.stringify({
+            contents: [{ role: "user", parts: [{ inlineData: { mimeType: mime(imagePath), data } }, { text: TEXT_CHECK_PROMPT }] }],
+            generationConfig: { temperature: 0, responseMimeType: "application/json" },
+          }),
+        });
+        if (!res.ok) throw new HttpStatusError(res.status, `Gemini kiểm tra ảnh lỗi ${res.status}: ${(await res.text()).slice(0, 300)}`);
+        return (await res.json()) as any;
+      }),
+    );
+    const text = (body?.candidates?.[0]?.content?.parts ?? []).map((p: any) => p?.text ?? "").join("");
+    return parseVerdict(text);
+  };
+}

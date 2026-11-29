@@ -73,6 +73,47 @@ export function createMuseAgent(opts: { serverPath: string; profileDir?: string;
       clientPromise = null;
       if (pending) await (await pending.catch(() => null))?.close();
     },
+    async media(prompt: string, mopts: MuseMediaOptions): Promise<MuseMediaResult> {
+      const clientRef = getClient();
+      const c = await clientRef;
+      const timeoutSec = mopts.timeoutSec ?? 900;
+      const call = async (name: string, args: Record<string, unknown>, sec: number): Promise<any> => {
+        const res = await c.callTool({ name, arguments: args }, undefined, { timeout: (sec + 60) * 1000, signal: mopts.signal });
+        const raw = Array.isArray(res.content) ? res.content.filter((b: any) => b.type === "text").map((b: any) => b.text).join("\n") : "";
+        if (res.isError) throw new Error(toolError(raw));
+        try {
+          return JSON.parse(raw);
+        } catch {
+          throw new Error(`Muse-Chat-MCP ${name}: ${raw.slice(0, 300)}`);
+        }
+      };
+      const began = Date.now();
+      const left = () => Math.max(MEDIA_WAIT_MS, timeoutSec * 1000 - (Date.now() - began));
+      // muse_chat only counts a message with text as the reply, so a reply that
+      // is just the picture keeps it waiting to its timeout. Its wait is kept
+      // short; when it runs out, the page is watched for the media instead.
+      const chatSec = Math.min(timeoutSec, CHAT_WAIT_SEC);
+      try {
+        let chat = await call("muse_chat", { prompt, new_thread: true, files: mopts.files, timeout_sec: chatSec }, chatSec);
+        const thread = String(chat.threadUrl ?? "");
+        let files = await collectMedia(call, prompt, thread, mopts.dir, mopts.signal, { totalMs: chat.timedOut ? left() : MEDIA_WAIT_MS, want: mopts.want, wantMs: left() });
+        if (!files.length && !chat.timedOut) {
+          // Muse sometimes asks to confirm before generating: confirm once.
+          chat = await call("muse_chat", { prompt: "Đồng ý. Tạo ngay đúng như mô tả trên, không cần hỏi thêm.", timeout_sec: chatSec }, chatSec);
+          files = await collectMedia(call, prompt, thread, mopts.dir, mopts.signal, { totalMs: chat.timedOut ? left() : MEDIA_WAIT_MS, want: mopts.want, wantMs: left() });
+        }
+        if (!files.length && chat.timedOut) throw new Error(`Muse chưa tạo xong sau ${Math.round((Date.now() - began) / 1000)} giây.`);
+        const reply = String(chat.reply ?? "");
+        if (!files.length) throw new Error(`Muse không trả về ảnh/video. Muse trả lời: ${reply.slice(0, 300) || "(trống)"}`);
+        return { reply, files, threadUrl: thread };
+      } catch (err) {
+        if (clientPromise === clientRef) {
+          clientPromise = null;
+          closing = clientRef.then((old) => old.close()).catch(() => {});
+        }
+        throw err;
+      }
+    },
     async send(prompt: string, context: TaskContext, sendOpts?: SendOptions): Promise<AgentResponse> {
       const clientRef = getClient();
       const c = await clientRef;
@@ -114,6 +155,15 @@ export function createMuseAgent(opts: { serverPath: string; profileDir?: string;
             .map((b: any) => b.text)
             .join("\n")
         : "";
+      if (result.isError) {
+        // The browser is stuck (e.g. the composer never became clickable): a
+        // fresh server and browser on the next call is what clears it.
+        if (clientPromise === clientRef) {
+          clientPromise = null;
+          closing = clientRef.then((old) => old.close()).catch(() => {});
+        }
+        throw new Error(toolError(rawText));
+      }
       // muse-server.mjs wraps muse_chat's whole result object
       // ({ reply, messages, threadUrl, ... }) as one JSON-stringified text
       // block, so the actual chat reply is nested inside it — unwrap it,
@@ -168,9 +218,141 @@ export interface MuseIdentity {
   viewerId?: string | null;
 }
 
-export type PoolAccount = Agent & { identity?: () => Promise<MuseIdentity>; label?: string };
+export interface MuseMediaOptions {
+  /** Absolute paths of images/videos to attach (image → video). */
+  files?: string[];
+  /** Where the generated files are saved. */
+  dir: string;
+  timeoutSec?: number;
+  signal?: AbortSignal;
+  /** Keep watching until a file of this kind is there, not just any media. */
+  want?: "image" | "video";
+}
 
-export function createMusePoolAgent(pool: PoolAccount[], opts: { cooldownMs?: number; now?: () => number; warn?: (msg: string) => void } = {}): Agent {
+export interface MuseMediaFile {
+  path: string;
+  kind: "image" | "video";
+  ext: string;
+  bytes: number;
+}
+
+export interface MuseMediaResult {
+  reply: string;
+  files: MuseMediaFile[];
+  threadUrl: string;
+}
+
+/** Asks Muse to generate images or video in a new chat and downloads what its reply carries. */
+export type MuseMedia = (prompt: string, opts: MuseMediaOptions) => Promise<MuseMediaResult>;
+
+/** `parallel`: how many media requests can usefully run at once (the pool's account count). */
+export type MuseAgent = Agent & { media?: MuseMedia; parallel?: number };
+
+export type PoolAccount = MuseAgent & { identity?: () => Promise<MuseIdentity>; label?: string };
+
+/**
+ * A Muse-Chat-MCP tool error ("Muse error: …" with Playwright's call log)
+ * as one readable line. Before this was checked, the error text came back
+ * as if it were Muse's reply.
+ */
+export function toolError(raw: string): string {
+  const text = raw.replace(/\u001b\[\d+m/g, "").trim();
+  const first = text.split("\n")[0] || "lỗi không rõ";
+  const why = /element is not stable/.test(text)
+    ? " (ô nhập tin nhắn của Muse không ổn định — trang Muse chưa tải xong hoặc bị treo)"
+    : /intercepts pointer events/.test(text)
+      ? " (có hộp thoại che ô nhập tin nhắn của Muse)"
+      : "";
+  return `${first.startsWith("Muse error") ? first : `Muse error: ${first}`}${why}`.slice(0, 400);
+}
+
+/** What the bytes are: blob: downloads often come without a content type. */
+export function sniffMedia(head: Buffer): { kind: "image" | "video"; ext: string } | undefined {
+  if (head.length < 12) return undefined;
+  if (head.toString("ascii", 0, 4) === "RIFF" && head.toString("ascii", 8, 12) === "WEBP") return { kind: "image", ext: "webp" };
+  if (head[0] === 0x89 && head.toString("ascii", 1, 4) === "PNG") return { kind: "image", ext: "png" };
+  if (head[0] === 0xff && head[1] === 0xd8) return { kind: "image", ext: "jpg" };
+  if (head.toString("ascii", 4, 8) === "ftyp") return { kind: "video", ext: "mp4" };
+  return undefined;
+}
+
+const MEDIA_WAIT_MS = 120_000;
+const CHAT_WAIT_SEC = 180;
+const MEDIA_POLL_MS = 3_000;
+const MEDIA_RETRY_MS = 20_000;
+const squash = (t: string) => t.replace(/\s+/g, " ").trim();
+
+/**
+ * The media Muse attached after `prompt`. Muse keeps one conversation per
+ * account (new_thread does not start another), so the thread also holds
+ * earlier requests' pictures: only assistant messages after the last user
+ * message carrying this prompt count. The reply text arrives before its
+ * pictures, so the page is read again until they show up. The live page
+ * only ever shows a small preview of a new picture (498×885 for 1152×2048);
+ * the full one is there after a reload, again some seconds late. Attachments
+ * we sent and small icons are dropped.
+ *
+ * A clip shows up first as a picture while Muse is still making it, so with
+ * `want` the page is reloaded and read again until that kind is there, up to
+ * `wantMs`.
+ */
+export async function collectMedia(
+  call: (name: string, args: Record<string, unknown>, sec: number) => Promise<any>,
+  prompt: string,
+  thread: string,
+  dir: string,
+  signal?: AbortSignal,
+  wait: { totalMs?: number; pollMs?: number; want?: "image" | "video"; wantMs?: number; retryMs?: number } = {},
+): Promise<MuseMediaFile[]> {
+  const { readFile, unlink } = await import("node:fs/promises");
+  const head = squash(prompt).slice(0, 120);
+  const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
+  const ownMedia = async () => {
+    const chat = await call("muse_read_chat", { max: 60 }, 120);
+    const msgs: { role?: string; text?: string; media?: string[] }[] = Array.isArray(chat?.messages) ? chat.messages : [];
+    let at = -1;
+    msgs.forEach((m, i) => {
+      if (m.role === "user" && squash(m.text ?? "").startsWith(head)) at = i;
+    });
+    return new Set(at === -1 ? [] : msgs.slice(at + 1).filter((m) => m.role === "assistant").flatMap((m) => m.media ?? []));
+  };
+  const until = async (enough: (n: number) => boolean) => {
+    const deadline = Date.now() + (wait.totalMs ?? MEDIA_WAIT_MS);
+    for (;;) {
+      const found = await ownMedia();
+      if (enough(found.size) || Date.now() >= deadline || signal?.aborted) return found;
+      await sleep(wait.pollMs ?? MEDIA_POLL_MS);
+    }
+  };
+  const download = async (ours: Set<string>) => {
+    const res = await call("muse_media", { download: true, dir }, 300);
+    const urls: string[] = Array.isArray(res?.urls) ? res.urls : [];
+    const saved: { file?: string; bytes?: number }[] = res?.downloads?.saved ?? [];
+    const out: MuseMediaFile[] = [];
+    // saved[i] is the download of urls[i].
+    for (const [i, s] of saved.entries()) {
+      if (!s.file) continue;
+      const head = await readFile(s.file).then((b) => b.subarray(0, 16), () => Buffer.alloc(0));
+      const type = sniffMedia(head);
+      if (ours.has(urls[i]) && type && (s.bytes ?? 0) > 10_000) out.push({ path: s.file, bytes: s.bytes ?? 0, ...type });
+      else await unlink(s.file).catch(() => {});
+    }
+    return out;
+  };
+  const previews = await until((n) => n > 0);
+  if (!previews.size) return [];
+  const wantBy = Date.now() + (wait.wantMs ?? 0);
+  for (;;) {
+    await call("muse_open_chat", { target: thread || "https://muse.ai/" }, 120);
+    const ours = await until((n) => n >= previews.size);
+    const out = ours.size ? await download(ours) : [];
+    if (!wait.want || out.some((f) => f.kind === wait.want) || Date.now() >= wantBy || signal?.aborted) return out;
+    await Promise.all(out.map((f) => unlink(f.path).catch(() => {})));
+    await sleep(wait.retryMs ?? MEDIA_RETRY_MS);
+  }
+}
+
+export function createMusePoolAgent(pool: PoolAccount[], opts: { cooldownMs?: number; now?: () => number; warn?: (msg: string) => void } = {}): MuseAgent {
   if (pool.length === 0) throw new Error("createMusePoolAgent requires at least one agent");
   const cooldownMs = opts.cooldownMs ?? 10 * 60_000;
   const now = opts.now ?? Date.now;
@@ -243,21 +425,24 @@ export function createMusePoolAgent(pool: PoolAccount[], opts: { cooldownMs?: nu
     for (const wake of waiters.splice(0)) wake();
   }
 
+  async function onAccount<T>(run: (account: PoolAccount) => Promise<T>): Promise<T> {
+    const index = await acquire();
+    try {
+      const res = await run(pool[index]);
+      failedAt.delete(index);
+      return res;
+    } catch (err) {
+      if ((err as Error).name !== "AbortError") failedAt.set(index, now());
+      throw err;
+    } finally {
+      release(index);
+    }
+  }
+
   return {
     role: "muse",
-    async send(prompt: string, context: TaskContext, sendOpts?: SendOptions): Promise<AgentResponse> {
-      const index = await acquire();
-      try {
-        const res = await pool[index].send(prompt, context, sendOpts);
-        failedAt.delete(index);
-        return res;
-      } catch (err) {
-        if ((err as Error).name !== "AbortError") failedAt.set(index, now());
-        throw err;
-      } finally {
-        release(index);
-      }
-    },
+    send: (prompt: string, context: TaskContext, sendOpts?: SendOptions) => onAccount((a) => a.send(prompt, context, sendOpts)),
+    ...(pool.every((a) => a.media) ? { media: (prompt: string, mopts: MuseMediaOptions) => onAccount((a) => a.media!(prompt, mopts)), parallel: pool.length } : {}),
     async close(): Promise<void> {
       await Promise.all(pool.map((account) => account.close?.()));
     },

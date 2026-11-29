@@ -5,6 +5,8 @@ import type { RenderInput } from "./types.js";
 export interface Renderer {
   /** Renders `final.mp4` and `thumbnail.png` into jobDir, whose files the composition reads by name. */
   render(jobDir: string, input: RenderInput, onProgress: (pct: number) => void, signal?: AbortSignal): Promise<{ video: string; thumbnail: string }>;
+  /** Renders only the thumbnail, to `name` in jobDir (new text, same picture). */
+  thumbnail?(jobDir: string, input: RenderInput, name: string): Promise<string>;
 }
 
 const ENTRY = path.join(path.dirname(fileURLToPath(import.meta.url)), "remotion", "index.ts");
@@ -16,29 +18,39 @@ const ENTRY = path.join(path.dirname(fileURLToPath(import.meta.url)), "remotion"
  * Licence: free for individuals and companies of up to 3 people.
  */
 export function createRemotionRenderer(): Renderer {
+  async function serve(jobDir: string) {
+    // Imported lazily: these pull in webpack and esbuild, which the rest of the dashboard never needs.
+    const { bundle } = await import("@remotion/bundler");
+    const renderer = await import("@remotion/renderer");
+    const serveUrl = await bundle({
+      entryPoint: ENTRY,
+      publicDir: jobDir,
+      // The sources use NodeNext-style ".js" import paths for .ts/.tsx files.
+      webpackOverride: (config) => ({
+        ...config,
+        resolve: { ...config.resolve, extensionAlias: { ".js": [".tsx", ".ts", ".js"] } },
+      }),
+    });
+    return { serveUrl, ...renderer };
+  }
+
+  async function still(r: Awaited<ReturnType<typeof serve>>, inputProps: Record<string, unknown>, output: string) {
+    const composition = await r.selectComposition({ serveUrl: r.serveUrl, id: "Thumbnail", inputProps });
+    await r.renderStill({ composition, serveUrl: r.serveUrl, output, inputProps, imageFormat: "png" });
+  }
+
   return {
     async render(jobDir, input, onProgress, signal) {
-      // Imported lazily: these pull in webpack and esbuild, which the rest of the dashboard never needs.
-      const { bundle } = await import("@remotion/bundler");
-      const { renderMedia, renderStill, selectComposition, makeCancelSignal } = await import("@remotion/renderer");
-      const serveUrl = await bundle({
-        entryPoint: ENTRY,
-        publicDir: jobDir,
-        // The sources use NodeNext-style ".js" import paths for .ts/.tsx files.
-        webpackOverride: (config) => ({
-          ...config,
-          resolve: { ...config.resolve, extensionAlias: { ".js": [".tsx", ".ts", ".js"] } },
-        }),
-      });
+      const r = await serve(jobDir);
       const inputProps = input as unknown as Record<string, unknown>;
-      const cancel = makeCancelSignal();
+      const cancel = r.makeCancelSignal();
       signal?.addEventListener("abort", () => cancel.cancel(), { once: true });
 
-      const composition = await selectComposition({ serveUrl, id: "Video", inputProps });
+      const composition = await r.selectComposition({ serveUrl: r.serveUrl, id: "Video", inputProps });
       const video = path.join(jobDir, "final.mp4");
-      await renderMedia({
+      await r.renderMedia({
         composition,
-        serveUrl,
+        serveUrl: r.serveUrl,
         codec: "h264",
         audioCodec: "aac",
         outputLocation: video,
@@ -47,10 +59,14 @@ export function createRemotionRenderer(): Renderer {
         onProgress: ({ progress }) => onProgress(Math.round(progress * 100)),
       });
 
-      const still = await selectComposition({ serveUrl, id: "Thumbnail", inputProps });
       const thumbnail = path.join(jobDir, "thumbnail.png");
-      await renderStill({ composition: still, serveUrl, output: thumbnail, inputProps, imageFormat: "png" });
+      await still(r, inputProps, thumbnail);
       return { video, thumbnail };
+    },
+    async thumbnail(jobDir, input, name) {
+      const out = path.join(jobDir, name);
+      await still(await serve(jobDir), input as unknown as Record<string, unknown>, out);
+      return out;
     },
   };
 }
