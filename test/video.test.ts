@@ -1341,6 +1341,35 @@ describe("collab engine (Claude · Gemini · Muse)", async () => {
     expect(picks.every((p, k) => k === 0 || p.t >= picks[k - 1].t)).toBe(true);
   });
 
+  it("tells Muse Claude's decisions and the no-text rule, and has Claude look again at the script the retention edit fixed", async () => {
+    // Claude rejects all three rounds, then approves the version the retention edit made from its notes.
+    const a = collabAgents({ approveAfter: 3 });
+    const { svc } = await service({ claude: a.claude, gemini: a.gemini, muse: a.muse, collab: { claudeModel: "m", geminiModel: "g", rounds: 1 } });
+    const job: any = await svc.createExplainer({ topic: "Vì sao trời xanh", engine: "collab" });
+    await until(() => job.stage === "script_review");
+    const critiques = a.prompts.filter((p) => p.startsWith("SCRIPT CRITIQUE:"));
+    expect(critiques[0]).toContain("Luật hình ảnh");
+    expect(critiques[0]).not.toContain("Quyết định của Claude");
+    expect(critiques.at(-1)).toContain("Quyết định của Claude, người duyệt cuối");
+    expect(critiques.at(-1)).toContain("Cảnh 3: thêm chữ 'hiện đại'");
+    expect(a.prompts.filter((p) => p.startsWith("SCRIPT REVIEW:"))).toHaveLength(4);
+    expect(job.collab).toMatchObject({ claudeApproved: true, claudeNotes: undefined });
+    expect(job.progress.some((p: any) => p.text === "Claude duyệt bản đã sửa.")).toBe(true);
+    expect(job.progress.at(-1).text).toContain("Claude đã duyệt");
+  });
+
+  it("a rewrite the owner asks for starts from Claude's last notes, so Muse does not undo them", async () => {
+    const a = collabAgents({ rejectAll: true });
+    const { svc } = await service({ claude: a.claude, gemini: a.gemini, muse: a.muse, collab: { claudeModel: "m", geminiModel: "g", rounds: 1 } });
+    const job: any = await svc.createExplainer({ topic: "Vì sao trời xanh", engine: "collab" });
+    await until(() => job.stage === "script_review");
+    const before = a.prompts.length;
+    await svc.decideScript(job.id, "revise", "Mở đầu bằng con số");
+    await until(() => job.stage === "script_review" && a.prompts.length > before + 3);
+    const firstCritique = a.prompts.slice(before).find((p) => p.startsWith("SCRIPT CRITIQUE:"))!;
+    expect(firstCritique).toContain("Quyết định của Claude, người duyệt cuối");
+  });
+
   it("stops the video when the frame review fails, and offers the stages to run again from", async () => {
     const a = collabAgents({ review: "Tôi chưa xem được ảnh." });
     const renderer: Renderer = {
@@ -1451,7 +1480,7 @@ describe("collab engine (Claude · Gemini · Muse)", async () => {
     expect(left).toEqual(["3.bin"]);
   });
 
-  function collabAgents(opt: { long?: boolean; review?: string; rejectAll?: boolean } = {}) {
+  function collabAgents(opt: { long?: boolean; review?: string; rejectAll?: boolean; approveAfter?: number } = {}) {
     const models: Record<string, Set<string | undefined>> = { claude: new Set(), gemini: new Set() };
     const claudeOpts: any[] = [];
     // ~16 s with the mock voice (14 characters a second): two Muse clips.
@@ -1473,7 +1502,11 @@ describe("collab engine (Claude · Gemini · Muse)", async () => {
         models.claude.add(o?.model);
         if (prompt.startsWith("RESEARCH REVISION:")) return { role: "claude", content: "PHẢN HỒI: 1. Nhận — thêm số liệu\n=== BẢN NGHIÊN CỨU ===\nbản nghiên cứu v2" };
         if (prompt.startsWith("RESEARCH:")) return { role: "claude", content: "bản nghiên cứu v1" };
-        if (prompt.startsWith("SCRIPT REVIEW:")) return { role: "claude", content: ++reviews === 1 || opt.rejectAll ? "1. Câu mở chưa đủ mạnh\n2. Cảnh 3: thêm chữ 'hiện đại'\nVERDICT: REJECT" : "VERDICT: APPROVE" };
+        if (prompt.startsWith("SCRIPT REVIEW:")) {
+          const n = ++reviews;
+          const reject = opt.approveAfter !== undefined ? n <= opt.approveAfter : n === 1 || opt.rejectAll;
+          return { role: "claude", content: reject ? "1. Câu mở chưa đủ mạnh\n2. Cảnh 3: thêm chữ 'hiện đại'\nVERDICT: REJECT" : "VERDICT: APPROVE" };
+        }
         if (prompt.startsWith("SCRIPT POLISH:")) return { role: "claude", content: "NOTES:\n- Đã thêm 'hiện đại' ở cảnh 3.\n```json\n" + JSON.stringify(script) + "\n```" };
         if (prompt.startsWith("EDIT REVIEW:")) return (claudeOpts.push(o), { role: "claude", content: opt.review ?? "VERDICT: APPROVE" });
         if (prompt.startsWith("EDIT PLAN:")) return { role: "claude", content: '{"scenes":[{"scene":1,"clipStart":0,"rate":1},{"scene":2,"clipStart":1,"rate":1,"transition":"cut"},{"scene":3,"clipStart":0,"rate":1}],"thumbnail":{"scene":2,"text":"Ánh sáng tán xạ"}}' };

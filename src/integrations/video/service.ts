@@ -7,7 +7,7 @@ import type { MuseAgent } from "../../agents/muse.js";
 import { REALISM_STYLE, REALISM_STYLE_VI, sanitizePrompt } from "./realism.js";
 import { autoShots, clipsOf, normalizeShots, speechBreaks } from "./shots.js";
 import type { MusicProvider } from "./music.js";
-import { CLIP_SEC, editPlan, imageRequests, motionRequests, museClipPrompt, museImagePrompt, researchDebate, reviewEdit, scriptDebate, type CollabCtx, type CollabState, type EditPlan, type EditScene } from "./collab.js";
+import { CLIP_SEC, editPlan, imageRequests, motionRequests, museClipPrompt, museImagePrompt, researchDebate, reviewScript, reviewEdit, scriptDebate, type CollabCtx, type CollabState, type EditPlan, type EditScene } from "./collab.js";
 import { createClipTools, type ClipTools } from "./clipTools.js";
 import { UserError } from "../../orchestrator/scheduler.js";
 import { writeFileAtomic } from "../../store/atomicWrite.js";
@@ -921,14 +921,24 @@ export class VideoService extends EventEmitter {
   private async write(job: JobWithSource, signal: AbortSignal): Promise<void> {
     const series = job.seriesId ? this.needSeries(job.seriesId) : undefined;
     if (job.engine === "collab") {
-      const res = await scriptDebate(job, job.research ?? "", this.collabCtx(job, signal), job.script);
+      // A rewrite the owner asked for starts from Claude's last notes, so the new round does not undo them.
+      const res = await scriptDebate(job, job.research ?? "", this.collabCtx(job, signal), job.script, job.feedback.length ? job.collab?.claudeNotes : undefined);
       if (signal.aborted) return;
       job.script = res.script;
       Object.assign(job.collab!, { scriptAgreed: res.agreed, claudeApproved: res.approved, claudeNotes: res.claudeNotes });
       // Claude's last review was a reject when the round cap ran out: its required changes go to the retention edit as must-fix.
+      const before = job.script;
       await this.polishScript(job, signal, undefined, this.deps.collab?.claudeModel, res.approved ? undefined : res.claudeNotes);
       if (signal.aborted) return;
-      this.setStage(job, "script_review", `Kịch bản xong: ${res.script.scenes.length} cảnh, ${spokenWords(res.script)} từ${res.approved ? ", Claude đã duyệt" : ", Claude CHƯA duyệt"}. Chờ bạn duyệt.`);
+      // The retention edit worked through Claude's notes: Claude looks once more, so the badge is about this script.
+      if (!res.approved && job.script !== before) {
+        const again = await reviewScript(job, job.research ?? "", job.script!, this.collabCtx(job, signal));
+        if (signal.aborted) return;
+        Object.assign(job.collab!, { claudeApproved: again.approved, claudeNotes: again.approved ? undefined : again.notes });
+        this.log(job, again.approved ? "Claude duyệt bản đã sửa." : "⚠ Claude vẫn chưa duyệt bản đã sửa — xem ghi chú mới của Claude.");
+      }
+      const ok = job.collab!.claudeApproved;
+      this.setStage(job, "script_review", `Kịch bản xong: ${job.script!.scenes.length} cảnh, ${spokenWords(job.script!)} từ${ok ? ", Claude đã duyệt" : ", Claude CHƯA duyệt"}. Chờ bạn duyệt.`);
       this.emit("finished", job);
       return;
     }

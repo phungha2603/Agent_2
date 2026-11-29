@@ -224,7 +224,7 @@ export async function researchDebate(job: VideoJob, ctx: CollabCtx): Promise<{ b
 
 // ---------------- script: Gemini ↔ Muse, Claude approves ----------------
 
-export function scriptCritiquePrompt(job: VideoJob, brief: string, script: Script): string {
+export function scriptCritiquePrompt(job: VideoJob, brief: string, script: Script, reviewerNotes?: string): string {
   return `SCRIPT CRITIQUE: Bạn là biên kịch thứ hai của một kênh video giải thích kiến thức bằng tiếng Việt. Gemini viết kịch bản dưới đây từ bản nghiên cứu.
 Chủ đề: ${job.topic}
 Độ dài yêu cầu: ${lengthOf(job)}
@@ -234,6 +234,8 @@ ${brief}
 ${JSON.stringify(script)}
 
 Góp ý bằng tiếng Việt, đánh số, chỉ những điều đáng sửa: câu mở có vào thẳng điểm chạm trong 3 giây không (tối đa 14 từ: câu hỏi ngược đời, con số bất ngờ hoặc hiểu lầm quen thuộc; không chào hỏi, không giới thiệu chủ đề); lời đọc có giống người đang nói chuyện thật không (câu ngắn, gọi người xem là "bạn", ví dụ đời sống trước định nghĩa, không cụm sáo rỗng); cứ 3–5 giây có điều gì mới hoặc đổi nhịp không; nhịp giữa các cảnh; mỗi cảnh có một hình cụ thể vẽ được không ("visual"); độ dài; có câu nào nói khác hoặc nói quá bản nghiên cứu không. Không viết lại cả kịch bản.
+Luật hình ảnh (không được đòi làm ngược): "visual" không bao giờ có chữ, số, vạch số đọc được hay logo — ảnh AI vẽ sai chữ và bước dò chữ sẽ loại ảnh đó. Con số mà lời đọc nhắc tới nằm ở "onScreenText", không nằm trong hình; mặt đồng hồ, biển, màn hình phải quay đi hoặc mờ.
+${reviewerNotes ? `--- Quyết định của Claude, người duyệt cuối (đã có hiệu lực) ---\n${reviewerNotes.slice(0, 4000)}\nKhông góp ý đòi làm ngược các điểm này. Kịch bản đã làm theo chúng là đúng; chỉ góp ý điều khác.\n` : ""}
 Nếu không còn gì quan trọng cần sửa, nói một câu.
 Dòng cuối cùng phải đúng là AGREE: YES (kịch bản dùng được) hoặc AGREE: NO.`;
 }
@@ -260,9 +262,14 @@ export async function scriptDebate(
   brief: string,
   ctx: CollabCtx,
   previousScript?: Script,
+  priorNotes?: string,
 ): Promise<{ script: Script; agreed: boolean; approved: boolean; claudeNotes?: string }> {
-  const write = async (extra?: string) => {
-    const prompt = scriptPrompt({ job, brief, imageSource: "ai", previousScript: job.feedback.length ? previousScript : undefined, extra });
+  // Claude's latest required changes (from the last review, or the last run when the owner asked for a rewrite):
+  // Muse is told not to undo them, and Gemini keeps them while answering Muse.
+  let claudeNotes: string | undefined = priorNotes;
+  const write = async (extra?: string, fromMuse = false) => {
+    const keep = fromMuse && claudeNotes ? `\n--- Claude's decisions, which still stand (keep every one while you answer Muse) ---\n${claudeNotes.slice(0, 4000)}\n` : "";
+    const prompt = scriptPrompt({ job, brief, imageSource: "ai", previousScript: job.feedback.length ? previousScript : undefined, extra: extra ? `${extra}${keep}` : undefined });
     const { value, text } = await askJson(ctx, "gemini", prompt, job.topic, (t) => parseScript(t));
     ctx.record({ stage: "script", who: "gemini", text });
     return value;
@@ -270,12 +277,11 @@ export async function scriptDebate(
   ctx.log(previousScript ? "Gemini viết lại kịch bản theo yêu cầu của bạn…" : "Gemini đang viết kịch bản…");
   let script = await write();
   let museAgreed = false;
-  let claudeNotes: string | undefined;
   for (let review = 1; review <= CLAUDE_REVIEWS; review++) {
     museAgreed = false;
     for (let round = 1; round <= ctx.rounds; round++) {
       ctx.log(`Vòng ${round}: Muse đọc và góp ý kịch bản…`);
-      const notes = await ask(ctx, "muse", scriptCritiquePrompt(job, brief, script), job.topic);
+      const notes = await ask(ctx, "muse", scriptCritiquePrompt(job, brief, script, claudeNotes), job.topic);
       ctx.record({ stage: "script", who: "muse", text: notes });
       if (agreed(notes)) {
         museAgreed = true;
@@ -283,7 +289,7 @@ export async function scriptDebate(
         break;
       }
       ctx.log(`Vòng ${round}: Gemini sửa kịch bản theo góp ý của Muse…`);
-      script = await write(draftNotes(script, "Muse, the second writer", notes));
+      script = await write(draftNotes(script, "Muse, the second writer", notes), true);
     }
     if (!museAgreed) ctx.log(`⚠ Sau ${ctx.rounds} vòng Muse vẫn chưa đồng ý hẳn — gửi Claude duyệt bản cuối.`);
     ctx.log(`Lần ${review}: Claude duyệt kịch bản…`);
@@ -300,6 +306,14 @@ export async function scriptDebate(
   }
   ctx.log(`⚠ Claude chưa duyệt sau ${CLAUDE_REVIEWS} lần — bạn xem ghi chú của Claude trước khi duyệt.`);
   return { script, agreed: museAgreed, approved: false, claudeNotes };
+}
+
+/** One more Claude review, of the script as it now stands (after the retention edit did Claude's notes). */
+export async function reviewScript(job: VideoJob, brief: string, script: Script, ctx: CollabCtx): Promise<{ approved: boolean; notes: string }> {
+  ctx.log("Claude duyệt lại bản đã sửa theo ghi chú của mình…");
+  const verdict = await ask(ctx, "claude", scriptReviewPrompt(job, brief, script), job.topic);
+  ctx.record({ stage: "script", who: "claude", text: verdict });
+  return { approved: approved(verdict), notes: verdict };
 }
 
 // ---------------- pictures and motion: Gemini writes Muse's requests ----------------
