@@ -1,4 +1,5 @@
 import { spawn } from "node:child_process";
+import { rename } from "node:fs/promises";
 import path from "node:path";
 
 /**
@@ -12,17 +13,23 @@ export interface ClipTools {
   duration(file: string): Promise<number | undefined>;
   /** One PNG per time (seconds) into outDir; returns the paths. */
   frames(video: string, times: number[], outDir: string, prefix: string): Promise<string[]>;
+  /** Brings the video's sound to the loudness platforms play at (-14 LUFS), in place; video stream copied. */
+  loudnorm?(video: string): Promise<{ before: number; after: number }>;
 }
 
-function run(bin: string, args: string[]): Promise<string> {
+/** YouTube, Facebook and most players normalise to about -14 LUFS; quieter videos simply play quieter. */
+export const TARGET_LUFS = -14;
+
+function run(bin: string, args: string[], keepErr = 800): Promise<string> {
   return new Promise((resolve, reject) => {
     let out = "";
     let err = "";
     const p = spawn(bin, args, { stdio: ["ignore", "pipe", "pipe"] });
     p.stdout.on("data", (c) => (out += c));
-    p.stderr.on("data", (c) => (err = (err + c).slice(-800)));
+    p.stderr.on("data", (c) => (err = (err + c).slice(-keepErr)));
     p.on("error", (e) => reject(new Error(`Không chạy được ${path.basename(bin)} (${e.message}) — cài: brew install ffmpeg.`)));
-    p.on("close", (code) => (code === 0 ? resolve(out) : reject(new Error(`${path.basename(bin)} lỗi: ${err.trim().split("\n").slice(-2).join(" ")}`))));
+    // loudnorm's measurement is printed on stderr: hand it back when asked for.
+    p.on("close", (code) => (code === 0 ? resolve(keepErr > 800 ? err : out) : reject(new Error(`${path.basename(bin)} lỗi: ${err.trim().split("\n").slice(-2).join(" ")}`))));
   });
 }
 
@@ -46,6 +53,20 @@ export function createClipTools(ffmpeg = "ffmpeg"): ClipTools {
         paths.push(out);
       }
       return paths;
+    },
+    async loudnorm(video) {
+      // Two passes: measure, then correct with the measurement (linear gain, no pumping).
+      const filter = `loudnorm=I=${TARGET_LUFS}:TP=-1.5:LRA=11`;
+      const log = await run(ffmpeg, ["-hide_banner", "-nostats", "-i", video, "-vn", "-af", `${filter}:print_format=json`, "-f", "null", "-"], 20_000);
+      const m = JSON.parse(log.slice(log.lastIndexOf("{"), log.lastIndexOf("}") + 1)) as Record<string, string>;
+      const before = Number(m.input_i);
+      // Silence (a mock voice, no music) measures -inf: nothing to bring up, and the second pass would fail on it.
+      if (!Number.isFinite(before) || before < -60) return { before, after: before };
+      const tmp = `${video}.loud.mp4`;
+      const measured = `measured_I=${m.input_i}:measured_TP=${m.input_tp}:measured_LRA=${m.input_lra}:measured_thresh=${m.input_thresh}:offset=${m.target_offset}:linear=true`;
+      await run(ffmpeg, ["-v", "error", "-y", "-i", video, "-map", "0:v", "-map", "0:a", "-c:v", "copy", "-af", `${filter}:${measured}`, "-c:a", "aac", "-b:a", "192k", "-ar", "48000", "-movflags", "+faststart", tmp]);
+      await rename(tmp, video);
+      return { before, after: TARGET_LUFS };
     },
   };
 }

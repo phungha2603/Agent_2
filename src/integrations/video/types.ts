@@ -114,6 +114,13 @@ export interface Shot {
   cut?: "cut" | "punch";
 }
 
+/** A stretch of a clip the text check flagged (letters, numbers, logos). */
+export interface ClipFlag {
+  from: number;
+  to: number;
+  note: string;
+}
+
 export interface SceneAsset {
   audio: string; // file name in the job folder
   image: string;
@@ -138,8 +145,8 @@ export interface SceneAsset {
   emphasis?: string[];
   /** Length of the clip; default 10 s (Muse). */
   clipSec?: number;
-  /** All the scene's clips with their measured length (several camera moves of one picture). */
-  clips?: { file: string; sec: number }[];
+  /** All the scene's clips with their measured length (several camera moves of one picture); `bad` = stretches with text or logos, never shown. */
+  clips?: { file: string; sec: number; bad?: ClipFlag[] }[];
   /** How the scene is cut on screen; unset = one shot (old jobs). */
   shots?: Shot[];
   /** contain = show the whole clip over the blurred picture (a 9:16 LumReels clip in another frame). */

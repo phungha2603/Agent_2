@@ -41,8 +41,14 @@ export interface ScriptIssue {
 }
 
 /** What a script still does wrong against the hook and spoken-language rules, found by code (explainers). */
-export function scriptLint(script: Script): ScriptIssue[] {
+export function scriptLint(script: Script, target?: { format: VideoFormat; duration?: VideoDuration }): ScriptIssue[] {
   const issues: ScriptIssue[] = [];
+  if (target) {
+    const [lo, hi] = WORDS[durationOf(target)];
+    const n = script.scenes.reduce((sum, sc) => sum + sc.lines.reduce((m, l) => m + words(l.text), 0), 0);
+    // A little slack: the writer cannot count exactly, and a few words is a second or two.
+    if (n < lo * 0.95 || n > hi * 1.05) issues.push({ scene: 0, text: `Kịch bản ${n} từ, mục tiêu ${lo}–${hi} từ (khoảng ${Math.round(n / 3.7)} giây so với ${Math.round(lo / 3.7)}–${Math.round(hi / 3.7)} giây).` });
+  }
   const first = script.scenes[0]?.lines[0]?.text ?? "";
   if (words(first) > HOOK_WORDS) issues.push({ scene: 1, text: `Câu mở đầu dài ${words(first)} từ (nên ≤ ${HOOK_WORDS}, khoảng 3 giây).` });
   if (GREETING.test(script.scenes[0]?.lines.map((l) => l.text).join(" ") ?? "")) issues.push({ scene: 1, text: "Cảnh 1 chào hỏi hoặc giới thiệu chủ đề thay vì vào thẳng điểm chạm." });
@@ -70,7 +76,7 @@ export function sceneTiming(script: Script): { scene: number; start: number; end
 }
 
 /** Claude as a scrolling viewer: where would people leave, and the script fixed there (plus what the checker found). */
-export function polishPrompt(job: VideoJob, script: Script, brief: string, issues: ScriptIssue[]): string {
+export function polishPrompt(job: VideoJob, script: Script, brief: string, issues: ScriptIssue[], reviewerNotes?: string): string {
   return `SCRIPT POLISH: You are the retention editor of a Vietnamese explainer channel. Read the script below as a viewer scrolling Shorts, Reels or YouTube: at every moment they decide whether to stay.
 Topic: ${job.topic}
 Format: ${lengthOf(job)}
@@ -80,7 +86,7 @@ ${brief}
 ${JSON.stringify(script)}
 --- Estimated timing ---
 ${sceneTiming(script).map((t) => `Scene ${t.scene}: ${t.start}–${t.end} s`).join("\n")}
-${issues.length ? `--- Problems the checker found (all must be fixed) ---\n${issues.map((x) => `- Scene ${x.scene}: ${x.text}`).join("\n")}\n` : ""}
+${issues.length ? `--- Problems the checker found (all must be fixed) ---\n${issues.map((x) => `- ${x.scene ? `Scene ${x.scene}` : "Whole script"}: ${x.text}`).join("\n")}\n` : ""}${reviewerNotes ? `--- The final reviewer's required changes, not yet done (every one must be done first; where a fix is given word for word, use it unless it breaks a rule below) ---\n${reviewerNotes.slice(0, 6000)}\n` : ""}
 Tasks:
 1. Find the drop-off points: a stretch of more than ~5 s without a new fact, a surprise or a change; a slow setup; a definition before an example; a line that only repeats.
 2. Fix them in the script itself: tighten or cut lines, bring the most surprising fact earlier, add a concrete everyday example, break long sentences, add a short onScreenText where the eye needs a change.
@@ -90,7 +96,7 @@ ${HOOK_RULE}
 ${SPOKEN_RULES}
 
 Answer in two parts:
-NOTES: up to 6 Vietnamese bullet points — where viewers would leave and what you changed.
+NOTES: up to 6 Vietnamese bullet points — where viewers would leave and what you changed${reviewerNotes ? ", and one line per reviewer change saying it is done" : ""}.
 Then exactly one \`\`\`json block: the full revised script in the same JSON shape.`;
 }
 
@@ -117,11 +123,18 @@ export const SCENE_KINDS: Record<SceneKind, string> = {
 
 const FRAME: Record<VideoFormat, string> = { short: "vertical 9:16", long: "horizontal 16:9", square: "square 1:1" };
 
+/**
+ * Spoken words per target length, measured on VieNeu: ~4.5 words a second
+ * while speaking, ~3.7 once the pauses between lines and scenes are in
+ * (176 words made 47.9 s). Below the range a "60 s" video comes out short.
+ */
+export const WORDS: Record<VideoDuration, [number, number]> = { "30s": [95, 120], "60s": [200, 230], "3-5m": [650, 1100], "6-8m": [1300, 1750] };
+
 const SPAN: Record<VideoDuration, string> = {
-  "30s": "about 30 seconds: 65–90 spoken words in total, 3–5 scenes",
-  "60s": "about 60 seconds: 130–170 spoken words in total, 5–9 scenes",
-  "3-5m": "3–5 minutes: 450–750 spoken words in total, 12–22 scenes",
-  "6-8m": "6–8 minutes: 900–1200 spoken words in total, 20–35 scenes",
+  "30s": `about 30 seconds: ${WORDS["30s"].join("–")} spoken words in total, 4–6 scenes`,
+  "60s": `about 60 seconds: ${WORDS["60s"].join("–")} spoken words in total, 8–12 scenes`,
+  "3-5m": `3–5 minutes: ${WORDS["3-5m"].join("–")} spoken words in total, 25–45 scenes`,
+  "6-8m": `6–8 minutes: ${WORDS["6-8m"].join("–")} spoken words in total, 45–70 scenes`,
 };
 
 /** Jobs from before the frame and the length were split: short meant a minute, long 6–8 minutes. */
@@ -130,7 +143,7 @@ export const durationOf = (j: { format: VideoFormat; duration?: VideoDuration })
 export const lengthOf = (j: { format: VideoFormat; duration?: VideoDuration }) => `${FRAME[j.format]} video, ${SPAN[durationOf(j)]}`;
 
 /** Scenes a script of this length usually has, before it is written. */
-export const SCENES_GUESS: Record<VideoDuration, number> = { "30s": 4, "60s": 7, "3-5m": 17, "6-8m": 27 };
+export const SCENES_GUESS: Record<VideoDuration, number> = { "30s": 5, "60s": 10, "3-5m": 34, "6-8m": 56 };
 
 const SAFETY = [
   "Original work only: no copied text, no existing films' plots or characters, no real people's likeness or names as characters, no brand logos.",

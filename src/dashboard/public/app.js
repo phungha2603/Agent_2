@@ -2945,7 +2945,7 @@ function renderJobCard(job, d) {
   const collab = job.collab;
   if (job.stage === "script_review" && job.script) {
     const notes = job.scriptNotes ? `<details class="small" open><summary>Claude đọc như người xem lướt và đã sửa</summary><div class="vid-pre">${esc(job.scriptNotes)}</div></details>` : "";
-    const issues = job.scriptIssues?.length ? `<div class="vid-checks">${job.scriptIssues.map((x) => `<div class="small vid-warn">⚠ Cảnh ${x.scene}: ${esc(x.text)}</div>`).join("")}</div>` : "";
+    const issues = job.scriptIssues?.length ? `<div class="vid-checks">${job.scriptIssues.map((x) => `<div class="small vid-warn">⚠ ${x.scene ? `Cảnh ${x.scene}` : "Cả kịch bản"}: ${esc(x.text)}</div>`).join("")}</div>` : "";
     const musicEdit = job.engine === "lumreels" || job.music === "none"
       ? ""
       : `<div class="vid-music-edit">

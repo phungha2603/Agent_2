@@ -1,4 +1,4 @@
-import type { SceneAsset, Shot, VideoFormat } from "./types.js";
+import type { ClipFlag, SceneAsset, Shot, VideoFormat } from "./types.js";
 
 /**
  * Cutting a scene into shots. An AI clip held for 10 s floats and warps;
@@ -16,7 +16,12 @@ const ZOOM: [number, number] = [1, 1.6];
 const clamp = (v: number, lo: number, hi: number) => Math.min(hi, Math.max(lo, v));
 const round = (v: number, d = 2) => Math.round(v * 10 ** d) / 10 ** d;
 
-export function clipsOf(a: Pick<SceneAsset, "clip" | "clipSec" | "clips">): { file: string; sec: number }[] {
+type ClipInfo = { sec: number; bad?: ClipFlag[] };
+
+/** Whether a window of a clip touches a stretch the text check flagged. */
+export const hitsFlag = (c: ClipInfo, from: number, to: number) => (c.bad ?? []).some((b) => from < b.to && to > b.from);
+
+export function clipsOf(a: Pick<SceneAsset, "clip" | "clipSec" | "clips">): { file: string; sec: number; bad?: ClipFlag[] }[] {
   return a.clips?.length ? a.clips : a.clip ? [{ file: a.clip, sec: a.clipSec ?? 10 }] : [];
 }
 
@@ -46,9 +51,12 @@ export function autoShots(a: SceneAsset, format: VideoFormat): Shot[] {
   for (let k = 0; k < n; k++) {
     // Clips first (they move), stills in between; a clip window is never reused.
     const c = clips.length ? (k % 2 === 0 || clips.length > 1 ? k % clips.length : -1) : -1;
-    if (c >= 0 && used[c] + each <= clips[c].sec - 0.2) {
-      shots.push({ sec: each, source: "clip", clip: c, from: round(used[c]), rate: 1, zoom: 1, cut: k ? "cut" : undefined });
-      used[c] += each + 0.5;
+    // The first window from where this clip was left that is clear of flagged text.
+    let from = c >= 0 ? used[c] : 0;
+    while (c >= 0 && from + each <= clips[c].sec - 0.2 && hitsFlag(clips[c], from, from + each)) from += 0.5;
+    if (c >= 0 && from + each <= clips[c].sec - 0.2) {
+      shots.push({ sec: each, source: "clip", clip: c, from: round(from), rate: 1, zoom: 1, cut: k ? "cut" : undefined });
+      used[c] = from + each + 0.5;
     } else {
       const fr = framing(shots.filter((s) => s.source === "still").length, a.focus);
       const prev = shots[shots.length - 1];
@@ -63,7 +71,7 @@ export function autoShots(a: SceneAsset, format: VideoFormat): Shot[] {
  * short, clip windows inside their clip at natural speed, crops in range.
  * Unusable input falls back to the automatic cut.
  */
-export function normalizeShots(raw: unknown, total: number, clips: { sec: number }[]): Shot[] {
+export function normalizeShots(raw: unknown, total: number, clips: ClipInfo[]): Shot[] {
   const list = (Array.isArray(raw) ? raw : []).filter((s): s is Record<string, any> => Boolean(s) && typeof s === "object");
   const shots: Shot[] = [];
   for (const s of list) {
@@ -98,7 +106,11 @@ export function normalizeShots(raw: unknown, total: number, clips: { sec: number
     if (need > len) {
       // The window cannot cover the shot even from 0: show the still there instead.
       Object.assign(s, { source: "still", clip: undefined, from: undefined, rate: undefined });
-    } else s.from = Math.floor(Math.min(s.from ?? 0, len - need) * 100) / 100; // down, so the window never runs past the clip
+      continue;
+    }
+    s.from = Math.floor(Math.min(s.from ?? 0, len - need) * 100) / 100; // down, so the window never runs past the clip
+    // Text or a logo in that stretch (an AI clip invents them): a crop of the picture instead, whatever the plan said.
+    if (hitsFlag(clips[s.clip!], s.from, s.from + need)) Object.assign(s, { source: "still", clip: undefined, from: undefined, rate: undefined, zoom: s.zoom && s.zoom > 1 ? s.zoom : 1.2 });
   }
   shots[0].cut = undefined;
   return shots;

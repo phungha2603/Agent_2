@@ -573,7 +573,8 @@ describe("Auto Video: less AI-looking, more gripping", () => {
     expect(polish).toContain("Scene 1: 0–");
     expect(job.script.scenes[0].lines[0].text).toBe("Bầu trời thật ra không xanh?");
     expect(job.scriptNotes).toContain("Giây 0–2");
-    expect(job.scriptIssues).toBeUndefined();
+    // The opening is fixed; only the length is left (a one-line test script is far below a minute).
+    expect(job.scriptIssues).toEqual([{ scene: 0, text: expect.stringContaining("mục tiêu 200–230 từ") }]);
   });
 
   it("cuts an unplanned scene into short shots: clip windows at natural speed between crops", async () => {
@@ -1181,6 +1182,126 @@ describe("collab engine (Claude · Gemini · Muse)", async () => {
     expect(job.collab.reviewRound).toBe(1);
   });
 
+  it("hands Claude's unmet required changes to the retention edit when the review cap runs out", async () => {
+    const a = collabAgents({ rejectAll: true });
+    const { svc } = await service({ claude: a.claude, gemini: a.gemini, muse: a.muse, collab: { claudeModel: "m", geminiModel: "g", rounds: 1 } });
+    const job: any = await svc.createExplainer({ topic: "Vì sao trời xanh", engine: "collab" });
+    await until(() => job.stage === "script_review");
+    expect(job.collab.claudeApproved).toBe(false);
+    const polish = a.prompts.find((p) => p.startsWith("SCRIPT POLISH:"))!;
+    expect(polish).toContain("final reviewer's required changes");
+    expect(polish).toContain("Cảnh 3: thêm chữ 'hiện đại'");
+    expect(job.scriptNotes).toContain("hiện đại");
+  });
+
+  it("keeps takeaways whole: symbols do not count as words, no dangling arrow after a cut", async () => {
+    const { takeawayText } = await import("../src/integrations/video/collab.js");
+    expect(takeawayText("Góc tấn = góc nghiêng với gió")).toBe("Góc tấn = góc nghiêng với gió");
+    expect(takeawayText("To · Đúng góc · Đủ nhanh")).toBe("To · Đúng góc · Đủ nhanh");
+    expect(takeawayText("Nhanh gấp 2 → nâng gấp khoảng bốn lần so với lúc đầu")).toBe("Nhanh gấp 2 → nâng gấp khoảng bốn");
+    expect(takeawayText("Một hai ba bốn năm sáu bảy → tám")).toBe("Một hai ba bốn năm sáu bảy");
+  });
+
+  it("never shows a clip stretch where the text check saw a logo, and a later frame review knows what the earlier one changed", async () => {
+    const plan = (zoom: number) =>
+      JSON.stringify({ scenes: [1, 2, 3].map((n) => ({ scene: n, shots: [{ sec: 1, source: "clip", clip: 0, from: 0, rate: 1 }, { sec: 1, source: "still", zoom }] })), thumbnail: { scene: 1, text: "x" } });
+    const a = collabAgents({ review: "```json\n" + plan(1.3) + "\n```\n- Cảnh 2: bỏ đoạn có chữ NORWEGIAN, thay bằng khung cận.\nVERDICT: REVISE" });
+    const renders: any[] = [];
+    const renderer: Renderer = {
+      async render(jobDir, input) {
+        renders.push(structuredClone(input));
+        await writeFile(path.join(jobDir, "final.mp4"), "mp4");
+        await writeFile(path.join(jobDir, "thumbnail.png"), "png");
+        return { video: path.join(jobDir, "final.mp4"), thumbnail: path.join(jobDir, "thumbnail.png"), loudness: { before: -19.7, after: -14 } };
+      },
+    };
+    const tools = {
+      duration: async () => 10,
+      frames: async (_v: string, times: number[], dir: string, prefix: string) => times.map((_, i) => path.join(dir, `${prefix}-${String(i + 1).padStart(2, "0")}.png`)),
+    };
+    // Every clip has a logo at its start (the first checked frame); pictures are clean.
+    const textCheck = async (file: string) => (/chk-.*-01\.png$/.test(file) ? { ok: false, note: "Ảnh có chữ/số: NORWEGIAN trên thân máy bay" } : { ok: true, note: "" });
+    const { svc } = await service({ claude: a.claude, gemini: a.gemini, muse: a.muse, renderer, clipTools: tools, textCheck, collab: { claudeModel: "m", geminiModel: "g", rounds: 1, reviewRounds: 2 } });
+    const job: any = await svc.createExplainer({ topic: "Vì sao trời xanh", engine: "collab" });
+    await until(() => job.stage === "script_review");
+    await svc.decideScript(job.id, "approve");
+    await until(() => job.stage === "image_review");
+    await svc.decideImages(job.id, "approve");
+    await until(() => job.stage === "final_review");
+    expect(job.collab.scenes[0].clipFlags[0][0]).toMatchObject({ from: 0, note: "Ảnh có chữ/số: NORWEGIAN trên thân máy bay" });
+    expect(a.prompts.find((p) => p.startsWith("EDIT PLAN:"))).toContain("NEVER USE 0.0–");
+    for (const r of renders) {
+      for (const sc of r.scenes) {
+        for (const sh of sc.shots.filter((x: any) => x.source === "clip")) expect(sh.from).toBeGreaterThanOrEqual(sc.clips[sh.clip].bad[0].to);
+      }
+    }
+    expect(renders[1].scenes[0].shots[0].source).toBe("still"); // Claude asked for the logo stretch again; the code said no
+    const reviews = a.prompts.filter((p) => p.startsWith("EDIT REVIEW:"));
+    expect(reviews).toHaveLength(2);
+    expect(reviews[0]).not.toContain("What you changed in earlier rounds");
+    expect(reviews[1]).toContain("Vòng 1:\n- Cảnh 2: bỏ đoạn có chữ NORWEGIAN");
+    expect(job.progress.some((p: any) => p.text.includes("Chuẩn hoá âm lượng: -19.7 → -14 LUFS"))).toBe(true);
+  });
+
+  it("keeps recurring subjects the same: the first picture of each is the reference for the later ones", async () => {
+    const a = collabAgents();
+    const gemini = a.gemini;
+    a.gemini = {
+      role: "gemini",
+      send: async (p, c, o) =>
+        p.startsWith("IMAGE REQUESTS:")
+          ? (a.prompts.push(p), {
+              role: "gemini",
+              content: JSON.stringify({
+                style: "ảnh chụp đời thường",
+                cast: [{ id: "quat", what: "quạt sắt cũ màu kem, lồng gỉ" }],
+                scenes: [
+                  { scene: 1, uses: [], request: "bầu trời" },
+                  { scene: 2, uses: ["quat"], request: "tay trước quạt sắt cũ màu kem, lồng gỉ" },
+                  { scene: 3, uses: ["quat", "khong-co"], request: "tay nâng lên trước quạt sắt cũ màu kem, lồng gỉ" },
+                ],
+              }),
+            })
+          : gemini.send(p, c, o),
+    };
+    const { svc } = await service({ claude: a.claude, gemini: a.gemini, muse: a.muse, collab: { claudeModel: "m", geminiModel: "g", rounds: 1 } });
+    const job: any = await svc.createExplainer({ topic: "Vì sao trời xanh", engine: "collab" });
+    await until(() => job.stage === "script_review");
+    await svc.decideScript(job.id, "approve");
+    await until(() => job.stage === "image_review");
+    expect(a.prompts.find((p) => p.startsWith("IMAGE REQUESTS:"))).toContain("Continuity:");
+    expect(job.collab.cast).toEqual([{ id: "quat", what: "quạt sắt cũ màu kem, lồng gỉ" }]);
+    expect(job.collab.scenes[2].uses).toEqual(["quat"]); // an id not in the cast is dropped
+    const images = a.mediaCalls.filter((m) => m.prompt.startsWith("Tạo đúng 1 ảnh"));
+    const s2 = images.findIndex((m) => m.prompt.includes("tay trước quạt"));
+    const s3 = images.findIndex((m) => m.prompt.includes("tay nâng lên"));
+    expect(s2).toBeLessThan(s3); // the anchor is drawn first
+    expect(images[s3].files?.[0]).toBe(path.join(svc.jobDir(job.id), job.collab.scenes[1].image));
+    expect(images[s3].prompt).toContain("Ảnh đính kèm là ảnh tham chiếu của: quạt sắt cũ màu kem, lồng gỉ");
+    expect(images[s2].files).toBeUndefined();
+  });
+
+  it("a revision note that points at Claude carries Claude's last notes to the writer", async () => {
+    const a = collabAgents({ rejectAll: true });
+    const { svc } = await service({ claude: a.claude, gemini: a.gemini, muse: a.muse, collab: { claudeModel: "m", geminiModel: "g", rounds: 1 } });
+    const job: any = await svc.createExplainer({ topic: "Vì sao trời xanh", engine: "collab" });
+    await until(() => job.stage === "script_review");
+    await svc.decideScript(job.id, "revise", "sửa lại theo yêu cầu của Claude");
+    await until(() => job.stage === "script_review" && a.prompts.filter((p) => p.startsWith("VIDEO SCRIPT:")).length >= 2);
+    const rewrite = a.prompts.filter((p) => p.startsWith("VIDEO SCRIPT:")).at(-1)!;
+    expect(rewrite).toContain("sửa lại theo yêu cầu của Claude");
+    expect(rewrite).toContain("Cảnh 3: thêm chữ 'hiện đại'");
+    await svc.decideScript(job.id, "revise", "Mở đầu bằng con số");
+    expect(job.feedback.at(-1)).toBe("Mở đầu bằng con số"); // no mention of Claude: nothing attached
+  });
+
+  it("asks for a word count that fills the target length, and flags a script that misses it", async () => {
+    const { lengthOf, scriptLint } = await import("../src/integrations/video/script.js");
+    expect(lengthOf({ format: "short", duration: "60s" })).toContain("200–230 spoken words");
+    const short = scriptLint({ ...goodScript, scenes: [{ lines: [{ speaker: "narrator", text: "Một câu." }], visual: "x", onScreenText: "x" }] }, { format: "short", duration: "30s" });
+    expect(short[0]).toMatchObject({ scene: 0, text: expect.stringContaining("Kịch bản 2 từ, mục tiêu 95–120 từ") });
+  });
+
   it("stops the video when the frame review fails, and offers the stages to run again from", async () => {
     const a = collabAgents({ review: "Tôi chưa xem được ảnh." });
     const renderer: Renderer = {
@@ -1291,7 +1412,7 @@ describe("collab engine (Claude · Gemini · Muse)", async () => {
     expect(left).toEqual(["3.bin"]);
   });
 
-  function collabAgents(opt: { long?: boolean; review?: string } = {}) {
+  function collabAgents(opt: { long?: boolean; review?: string; rejectAll?: boolean } = {}) {
     const models: Record<string, Set<string | undefined>> = { claude: new Set(), gemini: new Set() };
     const claudeOpts: any[] = [];
     // ~16 s with the mock voice (14 characters a second): two Muse clips.
@@ -1313,7 +1434,8 @@ describe("collab engine (Claude · Gemini · Muse)", async () => {
         models.claude.add(o?.model);
         if (prompt.startsWith("RESEARCH REVISION:")) return { role: "claude", content: "PHẢN HỒI: 1. Nhận — thêm số liệu\n=== BẢN NGHIÊN CỨU ===\nbản nghiên cứu v2" };
         if (prompt.startsWith("RESEARCH:")) return { role: "claude", content: "bản nghiên cứu v1" };
-        if (prompt.startsWith("SCRIPT REVIEW:")) return { role: "claude", content: ++reviews === 1 ? "1. Câu mở chưa đủ mạnh\nVERDICT: REJECT" : "VERDICT: APPROVE" };
+        if (prompt.startsWith("SCRIPT REVIEW:")) return { role: "claude", content: ++reviews === 1 || opt.rejectAll ? "1. Câu mở chưa đủ mạnh\n2. Cảnh 3: thêm chữ 'hiện đại'\nVERDICT: REJECT" : "VERDICT: APPROVE" };
+        if (prompt.startsWith("SCRIPT POLISH:")) return { role: "claude", content: "NOTES:\n- Đã thêm 'hiện đại' ở cảnh 3.\n```json\n" + JSON.stringify(script) + "\n```" };
         if (prompt.startsWith("EDIT REVIEW:")) return (claudeOpts.push(o), { role: "claude", content: opt.review ?? "VERDICT: APPROVE" });
         if (prompt.startsWith("EDIT PLAN:")) return { role: "claude", content: '{"scenes":[{"scene":1,"clipStart":0,"rate":1},{"scene":2,"clipStart":1,"rate":1,"transition":"cut"},{"scene":3,"clipStart":0,"rate":1}],"thumbnail":{"scene":2,"text":"Ánh sáng tán xạ"}}' };
         throw new Error(`unexpected Claude prompt: ${prompt.slice(0, 40)}`);
