@@ -5,7 +5,7 @@ import path from "node:path";
 import type { Agent } from "../../types.js";
 import type { MuseAgent } from "../../agents/muse.js";
 import { REALISM_STYLE, REALISM_STYLE_VI, sanitizePrompt } from "./realism.js";
-import { autoShots } from "./shots.js";
+import { autoShots, clipsOf, normalizeShots, speechBreaks } from "./shots.js";
 import type { MusicProvider } from "./music.js";
 import { CLIP_SEC, editPlan, imageRequests, motionRequests, museClipPrompt, museImagePrompt, researchDebate, reviewEdit, scriptDebate, type CollabCtx, type CollabState, type EditPlan, type EditScene } from "./collab.js";
 import { createClipTools, type ClipTools } from "./clipTools.js";
@@ -1349,8 +1349,13 @@ export class VideoService extends EventEmitter {
   private async renderNow(job: JobWithSource, signal: AbortSignal): Promise<boolean> {
     const script = job.script!;
     const dir = this.jobDir(job.id);
-    // Scenes nobody cut (slides engine, old jobs) get the automatic cut: no picture is held for a whole scene.
-    job.scenes = job.scenes!.map((a) => (a.shots?.length ? a : { ...a, shots: autoShots(a, job.format) }));
+    // Scenes nobody cut (slides engine, old jobs) get the automatic cut; every cut is then checked once more:
+    // no shot too long, cuts on the voice's pauses, no clip window with text in it.
+    job.scenes = job.scenes!.map((a) => {
+      if (a.graphic || a.clipFit === "contain") return a.shots?.length ? a : { ...a, shots: autoShots(a, job.format) };
+      const shots = a.shots?.length ? a.shots : autoShots(a, job.format);
+      return { ...a, shots: normalizeShots(shots, a.durationSec, clipsOf(a), { format: job.format, breaks: speechBreaks(a.captions) }) };
+    });
     const scenes = job.scenes;
     const sfx = "sfx-whoosh.wav";
     if (!(await exists(path.join(dir, sfx)))) await writeFile(path.join(dir, sfx), whooshWav());
@@ -1480,16 +1485,11 @@ export class VideoService extends EventEmitter {
       const dir = this.jobDir(job.id);
       const reviewDir = path.join(dir, "review");
       await mkdir(reviewDir, { recursive: true });
-      const picks: { scene: number; at: number; t: number }[] = [];
-      let start = 0;
-      for (const [i, a] of job.scenes!.entries()) {
-        for (const share of [0.3, 0.8]) picks.push({ scene: i + 1, at: a.durationSec * share, t: start + a.durationSec * share });
-        start += a.durationSec;
-      }
+      const picks = reviewPicks(job.scenes!);
       const paths = await this.clipTools().frames(path.join(dir, job.output), picks.map((p) => p.t), reviewDir, `r${round}`);
       if (signal.aborted) return;
       phase = "claude";
-      const { plan: revised, changes } = await reviewEdit(job, job.script!, this.editScenes(job), state.edit, picks.map((p, k) => ({ scene: p.scene, at: p.at, path: paths[k] })), round, ctx, dir, state.reviewLog ?? []);
+      const { plan: revised, changes } = await reviewEdit(job, job.script!, this.editScenes(job), state.edit, picks.map((p, k) => ({ scene: p.scene, at: p.at, label: p.label, path: paths[k] })), round, ctx, dir, state.reviewLog ?? []);
       if (signal.aborted) return;
       state.reviewRound = round;
       if (revised && changes) (state.reviewLog ??= []).push(`Vòng ${round}:\n${changes}`);
@@ -1923,7 +1923,7 @@ export class VideoService extends EventEmitter {
 
   /** What Claude edits from: narration and the measured clip of each scene. */
   private editScenes(job: JobWithSource): EditScene[] {
-    return job.scenes!.map((a, i) => ({ seconds: a.durationSec, clips: this.sceneClips(job, i).map((c) => ({ sec: c.sec, motion: c.motion, bad: c.bad })) }));
+    return job.scenes!.map((a, i) => ({ seconds: a.durationSec, breaks: speechBreaks(a.captions), clips: this.sceneClips(job, i).map((c) => ({ sec: c.sec, motion: c.motion, bad: c.bad })) }));
   }
 
   /** A collab scene's clips (one per camera move) with their measured length. */
@@ -2031,6 +2031,42 @@ function sleep(ms: number, signal: AbortSignal): Promise<void> {
     const t = setTimeout(resolve, ms);
     signal.addEventListener("abort", () => (clearTimeout(t), resolve()), { once: true });
   });
+}
+
+/** Cut pairs the frame review looks at, at most this many: a frame just before and just after each. */
+const REVIEW_CUTS = 12;
+
+/**
+ * What Claude looks at in the render: both sides of the cuts (scene changes
+ * and cuts inside a scene) — where smoothness is decided — and the middle of
+ * any scene none of those reached, for text over the picture.
+ */
+export function reviewPicks(scenes: SceneAsset[]): { scene: number; at: number; t: number; label: string }[] {
+  const cuts: { scene: number; t: number; inScene: number; label: string }[] = [];
+  let start = 0;
+  for (const [i, a] of scenes.entries()) {
+    if (i > 0) cuts.push({ scene: i + 1, t: start, inScene: 0, label: `Cắt cảnh ${i} → cảnh ${i + 1} (${a.transition ?? "cut"})` });
+    let at = 0;
+    for (const [k, sh] of (a.shots ?? []).entries()) {
+      if (k > 0) cuts.push({ scene: i + 1, t: start + at, inScene: at, label: `Cảnh ${i + 1}, đoạn ${k} → ${k + 1} (${sh.cut ?? "cut"})` });
+      at += sh.sec;
+    }
+    start += a.durationSec;
+  }
+  const step = Math.max(1, cuts.length / REVIEW_CUTS);
+  const chosen = cuts.length <= REVIEW_CUTS ? cuts : Array.from({ length: REVIEW_CUTS }, (_, k) => cuts[Math.floor(k * step)]);
+  const picks: { scene: number; at: number; t: number; label: string }[] = [];
+  for (const c of chosen) {
+    picks.push({ scene: c.scene - (c.inScene === 0 && c.scene > 1 ? 1 : 0), at: 0, t: Math.max(0, c.t - 0.07), label: `${c.label} — ngay trước` });
+    // After a crossfade (~0.2 s) has finished, so the frame shows the new shot.
+    picks.push({ scene: c.scene, at: c.inScene + 0.25, t: c.t + 0.25, label: `${c.label} — ngay sau` });
+  }
+  start = 0;
+  for (const [i, a] of scenes.entries()) {
+    if (!picks.some((p) => p.scene === i + 1)) picks.push({ scene: i + 1, at: a.durationSec / 2, t: start + a.durationSec / 2, label: `Giữa cảnh ${i + 1}` });
+    start += a.durationSec;
+  }
+  return picks.sort((x, y) => x.t - y.t);
 }
 
 /** A download name: no diacritics, no spaces. */

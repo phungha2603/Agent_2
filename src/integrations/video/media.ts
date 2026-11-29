@@ -155,20 +155,59 @@ function spread(words: string[], start: number, duration: number): CaptionWord[]
   });
 }
 
-export function captionChunks(text: string, start: number, duration: number, maxWords = 7): Caption[] {
-  const words = text.trim().split(/\s+/).filter(Boolean);
-  if (!words.length) return [];
-  const groups: string[][] = [];
+/** Words a Vietnamese phrase can break before without splitting a compound. */
+const BREAK_BEFORE = new Set(
+  "là và nhưng mà thì của cho với để vì nên khi rồi cũng vẫn đã sẽ đang chỉ không có được bị tới đến từ trong trên dưới ra vào lên xuống như hay hoặc nếu thế".split(" "),
+);
+
+/**
+ * Words into caption chunks people read at a glance: phrases first (split at
+ * punctuation), a long phrase cut into even parts (5 words → 3 + 2, never
+ * 4 + 1), and a lone word joined to a neighbour when that still fits.
+ */
+export function captionGroups(words: string[], maxWords: number): string[][] {
+  const phrases: string[][] = [];
   let cur: string[] = [];
   for (const w of words) {
     cur.push(w);
-    // Break after punctuation, or when the chunk is full.
-    if (cur.length >= maxWords || /[.,!?;:…]$/.test(w)) {
-      groups.push(cur);
+    if (/[.,!?;:…]$/.test(w)) {
+      phrases.push(cur);
       cur = [];
     }
   }
-  if (cur.length) groups.push(cur);
+  if (cur.length) phrases.push(cur);
+  const groups: string[][] = [];
+  for (const ph of phrases) {
+    const n = Math.ceil(ph.length / maxWords);
+    let from = 0;
+    for (let j = 1; j < n; j++) {
+      // Near the even split, prefer a break before a function word: Vietnamese compounds ("máy bay") never end there.
+      const ideal = Math.round((ph.length * j) / n);
+      const options = [0, -1, 1, -2, 2].map((d) => ideal + d).filter((k) => k > from && k - from <= maxWords && ph.length - k <= maxWords * (n - j));
+      const at = options.find((k) => BREAK_BEFORE.has(ph[k].toLowerCase())) ?? options[0] ?? ideal;
+      groups.push(ph.slice(from, at));
+      from = at;
+    }
+    groups.push(ph.slice(from));
+  }
+  for (let i = 0; i < groups.length; i++) {
+    if (groups[i].length !== 1 || groups.length === 1) continue;
+    const prev = groups[i - 1];
+    const next = groups[i + 1];
+    // Into the chunk before unless that one ends a sentence; otherwise into the one after.
+    if (prev && prev.length < maxWords && !/[.!?…]$/.test(prev[prev.length - 1])) {
+      prev.push(...groups.splice(i--, 1)[0]);
+    } else if (next && next.length < maxWords && !/[.!?…]$/.test(groups[i][0])) {
+      next.unshift(...groups.splice(i--, 1)[0]);
+    }
+  }
+  return groups;
+}
+
+export function captionChunks(text: string, start: number, duration: number, maxWords = 7): Caption[] {
+  const words = text.trim().split(/\s+/).filter(Boolean);
+  if (!words.length) return [];
+  const groups = captionGroups(words, maxWords);
   // Chunks and words share one timeline, so a word never lights up outside its chunk.
   const timed = spread(words, start, duration);
   let k = 0;

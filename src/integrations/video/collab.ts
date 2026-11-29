@@ -343,7 +343,7 @@ ${brief}
 --- Scenes to draw ---
 ${want.map((w) => `${sceneBlock(script, w.scene)}${w.previous ? `\n  previous request: ${w.previous}` : ""}${w.note ? `\n  owner's note on the previous picture (must be done): ${w.note}` : ""}`).join("\n")}
 ${style ? `--- Visual style already used for the other scenes (keep it) ---\n${style}\n` : ""}${cast.length ? `--- Recurring subjects already drawn (reuse these ids and descriptions exactly) ---\n${cast.map((c) => `${c.id}: ${c.what}`).join("\n")}\n` : ""}
-Continuity: a person or object that appears in more than one scene (the same fan, the same hand, the same plane) must look identical everywhere — viewers notice when it changes. List each one in "cast" with a short latin id and a fixed description in Vietnamese (age, build, clothes, colours, model, material, wear). In each scene, "uses" names the cast ids shown, and the request repeats their description word for word. The first picture of each subject becomes the reference for the others.
+Continuity: a person or object that appears in more than one scene (the same fan, the same hand, the same plane) must look identical everywhere — viewers notice when it changes. List each one in "cast" with a short latin id and a fixed description in Vietnamese (age, build, clothes, colours, model, material, wear). Settings recur too: consecutive scenes of one experiment or example happen in the same place under the same light (e.g. id "phong": "góc bàn gỗ cũ cạnh cửa sổ, nắng chiều xiên từ trái"); list such a setting in "cast" as well, and change the setting only when the narration moves somewhere new — never change subject, setting and light all at once between two consecutive scenes of one idea. In each scene, "uses" names the cast ids shown, and the request repeats their description word for word. The first picture of each subject becomes the reference for the others.
 Each request is written in natural Vietnamese (Muse reads Vietnamese; the owner reviews these requests) and follows the realism guide below.
 ${REALISM_GUIDE}
 ${style ? "" : `Also give "style", in Vietnamese: one photographic look shared by every scene (camera, light character, colour), e.g. "${REALISM_STYLE_VI}". Never an illustration or 3D-render style.\n`}Answer with exactly one \`\`\`json block:
@@ -424,7 +424,8 @@ export const museClipPrompt = (request: string, format: VideoFormat) =>
 // ---------------- the cut: Claude ----------------
 
 const PLAN_FIELDS = `For each scene choose:
-- shots: cut the scene into shots of ${SHOT_SEC.short[0]}–${SHOT_SEC.short[1]} s (vertical/square) or ${SHOT_SEC.long[0]}–${SHOT_SEC.long[1]} s (horizontal); their "sec" add up to the narration length. Never hold one AI clip for long — that is what makes it look generated. Two kinds:
+- shots: cut the scene into shots of ${SHOT_SEC.short[0]}–${SHOT_SEC.short[1]} s (vertical/square; never longer) or ${SHOT_SEC.long[0]}–${SHOT_SEC.long[1]} s (horizontal); their "sec" add up to the narration length. Put each cut on one of the scene's voice pauses, so the picture changes when a new phrase starts (the code moves a cut up to 0.6 s to the nearest pause anyway).
+  Continuity inside the video: the same subject and setting stay the same through one experiment or example; do not change subject, setting and light all at once without a transition. Next to a clip window with strong motion, prefer a "punch" crop of the same subject over a plain cut to an unrelated still. Never hold one AI clip for long — that is what makes it look generated. Two kinds:
   {"sec": 2.8, "source": "clip", "clip": 0, "from": 3.0, "rate": 1} — a window of the scene's clip #0 starting at second 3. Pick its most natural moments (the first seconds are usually cleanest; skip warping or floating parts); never the same window twice; rate 0.9–1.15 (no slow motion).
   {"sec": 2.5, "source": "still", "zoom": 1.35, "focus": {"x": 40, "y": 30}} — the approved picture cropped: zoom 1 = the whole frame, up to 1.6 = a close-up around focus (percent from left/top, on the subject the narration names).
   Mix wide, medium and close like several cameras. "cut": "punch" on a shot makes a quick zoom-in cut onto a detail; "cut": "cut" a plain cut.
@@ -440,12 +441,14 @@ Answer with exactly one \`\`\`json block:
 
 export interface EditScene {
   seconds: number;
+  /** Where the voice starts a new phrase (seconds into the scene): the natural places to cut. */
+  breaks?: number[];
   /** The scene's clips: measured length, the camera move each was made with, stretches with text/logos. */
   clips: { sec: number; motion?: string; bad?: ClipFlag[] }[];
 }
 
 const sceneLine = (script: Script, s: EditScene, i: number) =>
-  `Scene ${i + 1}: narration ${s.seconds.toFixed(2)} s — "${script.scenes[i].lines.map((l) => l.text).join(" ")}"${s.clips.map((c, k) => `\n  clip #${k}: ${c.sec.toFixed(1)} s${c.motion ? ` — ${c.motion}` : ""}${(c.bad ?? []).map((b) => `\n    NEVER USE ${b.from.toFixed(1)}–${b.to.toFixed(1)} s: ${b.note}`).join("")}`).join("")}${script.scenes[i].onScreenText ? `\n  writer's on-screen text: ${script.scenes[i].onScreenText}` : ""}`;
+  `Scene ${i + 1}: narration ${s.seconds.toFixed(2)} s — "${script.scenes[i].lines.map((l) => l.text).join(" ")}"${s.breaks?.length ? `\n  voice pauses (cut here): ${s.breaks.map((b) => b.toFixed(1)).join(", ")} s` : ""}${s.clips.map((c, k) => `\n  clip #${k}: ${c.sec.toFixed(1)} s${c.motion ? ` — ${c.motion}` : ""}${(c.bad ?? []).map((b) => `\n    NEVER USE ${b.from.toFixed(1)}–${b.to.toFixed(1)} s: ${b.note}`).join("")}`).join("")}${script.scenes[i].onScreenText ? `\n  writer's on-screen text: ${script.scenes[i].onScreenText}` : ""}`;
 
 export function editPlanPrompt(job: VideoJob, script: Script, scenes: EditScene[]): string {
   return `EDIT PLAN: You are the editor who finishes a Vietnamese explainer video. You have, per scene: the narration (already recorded, its length fixed), the approved picture, and the clips Muse made from it (measured lengths and camera moves below). You cut each scene into short shots of clip windows and picture crops.
@@ -480,15 +483,20 @@ type PlanScene = EditPlan["scenes"][number];
 const TRANSITIONS = ["cut", "fade", "slide", "zoom"] as const;
 
 /** Validates Claude's plan: shots made playable (lengths, windows, crops), only real words emphasised. */
-export function parseEditPlan(text: string, scenes: { seconds: number; clips?: (number | { sec: number; bad?: ClipFlag[] })[]; words?: string }[], fallbackThumb: string, format: VideoFormat = "short"): EditPlan {
+export function parseEditPlan(
+  text: string,
+  scenes: { seconds: number; breaks?: number[]; clips?: (number | { sec: number; bad?: ClipFlag[] })[]; words?: string }[],
+  fallbackThumb: string,
+  format: VideoFormat = "short",
+): EditPlan {
   const o = extractJson(text) as any;
   const list: any[] = Array.isArray(o?.scenes) ? o.scenes : [];
   if (list.length < scenes.length) throw new Error(`"scenes" needs ${scenes.length} entries, got ${list.length}`);
   const num = (v: unknown, d: number) => (typeof v === "number" && Number.isFinite(v) ? v : d);
-  const out = scenes.map(({ seconds: sec, clips = [CLIP_SEC], words = "" }, i): PlanScene => {
+  const out = scenes.map(({ seconds: sec, breaks, clips = [CLIP_SEC], words = "" }, i): PlanScene => {
     const x = list.find((s) => Number(s?.scene) === i + 1) ?? list[i];
     const lens = clips.map((c) => (typeof c === "number" ? { sec: c } : c));
-    const shots = Array.isArray(x?.shots) && x.shots.length ? normalizeShots(x.shots, sec, lens) : autoShots({ audio: "", image: "", durationSec: sec, captions: [], clips: lens.map((c, k) => ({ file: String(k), ...c })) }, format);
+    const shots = Array.isArray(x?.shots) && x.shots.length ? normalizeShots(x.shots, sec, lens, { format, breaks }) : autoShots({ audio: "", image: "", durationSec: sec, captions: [], clips: lens.map((c, k) => ({ file: String(k), ...c })) }, format);
     const ost = typeof x?.onScreenText === "string" ? takeawayText(x.onScreenText) : "";
     const transition = TRANSITIONS.includes(x?.transition) && i > 0 ? (x.transition as PlanScene["transition"]) : "cut";
     const lower = words.toLowerCase();
@@ -512,7 +520,8 @@ export function parseEditPlan(text: string, scenes: { seconds: number; clips?: (
   return { scenes: out, thumbnail: { scene, text: thumbText } };
 }
 
-const planInput = (script: Script, scenes: EditScene[]) => scenes.map((s, i) => ({ seconds: s.seconds, clips: s.clips.map((c) => ({ sec: c.sec, bad: c.bad })), words: script.scenes[i].lines.map((l) => l.text).join(" ") }));
+const planInput = (script: Script, scenes: EditScene[]) =>
+  scenes.map((s, i) => ({ seconds: s.seconds, breaks: s.breaks, clips: s.clips.map((c) => ({ sec: c.sec, bad: c.bad })), words: script.scenes[i].lines.map((l) => l.text).join(" ") }));
 
 export async function editPlan(job: VideoJob, script: Script, scenes: EditScene[], ctx: CollabCtx): Promise<EditPlan> {
   ctx.log("Claude đang lên kế hoạch dựng (chia đoạn quay, khung cắt, chuyển cảnh, chữ nhấn)…");
@@ -523,7 +532,7 @@ export async function editPlan(job: VideoJob, script: Script, scenes: EditScene[
 
 // ---------------- the look: Claude watches frames of the render ----------------
 
-export function editReviewPrompt(job: VideoJob, script: Script, scenes: EditScene[], plan: EditPlan, frames: { scene: number; at: number; path: string }[], round: number, previous: string[] = []): string {
+export function editReviewPrompt(job: VideoJob, script: Script, scenes: EditScene[], plan: EditPlan, frames: { scene: number; at: number; path: string; label?: string }[], round: number, previous: string[] = []): string {
   return `EDIT REVIEW: You planned the cut of this Vietnamese explainer video and it has been rendered (round ${round}). Look at the frames below — open every image file with the Read tool before you judge — and fix what looks wrong on screen.
 Title: ${script.title}
 Format: ${ASPECT[job.format]}
@@ -532,9 +541,10 @@ ${scenes.map((s, i) => sceneLine(script, s, i)).join("\n")}
 --- Your current plan ---
 ${JSON.stringify(plan)}
 ${previous.length ? `--- What you changed in earlier rounds, and why ---\n${previous.join("\n\n")}\nThose problems are solved: never undo these changes or bring back a clip window you removed. If something you removed looked better than its replacement, pick a different window or crop instead.\n` : ""}
---- Frames of the render (scene, seconds into the scene, file) ---
-${frames.map((f) => `Scene ${f.scene} at ${f.at.toFixed(1)} s: ${f.path}`).join("\n")}
+--- Frames of the render: pairs just before and just after cuts, and the middle of other scenes ---
+${frames.map((f) => `${f.label ?? `Scene ${f.scene} at ${f.at.toFixed(1)} s`}: ${f.path}`).join("\n")}
 
+Judge each before/after pair as one cut: a harsh jump in brightness or colour, a prop or subject that changes for no reason (another fan, another hand), the setting and the light changing at once, strong motion cut to an unrelated still. Fix it with a different clip window or crop of the same subject, a "punch" instead of a plain cut, or transition "fade" (a short crossfade) at a scene change.
 Check each frame: anything that looks AI-generated (warped hands or faces, melting objects, floating motion) — replace that clip window with another moment or a crop of the picture; captions or the on-screen text covering a face or the subject (move the caption, change focus); a crop cutting off the subject; text hard to read on its background; shots that hold too long; transitions that jar against the narration; a weak thumbnail choice.
 Change only what you can see is wrong; keep everything else exactly as it is.
 
@@ -553,7 +563,7 @@ export async function reviewEdit(
   script: Script,
   scenes: EditScene[],
   plan: EditPlan,
-  frames: { scene: number; at: number; path: string }[],
+  frames: { scene: number; at: number; path: string; label?: string }[],
   round: number,
   ctx: CollabCtx,
   cwd: string,

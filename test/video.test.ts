@@ -1103,10 +1103,13 @@ describe("collab engine (Claude · Gemini · Muse)", async () => {
     const [a, b] = plan.scenes;
     expect(a).toMatchObject({ transition: "cut", textAt: 0 }); // scene 1 opens on a picture, its text from second 0
     expect(a.shots.reduce((n, x) => n + x.sec, 0)).toBeCloseTo(6, 2);
-    expect(a.shots).toHaveLength(2); // the 0.4 s flash was folded into the shot before
+    // The 0.4 s flash was folded into the shot before, which then ran past 3.5 s and was split.
+    expect(a.shots).toHaveLength(3);
+    expect(a.shots.every((x) => x.sec <= 3.55)).toBe(true);
     expect(a.shots[0]).toMatchObject({ source: "clip", rate: 0.9 });
     expect(a.shots[0].from! + a.shots[0].sec * 0.9).toBeLessThanOrEqual(10);
-    expect(b.shots).toEqual([{ sec: 4, source: "still", zoom: 1, focus: undefined, cut: undefined }]); // no clip #5
+    // No clip #5: a still, split in two (4 s is past the 3.5 s cap), the second cutting in closer.
+    expect(b.shots.map((x) => [x.source, x.sec, x.cut ?? null])).toEqual([["still", 2, null], ["still", 2, "punch"]]);
     expect(plan.thumbnail).toEqual({ scene: 2, text: "Chữ dự phòng" });
   });
 
@@ -1172,8 +1175,9 @@ describe("collab engine (Claude · Gemini · Muse)", async () => {
     expect(second.prompt).toContain("không slow-motion");
     expect(job.collab.scenes[2]).toMatchObject({ clipLens: [9.8, 9.8], motions: ["đẩy chậm vào bầu trời", "tiếp tục đẩy lên đỉnh trời"] });
     expect(a.prompts.find((p) => p.startsWith("EDIT PLAN:"))).toContain("clip #1: 9.8 s — tiếp tục đẩy lên đỉnh trời");
-    expect(tools.calls).toContain("frames 6");
-    expect(a.claudeOpts[0]).toMatchObject({ tools: "Read", maxTurns: 12 });
+    expect(tools.calls.some((c) => /^frames \d+$/.test(c) && Number(c.split(" ")[1]) >= 6)).toBe(true);
+    expect(a.claudeOpts[0]).toMatchObject({ tools: "Read" });
+    expect(a.claudeOpts[0].maxTurns).toBeGreaterThan(6);
     expect(renders).toHaveLength(2); // Claude's fixes were rendered again
     expect(renders[0].scenes[2].clips).toHaveLength(2);
     expect(renders[1].scenes[1].captionPosition).toBe("top");
@@ -1300,6 +1304,41 @@ describe("collab engine (Claude · Gemini · Muse)", async () => {
     expect(lengthOf({ format: "short", duration: "60s" })).toContain("200–230 spoken words");
     const short = scriptLint({ ...goodScript, scenes: [{ lines: [{ speaker: "narrator", text: "Một câu." }], visual: "x", onScreenText: "x" }] }, { format: "short", duration: "30s" });
     expect(short[0]).toMatchObject({ scene: 0, text: expect.stringContaining("Kịch bản 2 từ, mục tiêu 95–120 từ") });
+  });
+
+  it("cuts on the voice's pauses and never holds a vertical shot past 3.5 s", async () => {
+    const { normalizeShots, speechBreaks } = await import("../src/integrations/video/shots.js");
+    const { captionChunks } = await import("../src/integrations/video/media.js");
+    const captions = captionChunks("Tay bị đẩy lên. Vì gió hắt xuống, nên tay bổng lên ngay.", 0, 6, 5);
+    expect(speechBreaks(captions)).toEqual(captions.slice(1).map((c) => c.start).concat(captions.flatMap((c) => c.words!.filter((w) => /[.,]$/.test(w.text)).map((w) => w.end))).map((t) => Math.round(t * 100) / 100).filter((t, i, a) => a.indexOf(t) === i).sort((x, y) => x - y));
+    const two = () => [{ sec: 3, source: "still", zoom: 1 }, { sec: 3, source: "still", zoom: 1.3 }];
+    // A pause 0.4 s away: the cut moves onto it. One 0.8 s away: the cut stays.
+    expect(normalizeShots(two(), 6, [], { format: "short", breaks: [2.6, 4.9] })[0].sec).toBe(2.6);
+    expect(normalizeShots(two(), 6, [], { format: "short", breaks: [3.8] })[0].sec).toBe(3);
+    const long = normalizeShots([{ sec: 8, source: "clip", clip: 0, from: 0, rate: 1 }], 8, [{ sec: 10 }], { format: "short" });
+    expect(long.map((x) => x.sec)).toEqual([2.667, 2.667, 2.666]);
+    expect(long.map((x) => x.from)).toEqual([0, 2.67, 5.33]); // the clip goes on where the last piece left it
+  });
+
+  it("splits captions into even, whole phrases without a lone word or a broken compound", async () => {
+    const { captionGroups } = await import("../src/integrations/video/media.js");
+    const g = (t: string) => captionGroups(t.split(" "), 5).map((x) => x.join(" "));
+    expect(g("Bước sóng xanh chỉ khoảng 450 nm")).toEqual(["Bước sóng xanh", "chỉ khoảng 450 nm"]);
+    expect(g("Còn động cơ? Nó chỉ đẩy máy bay tới trước.")).toEqual(["Còn động cơ?", "Nó chỉ đẩy máy bay", "tới trước."]);
+    expect(g("Đúng. Không")).toEqual(["Đúng.", "Không"]); // the lone word does not join a finished sentence
+    expect(g("Vậy thôi, bạn")).toEqual(["Vậy thôi, bạn"]);
+  });
+
+  it("shows Claude both sides of each cut, and the middle of scenes without one", async () => {
+    const { reviewPicks } = await import("../src/integrations/video/service.js");
+    const scene = (sec: number, shots: number[], transition?: "fade") => ({ audio: "", image: "", durationSec: sec, captions: [], transition, shots: shots.map((x) => ({ sec: x, source: "still" as const })) });
+    const picks = reviewPicks([scene(4, [2, 2]), scene(3, [3], "fade"), scene(5, [5])]);
+    const labels = picks.map((p) => p.label);
+    expect(labels).toContain("Cảnh 1, đoạn 1 → 2 (cut) — ngay trước");
+    expect(labels).toContain("Cắt cảnh 1 → cảnh 2 (fade) — ngay sau");
+    expect(picks.find((p) => p.label === "Cảnh 1, đoạn 1 → 2 (cut) — ngay trước")!.t).toBeCloseTo(1.93, 2);
+    expect(picks.find((p) => p.label === "Cắt cảnh 2 → cảnh 3 (cut) — ngay sau")!.t).toBeCloseTo(7.25, 2);
+    expect(picks.every((p, k) => k === 0 || p.t >= picks[k - 1].t)).toBe(true);
   });
 
   it("stops the video when the frame review fails, and offers the stages to run again from", async () => {

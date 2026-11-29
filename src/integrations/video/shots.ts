@@ -3,12 +3,15 @@ import type { ClipFlag, SceneAsset, Shot, VideoFormat } from "./types.js";
 /**
  * Cutting a scene into shots. An AI clip held for 10 s floats and warps;
  * a still pushed in slowly for a whole scene reads as a slideshow. Short
- * shots — 2–4 s on vertical/square, 3–6 s on horizontal — alternating a
+ * shots — 2–3.5 s on vertical/square, 3–6 s on horizontal — alternating a
  * window of a clip at natural speed with wide, medium and close crops of
- * the picture read as edited footage.
+ * the picture read as edited footage. Cuts land where the voice pauses
+ * (a new phrase), so picture and speech change together.
  */
 
-export const SHOT_SEC: Record<VideoFormat, [number, number]> = { short: [2, 4], square: [2, 4], long: [3, 6] };
+export const SHOT_SEC: Record<VideoFormat, [number, number]> = { short: [2, 3.5], square: [2, 3.5], long: [3, 6] };
+/** How far a cut may move to land on a pause in the voice. */
+const SNAP_SEC = 0.6;
 const MIN_SHOT = 1.2;
 const RATE: [number, number] = [0.9, 1.15];
 const ZOOM: [number, number] = [1, 1.6];
@@ -37,6 +40,19 @@ function framing(k: number, focus = { x: 50, y: 45 }): Pick<Shot, "zoom" | "focu
 }
 
 /** The shots of a scene nobody planned (slides engine, or a plan without usable shots). */
+/**
+ * Moments in a scene where the voice starts a new phrase: each caption chunk
+ * after the first, and the end of a word that carries punctuation.
+ */
+export function speechBreaks(captions: SceneAsset["captions"]): number[] {
+  const out: number[] = [];
+  captions.forEach((c, i) => {
+    if (i > 0) out.push(c.start);
+    for (const w of c.words ?? []) if (/[.,!?;:…]$/.test(w.text)) out.push(w.end);
+  });
+  return [...new Set(out.map((t) => round(t, 2)))].sort((x, y) => x - y);
+}
+
 export function autoShots(a: SceneAsset, format: VideoFormat): Shot[] {
   const total = a.durationSec;
   // A diagram card or a whole-frame LumReels clip is one continuous piece.
@@ -63,7 +79,7 @@ export function autoShots(a: SceneAsset, format: VideoFormat): Shot[] {
       shots.push({ sec: each, source: "still", ...fr, cut: k ? ((fr.zoom ?? 1) > (prev?.zoom ?? 1) ? "punch" : "cut") : undefined });
     }
   }
-  return normalizeShots(shots, total, clips);
+  return normalizeShots(shots, total, clips, { format, breaks: speechBreaks(a.captions) });
 }
 
 /**
@@ -71,7 +87,8 @@ export function autoShots(a: SceneAsset, format: VideoFormat): Shot[] {
  * short, clip windows inside their clip at natural speed, crops in range.
  * Unusable input falls back to the automatic cut.
  */
-export function normalizeShots(raw: unknown, total: number, clips: ClipInfo[]): Shot[] {
+export function normalizeShots(raw: unknown, total: number, clips: ClipInfo[], opts: { format?: VideoFormat; breaks?: number[] } = {}): Shot[] {
+  const [, maxSec] = SHOT_SEC[opts.format ?? "short"];
   const list = (Array.isArray(raw) ? raw : []).filter((s): s is Record<string, any> => Boolean(s) && typeof s === "object");
   const shots: Shot[] = [];
   for (const s of list) {
@@ -97,6 +114,36 @@ export function normalizeShots(raw: unknown, total: number, clips: ClipInfo[]): 
   }
   const sum = shots.reduce((n, s) => n + s.sec, 0);
   for (const s of shots) s.sec = round((s.sec * total) / sum, 3);
+  // A shot held too long stalls the rhythm: split it — a clip goes on from where it was, a still cuts in closer.
+  for (let i = 0; i < shots.length; i++) {
+    const s = shots[i];
+    if (s.sec <= maxSec + 0.05) continue;
+    const n = Math.ceil(s.sec / maxSec);
+    const part = round(s.sec / n, 3);
+    const pieces: Shot[] = Array.from({ length: n }, (_, k) =>
+      s.source === "clip"
+        ? { ...s, sec: part, from: round((s.from ?? 0) + k * part * (s.rate ?? 1)), cut: k ? "cut" : s.cut }
+        : { ...s, sec: part, zoom: k % 2 ? round(Math.min(ZOOM[1], (s.zoom ?? 1) + 0.25)) : s.zoom, cut: k ? (k % 2 ? "punch" : "cut") : s.cut },
+    );
+    shots.splice(i, 1, ...pieces);
+    i += n - 1;
+  }
+  // Each cut moves to the nearest pause in the voice, if one is close and both shots stay a sensible length.
+  const breaks = opts.breaks ?? [];
+  let at = 0;
+  for (let i = 0; i < shots.length - 1; i++) {
+    at += shots[i].sec;
+    const near = breaks.filter((b) => Math.abs(b - at) <= SNAP_SEC).sort((x, y) => Math.abs(x - at) - Math.abs(y - at));
+    for (const b of near) {
+      const a = shots[i].sec + (b - at);
+      const c = shots[i + 1].sec - (b - at);
+      if (a < MIN_SHOT || c < MIN_SHOT || a > maxSec + 0.6 || c > maxSec + 0.6) continue;
+      shots[i].sec = round(a, 3);
+      shots[i + 1].sec = round(c, 3);
+      at = b;
+      break;
+    }
+  }
   // The last shot absorbs rounding, so the scene lasts exactly as long as its voice.
   shots[shots.length - 1].sec = round(total - shots.slice(0, -1).reduce((n, s) => n + s.sec, 0), 3);
   for (const s of shots) {
