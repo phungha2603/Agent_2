@@ -5,6 +5,9 @@
   <meta name="viewport" content="width=device-width, initial-scale=1" />
   <title>AI Agent Company</title>
   <script>document.documentElement.dataset.theme = localStorage.getItem("dash-theme") || "dark";</script>
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Be+Vietnam+Pro:wght@400;500;600&family=JetBrains+Mono:wght@400;500&display=swap" />
   <link rel="stylesheet" href="style.css" />
 </head>
 <body>
@@ -21,11 +24,11 @@
       <span id="review-badges" class="review-badges"></span>
       <button id="approve-all-btn" class="btn btn-approve" hidden></button>
       <div class="btn-group" role="group" aria-label="Điều khiển luồng chạy">
-        <button id="pause-btn" class="btn btn-ghost" title="Không bắt đầu bước mới; các lượt đang chạy được làm nốt">⏸ Pause</button>
-        <button id="stop-btn" class="btn btn-ghost btn-danger-ghost" title="Huỷ ngay mọi lượt đang chạy (bước đó sẽ chạy lại khi Resume)">⏹ Stop</button>
-        <button id="reset-btn" class="btn btn-ghost" title="Bỏ gán task, xoá chỉ thị, huỷ kế hoạch đang chờ">↺ Reset</button>
+        <button id="pause-btn" class="btn btn-ghost" title="Không bắt đầu bước mới; các lượt đang chạy được làm nốt"><span data-ico="pause"></span>Tạm dừng</button>
+        <button id="stop-btn" class="btn btn-ghost btn-danger-ghost" title="Huỷ ngay mọi lượt đang chạy (bước đó sẽ chạy lại khi bấm Tiếp tục)"><span data-ico="stop"></span>Dừng</button>
+        <button id="reset-btn" class="btn btn-ghost" title="Bỏ gán task, xoá chỉ thị, huỷ kế hoạch đang chờ"><span data-ico="refresh"></span>Đặt lại</button>
       </div>
-      <button id="composer-toggle" class="btn btn-soft" aria-expanded="true" aria-controls="composer">＋ Dự án mới</button>
+      <button id="composer-toggle" class="btn btn-soft" aria-expanded="true" aria-controls="composer"><span data-ico="plus"></span>Dự án mới</button>
       <button id="theme-btn" class="btn btn-ghost btn-square" title="Đổi giao diện sáng / tối" aria-label="Đổi giao diện sáng / tối">◐</button>
       <span id="conn" class="conn"></span>
     </div>
@@ -35,15 +38,15 @@
     <div class="composer-inner">
       <div class="composer-head">
         <span class="composer-title">Dự án mới</span>
-        <span class="muted small">Gõ mục tiêu — Sếp sẽ lập cây việc để bạn duyệt trước khi cả đội bắt tay vào làm.</span>
+        <span class="muted small">Gõ mục tiêu: Sếp sẽ lập cây việc để bạn duyệt trước khi cả đội bắt tay vào làm.</span>
       </div>
       <textarea id="goal-input" class="input-lg" rows="2" placeholder="Mục tiêu, ví dụ: Xây dựng hệ thống phân tích dữ liệu & dashboard theo dõi vận hành"></textarea>
       <div class="composer-row">
         <input id="project-dir-input" type="text" placeholder="Thư mục dự án (đường dẫn tuyệt đối, nên là thư mục riêng)" title="Nơi Muse ghi code và nơi chạy lệnh build/test của kế hoạch này" />
-        <button id="run-all-btn" class="btn btn-primary btn-lg">▶ Chạy luồng cả công ty</button>
+        <button id="run-all-btn" class="btn btn-primary btn-lg"><span data-ico="play"></span>Chạy luồng cả công ty</button>
       </div>
       <div class="goal-options">
-        <label class="check" title="Task qua kiểm tra, được Gemini & Claude duyệt và không có cảnh báo đỏ sẽ tự ship; task có cảnh báo vẫn chờ bạn. Dự án có git thì mỗi task là một commit, hoàn tác được."><input type="checkbox" id="opt-autoapprove" /> ⚡ Tự duyệt khi xanh</label>
+        <label class="check" title="Task qua kiểm tra, được Gemini & Claude duyệt và không có cảnh báo đỏ sẽ tự ship; task có cảnh báo vẫn chờ bạn. Dự án có git thì mỗi task là một commit, hoàn tác được."><input type="checkbox" id="opt-autoapprove" /> <span data-ico="zap"></span>Tự duyệt khi xanh</label>
         <label class="check" id="opt-github-label" title="Khi duyệt kế hoạch: tạo repo GitHub riêng tư cho dự án; mỗi task được duyệt sẽ được commit và push lên đó."><input type="checkbox" id="opt-github" checked /> Tạo repo GitHub riêng</label>
         <label class="check" title="Subtask mà Gemini đã duyệt, không có cảnh báo đỏ thì bỏ bước Claude review (task nghiệm thu và yêu cầu sửa của bạn luôn qua Claude). Tiết kiệm quota Claude."><input type="checkbox" id="opt-skipreview" /> Bỏ Claude review khi Gemini duyệt &amp; xanh</label>
       </div>
@@ -78,7 +81,7 @@
       <button class="filter" data-action="filter" data-filter="attention">Cần duyệt / Lỗi</button>
       <button class="filter" data-action="filter" data-filter="done">Đã xong</button>
       <span class="filter-sep"></span>
-      <button class="filter toggle" id="edges-toggle" data-action="toggle-edges" aria-pressed="false" title="Hiện mọi đường giao việc/bàn giao giữa các nhân sự">↔ Đường nối: <b>Tắt</b></button>
+      <button class="filter toggle" id="edges-toggle" data-action="toggle-edges" aria-pressed="false" title="Hiện mọi đường giao việc/bàn giao giữa các nhân sự"><span data-ico="arrows"></span>Đường nối: <b>Tắt</b></button>
       <span id="focus-chip" class="focus-chip" hidden></span>
     </div>
   </nav>

@@ -1912,19 +1912,19 @@ export class Company extends EventEmitter {
     let t: TaskSnapshot | undefined;
     if ((t = has("running"))) {
       const a = t.activity;
-      return { kind: "running", label: "Running", detail: a ? `${a.engine} ${a.state === "waiting" ? "· chờ lượt" : ""}`.trim() : t.stage };
+      return { kind: "running", label: "Đang chạy", detail: a ? `${a.engine} ${a.state === "waiting" ? "· chờ lượt" : ""}`.trim() : t.stage };
     }
-    if ((t = has("waiting_you"))) return { kind: "needs_review", label: "Needs Review", detail: t.stage === "checkpoint_idea" ? "duyệt ý tưởng" : "duyệt kết quả" };
+    if ((t = has("waiting_you"))) return { kind: "needs_review", label: "Chờ duyệt", detail: t.stage === "checkpoint_idea" ? "duyệt ý tưởng" : "duyệt kết quả" };
     if ((t = has("error") ?? has("rejected") ?? has("blocked"))) {
-      return { kind: "blocked", label: "Blocked", detail: t.lastError ?? t.deps.blockedBy ?? "bị từ chối" };
+      return { kind: "blocked", label: "Bị chặn", detail: t.lastError ?? t.deps.blockedBy ?? "bị từ chối" };
     }
     if ((t = has("waiting_deps"))) {
       const slots = [...new Set(t.inputsFrom.filter((i) => !i.handedOff).map((i) => i.slotId))];
       return { kind: "waiting_input", label: `Waiting on ${slots.join(", ") || "đầu vào"}`, detail: "đang chờ đầu vào" };
     }
-    if (has("queued")) return this.state.paused ? { kind: "paused", label: "Paused" } : { kind: "ready", label: "Ready", detail: "trong hàng đợi" };
-    if (has("done")) return { kind: "done", label: "Done" };
-    return { kind: "idle", label: "Idle (Ready)" };
+    if (has("queued")) return this.state.paused ? { kind: "paused", label: "Tạm dừng" } : { kind: "ready", label: "Sẵn sàng", detail: "trong hàng đợi" };
+    if (has("done")) return { kind: "done", label: "Xong" };
+    return { kind: "idle", label: "Rảnh" };
   }
 
   private async dependencyState(task: TaskRecord, index?: Index): Promise<DependencyState> {

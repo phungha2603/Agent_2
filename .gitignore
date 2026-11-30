@@ -7,3 +7,9 @@ data/dashboard.json
 data/workspaces/
 data/video/
 .DS_Store
+
+# Local design tools (reinstall: see CLAUDE.md)
+.claude/settings.local.json
+.claude/skills/impeccable/
+.claude/agents/
+.impeccable/
