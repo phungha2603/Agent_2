@@ -160,6 +160,10 @@ export interface PlatformPost {
   url: string;
   views?: number;
   statsAt?: string;
+  /** Views at each refresh (latest last), for the performance chart. */
+  viewsLog?: { at: string; views: number }[];
+  /** Scheduled to go public at this time (ISO) instead of right away. */
+  scheduledAt?: string;
   error?: string;
 }
 
@@ -181,6 +185,26 @@ export interface SeoPack {
   checks: { ok: boolean; text: string }[];
   by: string;
   at: string;
+}
+
+export interface UsageTotals {
+  calls: number;
+  /** Input tokens including the CLI's cache reads and writes. */
+  inputTokens: number;
+  outputTokens: number;
+  /** What the same calls would cost at API prices, as the Claude CLI reports it (a subscription is not billed per call). */
+  costUsd: number;
+}
+
+export interface ClaudeUsage extends UsageTotals {
+  /** Per stage the call was made in (researching, writing, editing, polishing…). */
+  byStage: Partial<Record<VideoStage, UsageTotals>>;
+  /**
+   * The weekly limit (0–1) at this video's first and latest Claude call; `carried`
+   * keeps what was used before a weekly reset. Share of the week = carried + last − start.
+   * Account-wide: other Claude use in the same hours is included.
+   */
+  week?: { start: number; last: number; resetsAt: number; carried: number };
 }
 
 export interface VideoJob {
@@ -228,6 +252,8 @@ export interface VideoJob {
   stageLog?: { stage: VideoStage; at: string }[];
   /** Scenes done in the current per-scene stage. */
   work?: { done: number; total: number };
+  /** Claude tokens spent on this video, all runs and retries included (Gemini and Muse are not counted). */
+  claudeUsage?: ClaudeUsage;
   /** Scenes that failed in the last run (1-based), each retryable on its own. */
   sceneErrors?: { scene: number; error: string }[];
   pausedStage?: VideoStage;

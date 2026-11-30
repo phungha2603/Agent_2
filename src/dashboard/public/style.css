@@ -1469,3 +1469,121 @@ pre.live { font-size: 11px; border-radius: var(--radius-sm); }
 .vid-retry-from .panel-sub { flex-basis: 100%; }
 .vid-inline-row { display: flex; gap: 4px; align-items: center; }
 .vid-inline-row select { flex: 1; min-width: 0; }
+
+/* ---------- navigation between the three pages (AI company · Content SEO · Video) ---------- */
+.app-nav { display: flex; gap: 4px; flex: 1 0 100%; order: -1; margin: -4px 0 2px; padding-bottom: 8px; border-bottom: 1px solid var(--card-border); }
+.app-nav-link {
+  padding: 6px 14px; border-radius: 8px; font-size: 13px; font-weight: 600;
+  color: var(--text-dim); text-decoration: none; border: 1px solid transparent;
+}
+.app-nav-link:hover { color: var(--text); background: var(--panel); }
+.app-nav-link.active { color: var(--text); background: var(--panel); border-color: var(--card-border); }
+.vid-usage { color: var(--text-dim); }
+.vid-usage b { color: var(--text); }
+.vid-usage-table { border-collapse: collapse; margin-top: 6px; font-variant-numeric: tabular-nums; }
+.vid-usage-table th, .vid-usage-table td { padding: 3px 10px 3px 0; text-align: right; }
+.vid-usage-table th:first-child, .vid-usage-table td:first-child { text-align: left; }
+.vid-usage-table th { color: var(--text-dim); font-weight: 600; }
+/* Claude tokens and the weekly limit, at the top of the Auto Video page */
+.vid-claude { border-color: color-mix(in srgb, var(--accent) 45%, var(--card-border)); }
+.vid-claude-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(240px, 1fr)); gap: 12px 24px; margin: 8px 0; }
+.vid-claude-stat { display: flex; flex-direction: column; gap: 4px; min-width: 0; }
+.vid-claude-big { font-size: 26px; font-weight: 800; line-height: 1.1; font-variant-numeric: tabular-nums; }
+.vid-claude-name { font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; max-width: 420px; }
+.vid-claude-note { margin-top: 6px; }
+.vid-meter { display: block; height: 8px; border-radius: 4px; background: var(--panel); border: 1px solid var(--card-border); overflow: hidden; }
+.vid-meter > span { display: block; height: 100%; background: var(--green); }
+.vid-meter.warm > span { background: #f5a524; }
+.vid-meter.hot > span { background: var(--red); }
+
+/* ---------- Hội thoại AI (company page) ---------- */
+.talk-toolbar { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 16px; margin-bottom: 12px; }
+.talk-toolbar select { max-width: 420px; }
+.talk-layout { display: grid; grid-template-columns: minmax(220px, 300px) 1fr; gap: 16px; height: calc(100vh - 300px); min-height: 420px; }
+.talk-list { overflow-y: auto; display: flex; flex-direction: column; gap: 4px; padding-right: 4px; }
+.talk-thread { text-align: left; display: flex; flex-direction: column; gap: 2px; padding: 8px 10px; border-radius: 8px; border: 1px solid transparent; background: none; color: var(--text); cursor: pointer; }
+.talk-thread:hover { background: var(--panel); }
+.talk-thread.active { background: var(--panel); border-color: var(--card-border); }
+.talk-thread-title { font-weight: 600; font-size: 13px; display: flex; align-items: center; gap: 6px; }
+.talk-live { display: inline-block; width: 8px; height: 8px; border-radius: 50%; background: var(--green); animation: talk-pulse 1.2s ease-in-out infinite; flex: none; }
+@keyframes talk-pulse { 50% { opacity: 0.3; } }
+.talk-body { overflow-y: auto; padding-right: 6px; }
+.talk-thread-head { display: flex; align-items: center; gap: 10px; margin-bottom: 10px; }
+.talk-seg { margin-bottom: 18px; }
+.talk-seg-head { position: sticky; top: 0; z-index: 1; display: flex; align-items: center; gap: 10px; padding: 6px 0; background: var(--bg); border-bottom: 1px solid var(--card-border); margin-bottom: 8px; }
+.talk-seg-label { font-weight: 700; text-transform: uppercase; font-size: 12px; letter-spacing: 0.04em; }
+.talk-msg { border: 1px solid var(--card-border); border-left-width: 4px; border-radius: 8px; padding: 8px 10px; margin-bottom: 8px; background: var(--panel); }
+.talk-claude { border-left-color: #d97757; }
+.talk-gemini { border-left-color: #4f8ef7; }
+.talk-muse { border-left-color: #a855f7; }
+.talk-pending { border-left-color: var(--green); }
+.talk-head { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; margin-bottom: 4px; }
+.talk-reply .out-pre, .talk-pending .out-pre { max-height: 420px; overflow: auto; }
+@media (max-width: 900px) { .talk-layout { grid-template-columns: 1fr; height: auto; } .talk-list { max-height: 240px; } }
+
+/* ---------- Auto Video: page layout (to-do, toolbar, filters, performance, timings) ---------- */
+.app-nav-badge { display: inline-block; min-width: 18px; margin-left: 6px; padding: 0 5px; border-radius: 9px; font-size: 11px; line-height: 18px; text-align: center; background: var(--amber, #f5a524); color: #111214; font-weight: 700; }
+.vid-todo { border-color: color-mix(in srgb, #f5a524 55%, var(--card-border)); }
+.vid-todo-list { display: flex; flex-direction: column; gap: 6px; }
+.vid-todo-item { display: flex; align-items: center; gap: 10px; padding: 8px 10px; border: 1px solid var(--card-border); border-radius: 8px; background: var(--panel); }
+.vid-todo-item.err { border-color: rgba(239, 68, 68, 0.5); }
+.vid-todo-main { flex: 1; min-width: 0; }
+.vid-toolbar { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+.vid-health { margin-left: auto; background: none; border: none; cursor: pointer; font-size: 12px; color: var(--text-dim); }
+.vid-health .ok { color: var(--green); }
+.vid-health .off { color: #f5a524; }
+.vid-create { display: grid; grid-template-columns: minmax(0, 760px); gap: 12px; }
+.vid-more { border: 1px dashed var(--card-border); border-radius: 8px; padding: 6px 10px; margin: 4px 0; }
+.vid-more > summary { cursor: pointer; font-size: 12px; color: var(--text-dim); }
+.vid-more[open] > summary { margin-bottom: 8px; }
+.vid-filter { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin-bottom: 10px; }
+.vid-filter-chips { display: flex; flex-wrap: wrap; gap: 4px; }
+.vid-filter #vid-search { margin-left: auto; max-width: 260px; }
+.vid-perf-head { display: flex; align-items: center; gap: 12px; margin-bottom: 6px; }
+.vid-spark polyline { fill: none; stroke: var(--accent); stroke-width: 1.5; }
+.vid-times { display: flex; flex-direction: column; gap: 3px; margin-top: 6px; max-width: 560px; }
+.vid-time-row { display: grid; grid-template-columns: 160px 1fr 70px; align-items: center; gap: 8px; }
+.vid-time-row > span:last-child { text-align: right; font-variant-numeric: tabular-nums; }
+.vid-time-bar { height: 8px; background: var(--panel); border-radius: 4px; overflow: hidden; }
+.vid-time-bar > span { display: block; height: 100%; background: var(--accent); }
+.vid-time-row.wait .vid-time-bar > span { background: #f5a524; }
+.vid-settings { width: min(620px, 100vw); }
+.vid-settings .drawer-head { align-items: center; }
+.vid-cfg-row { display: flex; flex-direction: column; gap: 2px; padding: 6px 0; border-bottom: 1px solid var(--card-border); }
+.vid-cfg-row.ok .vid-cfg { color: var(--green); }
+.vid-cfg-row.off .vid-cfg { color: #f5a524; }
+.vid-cfg-row.later .vid-cfg { color: var(--text-dim); }
+.vid-settings-voices { margin-top: 16px; }
+
+/* ---------- Auto Video: full-screen review ---------- */
+body.vid-noscroll { overflow: hidden; }
+.vid-review { position: fixed; inset: 2vh 2vw; z-index: 50; background: var(--card-bg); border: 1px solid var(--card-border); border-radius: 14px; box-shadow: var(--shadow-lg, 0 20px 60px rgba(0,0,0,.5)); display: flex; flex-direction: column; overflow: hidden; }
+.vid-rv-head { display: flex; align-items: center; gap: 10px; padding: 12px 16px; border-bottom: 1px solid var(--card-border); }
+.vid-rv-head b { font-size: 15px; }
+.vid-rv-head .btn-square { margin-left: auto; }
+.vid-rv-body { flex: 1; overflow: auto; padding: 14px 16px; }
+.vid-rv-grid { display: grid; grid-template-columns: minmax(0, 1.6fr) minmax(300px, 1fr); gap: 18px; align-items: start; }
+.vid-rv-grid.final.short { grid-template-columns: 360px minmax(320px, 1.2fr) minmax(300px, 1fr); }
+.vid-rv-grid.final.square { grid-template-columns: 420px minmax(300px, 1fr) minmax(300px, 1fr); }
+.vid-rv-grid.final.long { grid-template-columns: minmax(0, 1.4fr) minmax(300px, 1fr); }
+.vid-rv-grid.final.long .vid-rv-main { grid-column: 1; }
+.vid-rv-grid.final.long .vid-rv-side { grid-column: 2; grid-row: 1 / span 2; }
+.vid-rv-main { display: flex; flex-direction: column; gap: 10px; min-width: 0; }
+.vid-rv-side { display: flex; flex-direction: column; gap: 10px; position: sticky; top: 0; }
+.vid-rv-scene { border: 1px solid var(--card-border); border-radius: 8px; padding: 10px 12px; background: var(--panel); display: flex; flex-direction: column; gap: 6px; }
+.vid-rv-scene-head { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+.vid-rv-lines p { margin: 0 0 4px; font-size: 14px; line-height: 1.5; }
+.vid-rv-claude { border-left: 3px solid #d97757; padding: 4px 8px; background: color-mix(in srgb, #d97757 8%, transparent); border-radius: 4px; }
+.vid-rv-player { position: sticky; top: 0; display: flex; flex-direction: column; gap: 8px; align-items: flex-start; }
+.vid-rv-player video { border-radius: 8px; background: #000; }
+.vid-rv-player video { width: 100%; max-height: 72vh; object-fit: contain; }
+.vid-rv-body .vid-imgs.short { grid-template-columns: repeat(auto-fill, minmax(230px, 1fr)); }
+.vid-rv-body .vid-imgs { grid-template-columns: repeat(auto-fill, minmax(320px, 1fr)); }
+@media (max-width: 1100px) { .vid-rv-grid, .vid-rv-grid.final { grid-template-columns: 1fr; } .vid-rv-side, .vid-rv-player { position: static; } }
+
+/* A small primary button keeps the primary colours (.btn-small would paint it grey with dark text). */
+.btn-small.btn-primary, .btn-small-inline.btn-primary { background: var(--accent); color: var(--on-accent); border-color: transparent; }
+.vid-review, .vid-settings { z-index: 60; }
+#vid-review-backdrop, #vid-settings-backdrop { z-index: 55; }
+.vid-rv-side .decision-row { flex-wrap: wrap; }
+#vid-config { display: block; }

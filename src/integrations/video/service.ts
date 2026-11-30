@@ -1,8 +1,10 @@
+import { AsyncLocalStorage } from "node:async_hooks";
 import { createHash } from "node:crypto";
 import { EventEmitter } from "node:events";
 import { access, copyFile, mkdir, readFile, readdir, rename, rm, writeFile } from "node:fs/promises";
 import path from "node:path";
-import type { Agent } from "../../types.js";
+import type { Agent, ClaudeQuota, Usage } from "../../types.js";
+import { onQuota } from "../../agents/claudeQuota.js";
 import type { MuseAgent } from "../../agents/muse.js";
 import { MORE_MOTION, REALISM_STYLE, REALISM_STYLE_VI, sanitizePrompt } from "./realism.js";
 import { autoShots, clipsOf, normalizeShots, speechBreaks } from "./shots.js";
@@ -23,7 +25,7 @@ import { keyPointsBlock, mergeSeo, mockSeo, parseSeo, publishText, rightsChecks,
 import { applyFx, cleanFx, NO_FX, isPlain, type VoiceFx } from "./voiceFx.js";
 import { MAX_SOURCES, fetchSources, linksIn, parseAudience, parseHook } from "./brief.js";
 import type { TextCheck, TextVerdict } from "./textCheck.js";
-import type { Character, ClipFlag, Niche, RenderInput, SceneAsset, Script, Series, VideoDuration, VideoFormat, VideoJob, VideoStage } from "./types.js";
+import type { Character, ClaudeUsage, ClipFlag, Niche, RenderInput, SceneAsset, Script, Series, VideoDuration, VideoFormat, VideoJob, VideoStage } from "./types.js";
 
 /**
  * The Auto Video tab. One job at a time moves through
@@ -142,6 +144,65 @@ const SCENE_TAIL_SEC = 0.45;
 const FILE_RE = /^[\w.-]+\.(png|jpg|jpeg|webp|wav|mp4)$/;
 
 const now = () => new Date().toISOString();
+/**
+ * A scheduled publish time from the form, checked: YouTube wants it at least
+ * a few minutes ahead, Facebook between 10 minutes and 30 days ahead.
+ */
+export function scheduleTime(raw: string | undefined, facebook: boolean, at = Date.now()): string | undefined {
+  if (!raw?.trim()) return undefined;
+  const t = new Date(raw).getTime();
+  if (!Number.isFinite(t)) throw new UserError("Giờ hẹn đăng không hợp lệ.");
+  if (t < at + 15 * 60_000) throw new UserError("Giờ hẹn đăng phải sau bây giờ ít nhất 15 phút.");
+  if (facebook && t > at + 30 * 86_400_000) throw new UserError("Facebook chỉ hẹn được trong vòng 30 ngày.");
+  if (t > at + 180 * 86_400_000) throw new UserError("Chỉ hẹn được trong vòng 6 tháng.");
+  return new Date(t).toISOString();
+}
+
+/**
+ * How long each stage really took, from the stage log: work stages and the
+ * time the video waited for you are kept apart. The stage still running is
+ * counted up to now.
+ */
+export function stageTimes(log: { stage: VideoStage; at: string }[] | undefined, nowMs = Date.now()): { stage: VideoStage; sec: number; wait: boolean; running?: boolean }[] {
+  const out = new Map<VideoStage, { stage: VideoStage; sec: number; wait: boolean; running?: boolean }>();
+  const list = log ?? [];
+  list.forEach((e, i) => {
+    const end = i + 1 < list.length ? new Date(list[i + 1].at).getTime() : nowMs;
+    const last = i + 1 === list.length;
+    if (last && ["published", "stopped", "failed", "paused"].includes(e.stage)) return;
+    const wait = e.stage.endsWith("_review");
+    const row = out.get(e.stage) ?? { stage: e.stage, sec: 0, wait };
+    row.sec += Math.max(0, (end - new Date(e.at).getTime()) / 1000);
+    if (last) row.running = true;
+    out.set(e.stage, row);
+  });
+  return [...out.values()].filter((r) => !["failed", "paused", "stopped"].includes(r.stage)).map((r) => ({ ...r, sec: Math.round(r.sec) }));
+}
+
+/** Adds one Claude answer to the video's totals and to its stage's. */
+export function addClaudeUsage(job: VideoJob, stage: VideoStage, u: Usage): void {
+  const add = (t: { calls: number; inputTokens: number; outputTokens: number; costUsd: number }) => {
+    t.calls += 1;
+    t.inputTokens += u.inputTokens || 0;
+    t.outputTokens += u.outputTokens || 0;
+    t.costUsd = Math.round((t.costUsd + (u.costUsd ?? 0)) * 1e6) / 1e6;
+  };
+  const zero = () => ({ calls: 0, inputTokens: 0, outputTokens: 0, costUsd: 0 });
+  const total = (job.claudeUsage ??= { ...zero(), byStage: {} });
+  add(total);
+  add((total.byStage[stage] ??= zero()));
+  const w = u.quota?.sevenDay;
+  if (!w) return;
+  if (!total.week) total.week = { start: w.utilization, last: w.utilization, resetsAt: w.resetsAt, carried: 0 };
+  else if (w.resetsAt !== total.week.resetsAt && w.utilization < total.week.last) {
+    // A new week began during the video: keep what it had used of the old one.
+    Object.assign(total.week, { carried: total.week.carried + total.week.last - total.week.start, start: 0, last: w.utilization, resetsAt: w.resetsAt });
+  } else Object.assign(total.week, { last: Math.max(total.week.last, w.utilization), resetsAt: w.resetsAt });
+}
+
+/** Share of the weekly Claude limit a video used (0–1), or undefined before any reading. */
+export const weekShare = (u?: ClaudeUsage) => (u?.week ? Math.max(0, u.week.carried + u.week.last - u.week.start) : undefined);
+
 const hash = (...parts: string[]) => createHash("sha1").update(parts.join("\u0000")).digest("hex").slice(0, 12);
 const exists = (p: string) => access(p).then(() => true, () => false);
 
@@ -157,9 +218,24 @@ export class VideoService extends EventEmitter {
   /** Speed and pitch per voice name; absent = as spoken. */
   private voiceFx: Record<string, VoiceFx> = {};
 
+  /** The job whose stage is running, so every Claude call made inside it is counted on that video. */
+  private readonly usageScope = new AsyncLocalStorage<VideoJob>();
+
   constructor(private readonly deps: VideoDeps) {
     super();
     this.dataDir = deps.dataDir ?? path.resolve(process.cwd(), "data", "video");
+    if (deps.claude) this.deps = { ...deps, claude: this.metered(deps.claude) };
+  }
+
+  /** Claude, counting each answer's tokens on the video being made (calls outside a video's stages are not counted). */
+  private metered(agent: Agent): Agent {
+    const send: Agent["send"] = async (...args) => {
+      const res = await agent.send(...args);
+      const job = this.usageScope.getStore();
+      if (job && res.usage) addClaudeUsage(job, job.stage, res.usage);
+      return res;
+    };
+    return Object.assign(Object.create(agent), { send });
   }
 
   // ---------------- storage ----------------
@@ -168,6 +244,13 @@ export class VideoService extends EventEmitter {
     this.jobs = await this.readJson("jobs.json", []);
     this.series = await this.readJson("series.json", []);
     this.voiceFx = await this.readJson("voice-settings.json", {});
+    this.claudeQuota = await this.readJson<ClaudeQuota | undefined>("claude-quota.json", undefined);
+    this.stopQuota = onQuota((q) => {
+      this.claudeQuota = q;
+      this.emit("change");
+      // One write at a time: parallel company calls can report in the same millisecond.
+      this.quotaWrite = this.quotaWrite.then(() => writeFileAtomic(path.join(this.dataDir, "claude-quota.json"), JSON.stringify(q, null, 2))).catch(() => {});
+    });
     await mkdir(this.musicDir(), { recursive: true }).catch(() => {});
     this.musicCache = await this.musicTracks();
     for (const j of this.jobs) {
@@ -186,6 +269,11 @@ export class VideoService extends EventEmitter {
   private saving: Promise<void> = Promise.resolve();
 
   /** Saves one after another: the worker and a dashboard request can save at the same moment, and two writes would share a temp file name. */
+  /** The account's Claude limits as last read on any call (company or video); kept across restarts. */
+  private claudeQuota: ClaudeQuota | undefined;
+  private stopQuota?: () => void;
+  private quotaWrite: Promise<void> = Promise.resolve();
+
   private save(): Promise<void> {
     const next = this.saving.then(async () => {
       await mkdir(this.dataDir, { recursive: true });
@@ -236,12 +324,14 @@ export class VideoService extends EventEmitter {
       queued: [...this.queue],
       eta: estimates(this.jobs, this.running?.id ?? null, this.queue, { parallel: this.deps.muse?.parallel, seo: this.publishReady() }),
       voiceFx: this.voiceFx,
+      claudeQuota: this.claudeQuota ?? null,
       series: this.series,
       busySeries: [...this.busySeries],
       jobs: this.jobs.slice(0, 100).map((j) => ({
         ...j,
         progress: j.progress.slice(-40),
         stageLog: undefined,
+        stageTimes: stageTimes(j.stageLog),
         words: j.script ? spokenWords(j.script) : 0,
         flow: this.flowOf(j),
       })),
@@ -686,7 +776,7 @@ export class VideoService extends EventEmitter {
     } else throw new UserError("action phải là revise hoặc reject");
   }
 
-  async publish(id: string, opts: { youtube?: boolean; facebook?: boolean; privacy?: string }): Promise<void> {
+  async publish(id: string, opts: { youtube?: boolean; facebook?: boolean; privacy?: string; publishAt?: string }): Promise<void> {
     const job = this.needJob(id);
     const again = job.stage === "published" || (job.stage === "failed" && job.failedStage === "publishing");
     if (job.stage !== "final_review" && !again) throw new UserError("Chỉ đăng được video đã dựng xong và bạn đã xem.");
@@ -695,8 +785,9 @@ export class VideoService extends EventEmitter {
     if (targets.youtube && !this.deps.publisher.youtubeReady) throw new UserError("YouTube chưa cấu hình.");
     if (targets.facebook && !this.deps.publisher.facebookReady) throw new UserError("Facebook chưa cấu hình.");
     const privacy = opts.privacy === "public" || opts.privacy === "unlisted" || opts.privacy === "private" ? opts.privacy : (this.deps.defaultPrivacy ?? "private");
-    (job as any).pendingPublish = { ...targets, privacy };
-    this.setStage(job, "publishing", `Đăng ${[targets.youtube && "YouTube", targets.facebook && "Facebook"].filter(Boolean).join(" + ")} (${privacy}).`);
+    const publishAt = scheduleTime(opts.publishAt, targets.facebook);
+    (job as any).pendingPublish = { ...targets, privacy, publishAt };
+    this.setStage(job, "publishing", `Đăng ${[targets.youtube && "YouTube", targets.facebook && "Facebook"].filter(Boolean).join(" + ")} (${publishAt ? `hẹn công khai lúc ${new Date(publishAt).toLocaleString("vi-VN")}` : privacy}).`);
     await this.save();
     this.enqueue(id);
   }
@@ -816,9 +907,41 @@ export class VideoService extends EventEmitter {
     const errors: string[] = [];
     if (yt?.id) yt.views = await p.youtubeViews(yt.id).catch((e) => (errors.push(String(e.message)), yt.views));
     if (fb?.id) fb.views = await p.facebookViews(fb.id).catch((e) => (errors.push(String(e.message)), fb.views));
-    for (const post of [yt, fb]) if (post) post.statsAt = now();
+    for (const post of [yt, fb]) {
+      if (!post) continue;
+      post.statsAt = now();
+      // One point a day is enough for the chart: a second refresh the same day replaces the first.
+      if (typeof post.views === "number") {
+        const log = (post.viewsLog ??= []);
+        if (log.length && log[log.length - 1].at.slice(0, 10) === post.statsAt.slice(0, 10)) log.pop();
+        log.push({ at: post.statsAt, views: post.views });
+        if (log.length > 90) log.splice(0, log.length - 90);
+      }
+    }
     await this.save();
     if (errors.length) throw new UserError(errors.join(" · "));
+  }
+
+  /** Videos waiting for you: a review gate or a failure to deal with. */
+  waitingCount(): number {
+    return this.jobs.filter((j) => j.stage.endsWith("_review") || j.stage === "failed").length;
+  }
+
+  /** Views of every published video, one after another; returns how many were refreshed and the errors. */
+  async refreshAllStats(): Promise<{ refreshed: number; errors: string[] }> {
+    const published = this.jobs.filter((j) => j.publish.youtube?.id || j.publish.facebook?.id);
+    if (!published.length) throw new UserError("Chưa có video nào đã đăng.");
+    const errors: string[] = [];
+    let refreshed = 0;
+    for (const j of published) {
+      try {
+        await this.refreshStats(j.id);
+        refreshed++;
+      } catch (e) {
+        errors.push(`${j.script?.title ?? j.topic}: ${(e as Error).message}`);
+      }
+    }
+    return { refreshed, errors };
   }
 
   private needJob(id: string): JobWithSource {
@@ -848,7 +971,7 @@ export class VideoService extends EventEmitter {
     this.emit("change");
     try {
       while (AUTO_STAGES.includes(job.stage) && !abort.signal.aborted) {
-        await this.step(job, abort.signal);
+        await this.usageScope.run(job, () => this.step(job, abort.signal));
         await this.save();
       }
     } catch (err) {
@@ -1662,16 +1785,16 @@ export class VideoService extends EventEmitter {
   }
 
   private async publishJob(job: JobWithSource): Promise<void> {
-    const pending = (job as any).pendingPublish as { youtube: boolean; facebook: boolean; privacy: "public" | "unlisted" | "private" } | undefined;
+    const pending = (job as any).pendingPublish as { youtube: boolean; facebook: boolean; privacy: "public" | "unlisted" | "private"; publishAt?: string } | undefined;
     if (!pending) throw new Error("Không rõ cần đăng lên đâu.");
     const video = path.join(this.jobDir(job.id), job.output!);
     const thumb = job.thumbnail ? path.join(this.jobDir(job.id), job.thumbnail) : undefined;
-    const meta = { script: publishText(job.script!, job.seo, job.musicCredit), niche: job.niche, privacy: pending.privacy };
+    const meta = { script: publishText(job.script!, job.seo, job.musicCredit), niche: job.niche, privacy: pending.privacy, publishAt: pending.publishAt };
     const errors: string[] = [];
     if (pending.youtube && !job.publish.youtube?.id) {
       this.log(job, "Đang tải lên YouTube…");
       try {
-        job.publish.youtube = await this.deps.publisher.youtube(video, thumb, meta);
+        job.publish.youtube = { ...(await this.deps.publisher.youtube(video, thumb, meta)), ...(meta.publishAt ? { scheduledAt: meta.publishAt } : {}) };
         this.log(job, `YouTube: ${job.publish.youtube.url}${job.publish.youtube.error ? ` (${job.publish.youtube.error})` : ""}`);
       } catch (e) {
         errors.push((e as Error).message);
@@ -1681,7 +1804,7 @@ export class VideoService extends EventEmitter {
     if (pending.facebook && !job.publish.facebook?.id) {
       this.log(job, "Đang tải lên Facebook…");
       try {
-        job.publish.facebook = await this.deps.publisher.facebook(video, meta);
+        job.publish.facebook = { ...(await this.deps.publisher.facebook(video, meta)), ...(meta.publishAt ? { scheduledAt: meta.publishAt } : {}) };
         this.log(job, `Facebook: ${job.publish.facebook.url}`);
       } catch (e) {
         errors.push((e as Error).message);
@@ -2049,6 +2172,7 @@ export class VideoService extends EventEmitter {
   }
 
   close(): void {
+    this.stopQuota?.();
     this.running?.abort.abort();
     this.deps.tts.close?.();
     this.deps.images.ai?.close?.();

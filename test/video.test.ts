@@ -203,6 +203,39 @@ describe("VideoService flow", () => {
     expect(publisher.sent).toEqual(["youtube", "facebook", "facebook"]);
     await svc.refreshStats(job.id);
     expect(job.publish.youtube?.views).toBe(42);
+    // A second refresh the same day replaces that day's point instead of adding one.
+    await svc.refreshStats(job.id);
+    expect(job.publish.youtube?.viewsLog).toHaveLength(1);
+    expect(await svc.refreshAllStats()).toEqual({ refreshed: 1, errors: [] });
+    expect(svc.waitingCount()).toBe(0);
+  });
+
+  it("checks a scheduled publish time and tells YouTube to make the video public then", async () => {
+    const { scheduleTime } = await import("../src/integrations/video/service.js");
+    const now = Date.parse("2026-12-01T00:00:00Z");
+    expect(scheduleTime("", true, now)).toBeUndefined();
+    expect(() => scheduleTime("2026-12-01T00:05:00Z", false, now)).toThrow(/15 phút/);
+    expect(() => scheduleTime("2027-02-01T00:00:00Z", true, now)).toThrow(/30 ngày/);
+    expect(scheduleTime("2027-02-01T00:00:00Z", false, now)).toBe("2027-02-01T00:00:00.000Z");
+    const meta = youtubeMetadata({ script: { ...goodScript, scenes: [] } as any, niche: "series", privacy: "public", publishAt: "2027-02-01T00:00:00.000Z" });
+    expect(meta.status).toMatchObject({ privacyStatus: "private", publishAt: "2027-02-01T00:00:00.000Z" });
+  });
+
+  it("works out how long each step took, keeping the time spent waiting for the CEO apart", async () => {
+    const { stageTimes } = await import("../src/integrations/video/service.js");
+    const log: any[] = [
+      { stage: "researching", at: "2026-12-01T00:00:00Z" },
+      { stage: "writing", at: "2026-12-01T00:02:00Z" },
+      { stage: "script_review", at: "2026-12-01T00:07:00Z" },
+      { stage: "writing", at: "2026-12-01T01:07:00Z" },
+      { stage: "script_review", at: "2026-12-01T01:10:00Z" },
+    ];
+    const t = stageTimes(log, Date.parse("2026-12-01T01:20:00Z"));
+    expect(t).toEqual([
+      { stage: "researching", sec: 120, wait: false },
+      { stage: "writing", sec: 480, wait: false },
+      { stage: "script_review", sec: 4200, wait: true, running: true },
+    ]);
   });
 
   it("reuses images that did not change when the script is rewritten", async () => {
@@ -554,6 +587,48 @@ describe("Auto Video: less AI-looking, more gripping", () => {
     expect(text).toContain("1:Cảnh 1 chưa có chữ nhấn");
     expect(text).toContain('2:Cụm sáo rỗng: "vô cùng quan trọng"');
     expect(text).toContain("2:Câu dài");
+  });
+
+  it("counts the Claude tokens each video uses, per stage, and nothing from Gemini", async () => {
+    const claude: Agent = {
+      role: "claude",
+      send: async (p) => ({
+        role: "claude",
+        content: p.startsWith("SCRIPT POLISH:") ? "NOTES:\n- ổn\n```json\n" + JSON.stringify(goodScript) + "\n```" : JSON.stringify(goodScript),
+        usage: { inputTokens: 1000, outputTokens: 200, costUsd: 0.01 },
+      }),
+    };
+    const gemini: Agent = { role: "gemini", send: async () => ({ role: "gemini", content: "nghiên cứu", usage: { inputTokens: 99_999, outputTokens: 99_999 } }) };
+    const { svc } = await service({ claude, gemini });
+    const job: any = await svc.createExplainer({ topic: "Trời xanh" });
+    await until(() => job.stage === "script_review");
+    const u = job.claudeUsage;
+    expect(u.inputTokens).toBe(u.calls * 1000);
+    expect(u.outputTokens).toBe(u.calls * 200);
+    expect(u.calls).toBeGreaterThanOrEqual(2); // writes the script, then polishes it
+    expect(Object.keys(u.byStage)).toEqual(["writing"]);
+    expect(u.costUsd).toBeCloseTo(u.calls * 0.01);
+  });
+
+  it("reads the weekly limit from the Claude CLI and works out each video's share of it, across a weekly reset", async () => {
+    const { parseClaudeCliLine } = await import("../src/agents/streamParsers.js");
+    const { addClaudeUsage, weekShare } = await import("../src/integrations/video/service.js");
+    const line = JSON.stringify({
+      type: "rate_limit_event",
+      rate_limit_info: { unifiedWindows: { five_hour: { utilization: 0.15, resetsAt: 100 }, seven_day: { utilization: 0.69, resetsAt: 900 } } },
+    });
+    const { quota } = parseClaudeCliLine(line);
+    expect(quota).toMatchObject({ fiveHour: { utilization: 0.15, resetsAt: 100 }, sevenDay: { utilization: 0.69, resetsAt: 900 } });
+    const job: any = {};
+    const call = (u: number, resetsAt = 900) => addClaudeUsage(job, "writing", { inputTokens: 10, outputTokens: 1, quota: { sevenDay: { utilization: u, resetsAt }, at: "" } });
+    call(0.69);
+    call(0.7);
+    call(0.72);
+    expect(weekShare(job.claudeUsage)).toBeCloseTo(0.03);
+    // The week resets mid-video: 3 % of the old week plus 1 % of the new one.
+    call(0.01, 1500);
+    expect(weekShare(job.claudeUsage)).toBeCloseTo(0.04);
+    expect(job.claudeUsage.calls).toBe(4);
   });
 
   it("has Claude edit the script as a scrolling viewer, keeping what it could not fix for the CEO to see", async () => {

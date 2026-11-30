@@ -12,6 +12,8 @@ export interface PublishMeta {
   script: Script;
   niche: Niche;
   privacy: "public" | "unlisted" | "private";
+  /** Go public at this time (ISO) instead of now: uploaded private (YouTube) or unpublished (Facebook) until then. */
+  publishAt?: string;
 }
 
 export interface Publisher {
@@ -58,7 +60,9 @@ export function youtubeMetadata(meta: PublishMeta) {
       defaultAudioLanguage: "vi",
     },
     status: {
-      privacyStatus: meta.privacy,
+      // A scheduled video must be uploaded private; YouTube makes it public at publishAt.
+      privacyStatus: meta.publishAt ? "private" : meta.privacy,
+      ...(meta.publishAt ? { publishAt: meta.publishAt } : {}),
       selfDeclaredMadeForKids: false,
       // AI voice and AI images: YouTube asks creators to disclose realistic synthetic media.
       containsSyntheticMedia: true,
@@ -134,7 +138,10 @@ export function createPublisher(opts: {
       form.set("access_token", fb.pageToken);
       form.set("title", meta.script.title);
       form.set("description", meta.script.description);
-      if (meta.privacy !== "public") form.set("published", "false");
+      if (meta.publishAt) {
+        form.set("published", "false");
+        form.set("scheduled_publish_time", String(Math.floor(new Date(meta.publishAt).getTime() / 1000)));
+      } else if (meta.privacy !== "public") form.set("published", "false");
       form.set("source", new Blob([await readFile(video)], { type: "video/mp4" }), path.basename(video));
       const res = await f(`https://graph-video.facebook.com/${graph}/${encodeURIComponent(fb.pageId)}/videos`, { method: "POST", body: form });
       const body = (await res.json().catch(() => ({}))) as { id?: string; error?: { message?: string } };

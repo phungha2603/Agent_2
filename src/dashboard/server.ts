@@ -53,6 +53,9 @@ app.get("/healthz", (_req, res) => res.json({ ok: true }));
 if (AUTH_USER && AUTH_PASSWORD) app.use(basicAuth(AUTH_USER, AUTH_PASSWORD));
 app.use(express.json({ limit: "1mb" }));
 app.use(express.static(path.join(__dirname, "public")));
+// Three separate pages in one process: the AI company at /, Content SEO and Auto Video on their own.
+app.get("/video", (_req, res) => res.sendFile(path.join(__dirname, "public", "video.html")));
+app.get("/seo", (_req, res) => res.sendFile(path.join(__dirname, "public", "seo.html")));
 
 /** Express 4 doesn't catch rejected promises — without this, one bad request crashes the server. */
 const route = (fn: (req: Request, res: Response) => Promise<unknown>) => (req: Request, res: Response, next: NextFunction) => {
@@ -76,6 +79,23 @@ app.get("/api/projects/:id/guide", route(async (req, res) => {
     res.json(guide);
   }
 }));
+// The AI conversation of a plan, task by task and stage by stage; ?download=1 (with task/stage/round to narrow it) as Markdown.
+app.get("/api/conversation", route(async (req, res) => {
+  if (!req.query.download) {
+    // Full prompts and replies only for the thread being read; the list carries their sizes.
+    const conv = await company.conversation(str(req.query.plan));
+    const open = str(req.query.task);
+    return res.json({
+      ...conv,
+      threads: conv.threads.map((t) =>
+        t.id === open ? t : { ...t, segments: t.segments.map((s) => ({ ...s, calls: s.calls.map((c) => ({ ...c, prompt: "", output: "", promptChars: c.prompt.length, outputChars: c.output.length })) })) },
+      ),
+    });
+  }
+  const f = await company.conversationFile(String(req.query.plan ?? ""), { taskId: str(req.query.task), stage: str(req.query.stage), round: req.query.round ? Number(req.query.round) : undefined });
+  res.setHeader("Content-Disposition", `attachment; filename="${f.filename.replace(/"/g, "")}"`);
+  res.type("text/markdown").send(f.content);
+}));
 app.get("/api/artifacts/content", route(async (req, res) => {
   const art = await company.artifactContent(String(req.query.taskId), String(req.query.kind) as any, str(req.query.path));
   if (req.query.download) {
@@ -87,10 +107,14 @@ app.get("/api/artifacts/content", route(async (req, res) => {
 }));
 
 // ---- Server-Sent Events: one card at a time, instead of polling the whole grid ----
-const clients = new Set<Response>();
+/** Which page an event belongs to: each page subscribes to its own (`?topic=`), so Video is not flooded with the company's card updates. */
+type Topic = "company" | "video" | "seo";
+const topicOf = (event: string): Topic => (event === "video" ? "video" : event === "contentseo" ? "seo" : "company");
+const clients = new Map<Response, Topic | null>();
 const broadcast = (event: string, data: unknown) => {
-  const frame = `event: ${event}\ndata: ${JSON.stringify(data)}\n\n`;
-  for (const c of clients) c.write(frame);
+  const topic = topicOf(event);
+  let frame: string | undefined;
+  for (const [c, want] of clients) if (!want || want === topic) c.write((frame ??= `event: ${event}\ndata: ${JSON.stringify(data)}\n\n`));
 };
 
 function debounced(ms: number, fn: () => Promise<void> | void): () => void {
@@ -128,6 +152,7 @@ company.on("engines", debounced(SLOT_DEBOUNCE_MS, () => broadcast("engines", com
 company.on("control", pushSummary);
 company.on("rebalance", debounced(SLOT_DEBOUNCE_MS, () => broadcast("rebalance", company.rebalanceSnapshot())));
 company.on("live", (chunk) => broadcast("live", chunk));
+company.on("call", (c) => broadcast("call", c));
 company.on("lessons", debounced(SLOT_DEBOUNCE_MS, async () => broadcast("lessons", await company.lessonsSummary())));
 contentSeo?.on("change", debounced(300, () => broadcast("contentseo", contentSeo.snapshot())));
 video.on("change", debounced(300, () => broadcast("video", video.snapshot())));
@@ -144,7 +169,8 @@ contentSeo?.on("finished", (run) => {
 app.get("/api/events", (req, res) => {
   res.writeHead(200, { "Content-Type": "text/event-stream", "Cache-Control": "no-cache", Connection: "keep-alive" });
   res.write("retry: 3000\n\n");
-  clients.add(res);
+  const t = String(req.query.topic ?? "");
+  clients.set(res, t === "company" || t === "video" || t === "seo" ? t : null);
   const ping = setInterval(() => res.write(": ping\n\n"), 25000);
   req.on("close", () => {
     clearInterval(ping);
@@ -259,6 +285,12 @@ app.post("/api/contentseo/bot/start", route(async (_req, res) => ok(res, needCon
 app.post("/api/contentseo/bot/stop", route(async (_req, res) => ok(res, needContentSeo().stopBot())));
 app.post("/api/contentseo/check", route(async (_req, res) => ok(res, await needContentSeo().check())));
 
+// What waits for you on each page, for the counts on the page switcher.
+app.get("/api/nav-badges", route(async (_req, res) => {
+  const t = await company.telemetry();
+  res.json({ company: t.counts.waitingYou, video: video.waitingCount(), seo: 0 });
+}));
+
 // ---------- Auto Video tab ----------
 app.get("/api/video", (_req, res) => res.json(video.snapshot()));
 app.get("/api/video/voices", route(async (_req, res) => res.json(await video.voices())));
@@ -300,7 +332,7 @@ app.post("/api/video/jobs/:id/script", route(async (req, res) => ok(res, await v
 app.post("/api/video/jobs/:id/images", route(async (req, res) => ok(res, await video.decideImages(req.params.id, String(req.body?.action), req.body?.redo))));
 app.post("/api/video/jobs/:id/final", route(async (req, res) => ok(res, await video.decideFinal(req.params.id, String(req.body?.action), str(req.body?.feedback)))));
 app.post("/api/video/jobs/:id/publish", route(async (req, res) =>
-  ok(res, await video.publish(req.params.id, { youtube: req.body?.youtube === true, facebook: req.body?.facebook === true, privacy: str(req.body?.privacy) })),
+  ok(res, await video.publish(req.params.id, { youtube: req.body?.youtube === true, facebook: req.body?.facebook === true, privacy: str(req.body?.privacy), publishAt: str(req.body?.publishAt) })),
 ));
 app.post("/api/video/jobs/:id/retry", route(async (req, res) => ok(res, await video.retry(req.params.id, req.body?.scene === undefined ? undefined : Number(req.body.scene), str(req.body?.from)))));
 app.post("/api/video/jobs/:id/pause", route(async (req, res) => ok(res, await video.pause(req.params.id))));
@@ -311,6 +343,7 @@ app.post("/api/video/jobs/:id/seo", route(async (req, res) => ok(res, await vide
 app.post("/api/video/jobs/:id/stop", route(async (req, res) => ok(res, await video.stop(req.params.id))));
 app.post("/api/video/jobs/:id/remove", route(async (req, res) => ok(res, await video.remove(req.params.id))));
 app.post("/api/video/jobs/:id/stats", route(async (req, res) => ok(res, await video.refreshStats(req.params.id))));
+app.post("/api/video/stats", route(async (_req, res) => ok(res, await video.refreshAllStats())));
 
 app.post("/api/reset", route(async (_req, res) => ok(res, await company.reset())));
 
@@ -328,7 +361,7 @@ const server = app.listen(PORT, HOST, () => {
 
 const shutdown = async () => {
   server.close();
-  for (const c of clients) c.end();
+  for (const c of clients.keys()) c.end();
   contentSeo?.close();
   video.close();
   await company.close();

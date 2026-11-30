@@ -13,7 +13,23 @@ export type Stage =
 
 export type RoleName = "gemini" | "claude" | "muse" | "ceo" | "system";
 
+/** One Claude subscription window as the CLI reports it: share used (0–1) and when it resets (unix seconds). */
+export interface QuotaWindow {
+  utilization: number;
+  resetsAt: number;
+}
+
+/** The account's Claude limits at the moment of a call (the CLI's rate_limit_event). */
+export interface ClaudeQuota {
+  fiveHour?: QuotaWindow;
+  sevenDay?: QuotaWindow;
+  /** When this reading was taken (ISO). */
+  at: string;
+}
+
 export interface Usage {
+  /** Claude CLI only: the subscription limits read at this call. */
+  quota?: ClaudeQuota;
   inputTokens: number;
   outputTokens: number;
   /** Set when the provider reports it (the Claude CLI does) or a price is configured. */

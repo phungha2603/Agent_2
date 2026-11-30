@@ -9,6 +9,7 @@
 </head>
 <body>
   <header class="topbar">
+    <nav id="app-nav" class="app-nav" aria-label="Chuyển trang"></nav>
     <div class="brand">
       <div class="logo" aria-hidden="true">AI</div>
       <div class="brand-text">
@@ -68,8 +69,7 @@
       <button class="tab" data-action="view" data-view="timeline">Timeline</button>
       <button class="tab" data-action="view" data-view="roles">Năng lực vị trí <span id="lessons-tab-badge" class="side-badge" hidden></span></button>
       <button class="tab" data-action="view" data-view="artifacts">Sản phẩm</button>
-      <button class="tab" data-action="view" data-view="seo">Auto Content SEO</button>
-      <button class="tab" data-action="view" data-view="video">Auto Video</button>
+      <button class="tab" data-action="view" data-view="talk">Hội thoại AI</button>
     </div>
     <div class="filters" id="filters">
       <span class="bar-label">Lọc</span>
@@ -128,8 +128,7 @@
     <section id="view-timeline" class="view" hidden></section>
     <section id="view-roles" class="view" hidden></section>
     <section id="view-artifacts" class="view" hidden></section>
-    <section id="view-seo" class="view" hidden></section>
-    <section id="view-video" class="view" hidden></section>
+    <section id="view-talk" class="view" hidden></section>
   </main>
 
   <div id="drawer-backdrop" class="backdrop" hidden></div>
@@ -148,6 +147,7 @@
 
   <div id="toast" class="toast" hidden></div>
 
+  <script src="common.js"></script>
   <script src="app.js"></script>
 </body>
 </html>

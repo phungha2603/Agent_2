@@ -1,5 +1,5 @@
 import { HttpStatusError } from "./retry.js";
-import type { Usage } from "../types.js";
+import type { ClaudeQuota, QuotaWindow, Usage } from "../types.js";
 
 /**
  * Incremental Server-Sent Events decoder: feed it raw text chunks as they
@@ -100,6 +100,8 @@ export interface ClaudeCliEvent {
   tools?: string[];
   /** Text of a completed assistant turn — a fallback when there are no partial deltas. */
   assistantText?: string;
+  /** The account's subscription limits, sent by the CLI before the answer (rate_limit_event). */
+  quota?: ClaudeQuota;
   /** The final result line, with the usage and (API-equivalent) cost the CLI reports. */
   result?: { text: string; isError: boolean; usage?: Usage; subtype?: string };
 }
@@ -122,6 +124,13 @@ export function parseClaudeCliLine(line: string): ClaudeCliEvent {
     const tools = blocks.filter((b) => b?.type === "tool_use").map((b) => String(b.name ?? "tool"));
     const text = blocks.filter((b) => b?.type === "text").map((b) => b.text ?? "").join("");
     return { tools: tools.length ? tools : undefined, assistantText: text || undefined };
+  }
+  if (obj?.type === "rate_limit_event") {
+    const w = obj.rate_limit_info?.unifiedWindows ?? {};
+    const win = (x: any): QuotaWindow | undefined =>
+      typeof x?.utilization === "number" && typeof x?.resetsAt === "number" ? { utilization: x.utilization, resetsAt: x.resetsAt } : undefined;
+    const quota: ClaudeQuota = { fiveHour: win(w.five_hour), sevenDay: win(w.seven_day), at: new Date().toISOString() };
+    return quota.fiveHour || quota.sevenDay ? { quota } : {};
   }
   if (obj?.type === "result") {
     const isError = obj.is_error === true || (typeof obj.subtype === "string" && obj.subtype !== "success");

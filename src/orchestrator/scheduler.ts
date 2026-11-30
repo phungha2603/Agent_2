@@ -43,6 +43,7 @@ import { buildRebalancePrompt, parseRebalance, type LoadSlot, type RebalanceProp
 import { listAllTasks, loadTask, saveTask, taskExists } from "../store/taskStore.js";
 import { loadPlan, savePlan } from "../store/planStore.js";
 import { appendCall, readCalls } from "../store/callLogStore.js";
+import { conversationMarkdown, threadOf, type ConversationThread } from "./conversation.js";
 import { ROLES, TEAMS, roleById, teamById, type ModelTier, type RoleCheck, type TeamId } from "../org/roles.js";
 import { formatGuidance, loadPlaybook } from "../org/playbooks.js";
 import { acceptedLessons, addLesson, decideLesson, loadLessons, proposeLessonFrom, type Lesson } from "../org/lessons.js";
@@ -1447,6 +1448,29 @@ export class Company extends EventEmitter {
     };
   }
 
+  /** Every AI exchange of a plan (the active one by default): the boss's planning, then each task, cut into stage segments. */
+  async conversation(planId?: string): Promise<{ planId: string | null; title: string; projects: { id: string; title: string; createdAt?: string }[]; threads: ConversationThread[] }> {
+    const projects = (await this.projects()).map((p) => ({ id: p.id, title: p.title, createdAt: p.createdAt })).sort((a, b) => (b.createdAt ?? "").localeCompare(a.createdAt ?? ""));
+    const id = planId || (await this.activePlan())?.id || projects[0]?.id || null;
+    if (!id) return { planId: null, title: "", projects, threads: [] };
+    const plan = await loadPlan(id);
+    const tasks = (await listAllTasks()).filter((t) => t.planRef?.planId === id).sort((a, b) => a.createdAt.localeCompare(b.createdAt));
+    const threads = [threadOf(`plan:${id}`, "Sếp lập kế hoạch", await readCalls(`plan:${id}`), undefined, "planning")];
+    for (const t of tasks) threads.push(threadOf(t.id, t.context.title, await readCalls(t.id), t));
+    return { planId: id, title: projectTitle(plan?.goal ?? id), projects, threads: threads.filter((t) => t.calls) };
+  }
+
+  /** The same conversation as a Markdown file: the whole plan, one task, or one segment of a task. */
+  async conversationFile(planId: string, only: { taskId?: string; stage?: string; round?: number } = {}): Promise<{ filename: string; content: string }> {
+    const conv = await this.conversation(planId);
+    if (!conv.planId) throw new UserError("Chưa có kế hoạch nào.");
+    const threads = only.taskId ? conv.threads.filter((t) => t.id === only.taskId) : conv.threads;
+    if (!threads.length) throw new UserError("Không có hội thoại nào cho mục này.");
+    const safe = (s: string) => s.normalize("NFD").replace(/[\u0300-\u036f]/g, "").replace(/đ/g, "d").replace(/Đ/g, "D").replace(/[^a-zA-Z0-9._-]+/g, "_").slice(0, 60);
+    const name = [conv.title, only.taskId ? threads[0].title : "", only.stage ?? ""].filter(Boolean).map(safe).join("-");
+    return { filename: `hoi-thoai-AI-${name}.md`, content: conversationMarkdown(only.taskId ? `${conv.title} · ${threads[0].title}` : conv.title, threads, only) };
+  }
+
   async statusSnapshot() {
     const idx = await this.index();
     return {
@@ -2001,7 +2025,9 @@ export class Company extends EventEmitter {
   // ---------- usage & activity ----------
 
   private recordCall(rec: CallRecord): void {
-    void appendCall(rec).catch((err) => console.error(`Could not log call for ${rec.taskId}: ${err.message}`));
+    void appendCall(rec)
+      .then(() => this.emit("call", { taskId: rec.taskId }))
+      .catch((err) => console.error(`Could not log call for ${rec.taskId}: ${err.message}`));
     const cost = rec.usage.costUsd ?? 0;
     if (rec.taskId.startsWith("plan:") || rec.taskId === "rebalance") {
       const u = this.planUsage.get(rec.taskId) ?? { input: 0, output: 0, costUsd: 0 };
