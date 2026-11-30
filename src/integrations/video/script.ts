@@ -7,10 +7,14 @@ export const HOOK_WORDS = 14;
 /** The first seconds decide whether a viewer stays. */
 export const HOOK_RULE = `- Scene 1, first line: at most ${HOOK_WORDS} words, said in under 3 seconds — a counter-intuitive question, a surprising number, or a misconception the viewer holds. Never a greeting, never an announcement of the topic. Scene 1 always has onScreenText (it shows from second 0).`;
 
+/** The last seconds decide whether a viewer watches again or follows. */
+export const ENDING_RULE = `- Ending: the last scene closes the loop — one short line that answers the opening question or turns the opening misconception around, easy to remember. Tips, cautions and safety notes come before it, never as the last line. No call to like or subscribe.`;
+
 /** Written to be heard: what makes narration sound like a person talking, not a text being read. */
 export const SPOKEN_RULES = `- Write to be heard, not read: sentences of at most ~15 words, one idea each, short and longer ones mixed; talk to the viewer as "bạn"; a concrete everyday example comes before any definition; say numbers the way people say them.
 - No filler: never "Trong video này", "Như chúng ta đã biết", "Hãy cùng tìm hiểu", "vô cùng/cực kỳ quan trọng", "đóng vai trò quan trọng", "có thể nói rằng", greetings, or calls to like and subscribe.
-- Pattern interrupt: every 3–5 seconds something changes — a new fact, a question to the viewer, a contrast, a picture of another kind, or a short on-screen text.`;
+- Pattern interrupt: every 3–5 seconds something changes — a new fact, a question to the viewer, a contrast, a picture of another kind, or a short on-screen text.
+${ENDING_RULE}`;
 
 const LONG_SENTENCE = 22;
 export const CLICHES = [
@@ -47,7 +51,7 @@ export function scriptLint(script: Script, target?: { format: VideoFormat; durat
     const [lo, hi] = WORDS[durationOf(target)];
     const n = script.scenes.reduce((sum, sc) => sum + sc.lines.reduce((m, l) => m + words(l.text), 0), 0);
     // A little slack: the writer cannot count exactly, and a few words is a second or two.
-    if (n < lo * 0.95 || n > hi * 1.05) issues.push({ scene: 0, text: `Kịch bản ${n} từ, mục tiêu ${lo}–${hi} từ (khoảng ${Math.round(n / 3.7)} giây so với ${Math.round(lo / 3.7)}–${Math.round(hi / 3.7)} giây).` });
+    if (n < lo * 0.95 || n > hi * 1.05) issues.push({ scene: 0, text: `Kịch bản ${n} từ, mục tiêu ${lo}–${hi} từ (khoảng ${Math.round(n / 3.4)} giây so với ${Math.round(lo / 3.4)}–${Math.round(hi / 3.4)} giây).` });
   }
   const first = script.scenes[0]?.lines[0]?.text ?? "";
   if (words(first) > HOOK_WORDS) issues.push({ scene: 1, text: `Câu mở đầu dài ${words(first)} từ (nên ≤ ${HOOK_WORDS}, khoảng 3 giây).` });
@@ -124,11 +128,12 @@ export const SCENE_KINDS: Record<SceneKind, string> = {
 const FRAME: Record<VideoFormat, string> = { short: "vertical 9:16", long: "horizontal 16:9", square: "square 1:1" };
 
 /**
- * Spoken words per target length, measured on VieNeu: ~4.5 words a second
- * while speaking, ~3.7 once the pauses between lines and scenes are in
- * (176 words made 47.9 s). Below the range a "60 s" video comes out short.
+ * Spoken words per target length, measured on VieNeu with the slower key
+ * lines and the beats after questions: ~3.4 words a second all in (224 words
+ * made 65.3 s; 176 made 47.9 s before those pauses). Outside the range a
+ * "60 s" video comes out short or runs past a minute.
  */
-export const WORDS: Record<VideoDuration, [number, number]> = { "30s": [95, 120], "60s": [200, 230], "3-5m": [650, 1100], "6-8m": [1300, 1750] };
+export const WORDS: Record<VideoDuration, [number, number]> = { "30s": [85, 100], "60s": [180, 200], "3-5m": [620, 1000], "6-8m": [1250, 1600] };
 
 const SPAN: Record<VideoDuration, string> = {
   "30s": `about 30 seconds: ${WORDS["30s"].join("–")} spoken words in total, 4–6 scenes`,

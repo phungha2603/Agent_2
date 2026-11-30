@@ -15,7 +15,16 @@ export interface ClipTools {
   frames(video: string, times: number[], outDir: string, prefix: string): Promise<string[]>;
   /** Brings the video's sound to the loudness platforms play at (-14 LUFS), in place; video stream copied. */
   loudnorm?(video: string): Promise<{ before: number; after: number }>;
+  /** How much the picture changes frame to frame (mean scene score, 0–1); undefined when unreadable. */
+  motion?(file: string): Promise<number | undefined>;
 }
+
+/**
+ * Below this mean scene score a clip is a still with a drift: measured on
+ * Muse clips, a landscape or an hourglass scored 0.001–0.002, steam, hands
+ * or a moving camera 0.003–0.011.
+ */
+export const STILL_SCORE = 0.0022;
 
 /** YouTube, Facebook and most players normalise to about -14 LUFS; quieter videos simply play quieter. */
 export const TARGET_LUFS = -14;
@@ -53,6 +62,15 @@ export function createClipTools(ffmpeg = "ffmpeg"): ClipTools {
         paths.push(out);
       }
       return paths;
+    },
+    async motion(file) {
+      try {
+        const out = await run(ffmpeg, ["-hide_banner", "-nostats", "-i", file, "-an", "-vf", "scale=160:-2,select='gte(scene,0)',metadata=print:key=lavfi.scene_score:file=-", "-f", "null", "-"]);
+        const scores = [...out.matchAll(/scene_score=([\d.]+)/g)].map((m) => Number(m[1]));
+        return scores.length ? scores.reduce((a, b) => a + b, 0) / scores.length : undefined;
+      } catch {
+        return undefined;
+      }
     },
     async loudnorm(video) {
       // Two passes: measure, then correct with the measurement (linear gain, no pumping).

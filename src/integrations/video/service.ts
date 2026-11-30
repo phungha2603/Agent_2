@@ -4,11 +4,11 @@ import { access, copyFile, mkdir, readFile, readdir, rename, rm, writeFile } fro
 import path from "node:path";
 import type { Agent } from "../../types.js";
 import type { MuseAgent } from "../../agents/muse.js";
-import { REALISM_STYLE, REALISM_STYLE_VI, sanitizePrompt } from "./realism.js";
+import { MORE_MOTION, REALISM_STYLE, REALISM_STYLE_VI, sanitizePrompt } from "./realism.js";
 import { autoShots, clipsOf, normalizeShots, speechBreaks } from "./shots.js";
 import type { MusicProvider } from "./music.js";
 import { CLIP_SEC, editPlan, imageRequests, motionRequests, museClipPrompt, museImagePrompt, researchDebate, reviewScript, reviewEdit, scriptDebate, type CollabCtx, type CollabState, type EditPlan, type EditScene } from "./collab.js";
-import { createClipTools, type ClipTools } from "./clipTools.js";
+import { STILL_SCORE, createClipTools, type ClipTools } from "./clipTools.js";
 import { UserError } from "../../orchestrator/scheduler.js";
 import { writeFileAtomic } from "../../store/atomicWrite.js";
 import { captionChunks, concatPcm, encodeWav, parseWav, voicedRange, wavDurationSec, whooshWav, type Pcm } from "./media.js";
@@ -1723,7 +1723,12 @@ export class VideoService extends EventEmitter {
     await mkdir(tmp, { recursive: true });
     try {
       const files = (Array.isArray(attach) ? attach : attach ? [attach] : []).filter(Boolean);
-      const res = await this.deps.muse!.media!(prompt, { dir: tmp, files: files.length ? files : undefined, signal, want: kind });
+      let res = await this.deps.muse!.media!(prompt, { dir: tmp, files: files.length ? files : undefined, signal, want: kind });
+      // Muse sometimes answers in words (repeating the request) instead of making the file: ask once more.
+      if (!res.files.some((f) => f.kind === kind) && !signal.aborted) {
+        this.log(job, `Muse trả lời bằng chữ thay vì ${kind === "image" ? "ảnh" : "video"} — gửi lại một lần.`);
+        res = await this.deps.muse!.media!(`${prompt}\nChỉ cần trả về ${kind === "image" ? "ảnh" : "video"}, không trả lời bằng chữ.`, { dir: tmp, files: files.length ? files : undefined, signal, want: kind });
+      }
       const pick = res.files.find((f) => f.kind === kind);
       if (!pick) throw new Error(`Muse không trả về ${kind === "image" ? "ảnh" : "video"}. Muse trả lời: ${res.reply.slice(0, 300) || "(trống)"}`);
       const name = `${baseName}.${pick.ext}`;
@@ -1901,10 +1906,22 @@ export class VideoService extends EventEmitter {
         parts[k] = await this.museFile(job, "video", prompt, `muse-clip-${hash(sc.image!, motion)}`, signal, path.join(dir, sc.image!));
         // Muse always makes 10 s, but trust the file, not the promise.
         lens[k] = (await tools.duration(path.join(dir, parts[k]))) ?? CLIP_SEC;
+        // A clip where nothing moves reads as a slideshow: Muse gets one more try with the motion spelt out.
+        const still = (sc.clipStill ??= []);
+        still[k] = (await this.isStill(tools, path.join(dir, parts[k])));
+        if (still[k] && !signal.aborted) {
+          this.log(job, `Clip cảnh ${i + 1}${motions.length > 1 ? ` góc ${k + 1}` : ""} gần như đứng yên — Muse làm lại với chuyển động rõ hơn…`);
+          const again = await this.museFile(job, "video", museClipPrompt(`${this.clean(job, motion)} ${MORE_MOTION}`, job.format), `muse-clip-${hash(sc.image!, motion, "more")}`, signal, path.join(dir, sc.image!));
+          const sec = (await tools.duration(path.join(dir, again))) ?? CLIP_SEC;
+          const stillAgain = await this.isStill(tools, path.join(dir, again));
+          if (!stillAgain) [parts[k], lens[k], still[k]] = [again, sec, false];
+          else this.log(job, `⚠ Clip cảnh ${i + 1} vẫn gần như đứng yên — Claude chỉ dùng một đoạn ngắn, còn lại cắt khung ảnh.`);
+        }
         await this.save();
       }
       if (signal.aborted) return;
       parts.length = lens.length = motions.length;
+      if (sc.clipStill) sc.clipStill.length = parts.length;
       const flags = (sc.clipFlags ??= []);
       for (const [k, part] of parts.entries()) flags[k] = await this.checkClip(job, part, lens[k], `cảnh ${i + 1}${parts.length > 1 ? ` góc ${k + 1}` : ""}`, signal);
       flags.length = parts.length;
@@ -1933,14 +1950,19 @@ export class VideoService extends EventEmitter {
 
   /** What Claude edits from: narration and the measured clip of each scene. */
   private editScenes(job: JobWithSource): EditScene[] {
-    return job.scenes!.map((a, i) => ({ seconds: a.durationSec, breaks: speechBreaks(a.captions), clips: this.sceneClips(job, i).map((c) => ({ sec: c.sec, motion: c.motion, bad: c.bad })) }));
+    return job.scenes!.map((a, i) => ({ seconds: a.durationSec, breaks: speechBreaks(a.captions), clips: this.sceneClips(job, i).map((c) => ({ sec: c.sec, motion: c.motion, bad: c.bad, still: c.still })) }));
   }
 
   /** A collab scene's clips (one per camera move) with their measured length. */
-  private sceneClips(job: JobWithSource, i: number): { file: string; sec: number; motion?: string; bad?: ClipFlag[] }[] {
+  private sceneClips(job: JobWithSource, i: number): { file: string; sec: number; motion?: string; bad?: ClipFlag[]; still?: boolean }[] {
     const sc = job.collab!.scenes[i];
     const parts = sc?.parts?.length ? sc.parts : sc?.clip ? [sc.clip] : [];
-    return parts.map((file, k) => ({ file, sec: sc.clipLens?.[k] ?? CLIP_SEC, motion: sc.motions?.[k] ?? (k === 0 ? sc.motion : undefined), bad: sc.clipFlags?.[k]?.length ? sc.clipFlags[k] : undefined }));
+    return parts.map((file, k) => ({ file, sec: sc.clipLens?.[k] ?? CLIP_SEC, motion: sc.motions?.[k] ?? (k === 0 ? sc.motion : undefined), bad: sc.clipFlags?.[k]?.length ? sc.clipFlags[k] : undefined, still: sc.clipStill?.[k] || undefined }));
+  }
+
+  private async isStill(tools: ClipTools, file: string): Promise<boolean> {
+    const m = await tools.motion?.(file);
+    return m !== undefined && m < STILL_SCORE;
   }
 
   private applyPlan(job: JobWithSource, plan: EditPlan): void {

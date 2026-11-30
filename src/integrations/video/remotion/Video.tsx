@@ -151,6 +151,8 @@ const transitionOf = (scene: SceneProps, index: number, wide: boolean) => (index
 
 /** How long the takeaway card stays up (the captions are hidden meanwhile). */
 const TAKEAWAY_SEC = 2.5;
+/** The video's main takeaway stays longer, so it is the line people remember. */
+const KEY_SEC = 3.5;
 
 /** What a phone in a hand does: a drift of a few pixels, never still, never smooth. */
 function handheld(t: number, unit: number, seed: number, amount: number): string {
@@ -215,7 +217,8 @@ function SceneView({ scene, index, lead }: { scene: RenderInput["scenes"][number
   // The key takeaway stays long enough to read, and leaves before the scene ends.
   // One text layer at a time: while the takeaway card is up the captions step aside, so the card stays short.
   const takeawayStart = index === 0 ? 0 : Math.max(0, scene.textAt ?? 0.2);
-  const takeawayEnd = Math.min(sceneSec - 0.3, takeawayStart + TAKEAWAY_SEC);
+  const key = Boolean(scene.key);
+  const takeawayEnd = Math.min(sceneSec - 0.3, takeawayStart + (key ? KEY_SEC : TAKEAWAY_SEC));
   const showTakeaway = Boolean(scene.onScreenText) && !scene.graphic && !contain && takeawayEnd - takeawayStart >= 1.2 && t >= takeawayStart && t < takeawayEnd;
   return (
     <AbsoluteFill style={{ backgroundColor: "#111214", opacity: enter.opacity, transform: enter.transform }}>
@@ -234,7 +237,28 @@ function SceneView({ scene, index, lead }: { scene: RenderInput["scenes"][number
       <Sequence from={lead} layout="none">
         <Html5Audio src={staticFile(scene.audio)} />
       </Sequence>
-      {showTakeaway ? (
+      {showTakeaway && key ? (
+        <div style={{ position: "absolute", inset: 0, display: "flex", alignItems: "center", justifyContent: "center", padding: `0 ${unit * 7}px` }}>
+          <div
+            style={{
+              padding: `${unit * 2.2}px ${unit * 3}px`,
+              borderRadius: unit * 1.4,
+              background: ACCENT,
+              color: "#111214",
+              fontFamily: FONT,
+              fontWeight: 800,
+              fontSize: unit * L.labelSize * 1.45,
+              lineHeight: 1.2,
+              textAlign: "center",
+              boxShadow: `0 ${unit * 0.8}px ${unit * 3}px rgba(0,0,0,0.45)`,
+              opacity: interpolate(t, [takeawayStart, takeawayStart + 0.25, takeawayEnd - 0.4, takeawayEnd], [0, 1, 1, 0], { extrapolateLeft: "clamp", extrapolateRight: "clamp" }),
+              transform: `scale(${0.85 + 0.15 * fadeIn(t, takeawayStart)})`,
+            }}
+          >
+            {scene.onScreenText}
+          </div>
+        </div>
+      ) : showTakeaway ? (
         <div
           style={{
             position: "absolute",

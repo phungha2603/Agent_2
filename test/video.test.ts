@@ -574,7 +574,7 @@ describe("Auto Video: less AI-looking, more gripping", () => {
     expect(job.script.scenes[0].lines[0].text).toBe("Bầu trời thật ra không xanh?");
     expect(job.scriptNotes).toContain("Giây 0–2");
     // The opening is fixed; only the length is left (a one-line test script is far below a minute).
-    expect(job.scriptIssues).toEqual([{ scene: 0, text: expect.stringContaining("mục tiêu 200–230 từ") }]);
+    expect(job.scriptIssues).toEqual([{ scene: 0, text: expect.stringContaining("mục tiêu 180–200 từ") }]);
   });
 
   it("cuts an unplanned scene into short shots: clip windows at natural speed between crops", async () => {
@@ -1301,9 +1301,9 @@ describe("collab engine (Claude · Gemini · Muse)", async () => {
 
   it("asks for a word count that fills the target length, and flags a script that misses it", async () => {
     const { lengthOf, scriptLint } = await import("../src/integrations/video/script.js");
-    expect(lengthOf({ format: "short", duration: "60s" })).toContain("200–230 spoken words");
+    expect(lengthOf({ format: "short", duration: "60s" })).toContain("180–200 spoken words");
     const short = scriptLint({ ...goodScript, scenes: [{ lines: [{ speaker: "narrator", text: "Một câu." }], visual: "x", onScreenText: "x" }] }, { format: "short", duration: "30s" });
-    expect(short[0]).toMatchObject({ scene: 0, text: expect.stringContaining("Kịch bản 2 từ, mục tiêu 95–120 từ") });
+    expect(short[0]).toMatchObject({ scene: 0, text: expect.stringContaining("Kịch bản 2 từ, mục tiêu 85–100 từ") });
   });
 
   it("cuts on the voice's pauses and never holds a vertical shot past 3.5 s", async () => {
@@ -1403,6 +1403,60 @@ describe("collab engine (Claude · Gemini · Muse)", async () => {
     await svc.retry(job.id, undefined, "skip");
     await until(() => job.stage === "final_review");
     expect(job.retryFrom).toBeUndefined();
+  });
+
+  it("asks Muse again when it answers in words, and remakes a clip where nothing moves", async () => {
+    const a = collabAgents();
+    const media = a.muse.media.bind(a.muse);
+    let videos = 0;
+    a.muse.media = async (prompt: string, o: { dir: string; files?: string[] }) => {
+      // The first video request gets words back, as Muse sometimes does.
+      if (prompt.includes("video") && ++videos === 1) return { reply: "Giữ nguyên bố cục, màu và các vật trong ảnh gốc.", threadUrl: "t", files: [] };
+      return media(prompt, o);
+    };
+    const renderer: Renderer = {
+      async render(jobDir) {
+        await writeFile(path.join(jobDir, "final.mp4"), "mp4");
+        await writeFile(path.join(jobDir, "thumbnail.png"), "png");
+        return { video: path.join(jobDir, "final.mp4"), thumbnail: path.join(jobDir, "thumbnail.png") };
+      },
+    };
+    let measured = 0;
+    const tools = {
+      duration: async () => 10,
+      // The first clip measured is a still with a drift; everything after moves.
+      motion: async () => (++measured === 1 ? 0.001 : 0.006),
+      frames: async (_v: string, times: number[], dir: string, prefix: string) => times.map((_, i) => path.join(dir, `${prefix}-${i}.png`)),
+    };
+    const { svc } = await service({ claude: a.claude, gemini: a.gemini, muse: a.muse, renderer, clipTools: tools, collab: { claudeModel: "m", geminiModel: "g", rounds: 1, reviewRounds: 1 } });
+    const job: any = await svc.createExplainer({ topic: "Vì sao trời xanh", engine: "collab" });
+    await until(() => job.stage === "script_review");
+    await svc.decideScript(job.id, "approve");
+    await until(() => job.stage === "image_review");
+    await svc.decideImages(job.id, "approve");
+    await until(() => ["rendering", "polishing", "final_review", "failed"].includes(job.stage));
+    expect(job.progress.some((p: any) => p.text.startsWith("Muse trả lời bằng chữ thay vì video"))).toBe(true);
+    expect(a.mediaCalls.some((c) => c.prompt.includes("không trả lời bằng chữ"))).toBe(true);
+    const remake = a.mediaCalls.filter((c) => c.prompt.includes("Lần trước clip gần như đứng yên"));
+    expect(remake).toHaveLength(1);
+    expect(job.collab.scenes.flatMap((s: any) => s.clipStill ?? [])).not.toContain(true);
+  });
+
+  it("marks one main takeaway, and every script prompt asks for an ending that closes the loop", async () => {
+    const { parseEditPlan, scriptCritiquePrompt, scriptReviewPrompt } = await import("../src/integrations/video/collab.js");
+    const { SPOKEN_RULES } = await import("../src/integrations/video/script.js");
+    const scenes = [{ seconds: 4 }, { seconds: 4 }, { seconds: 4 }];
+    const plan = parseEditPlan(
+      JSON.stringify({ scenes: [{ scene: 1, onScreenText: "Mở", key: true }, { scene: 2, onScreenText: "Ý chính", key: true }, { scene: 3, key: true }], thumbnail: { scene: 1, text: "x" } }),
+      scenes,
+      "x",
+    );
+    expect(plan.scenes.map((s) => s.key)).toEqual([true, undefined, undefined]);
+    expect(SPOKEN_RULES).toContain("closes the loop");
+    const job: any = { topic: "t", format: "short", duration: "60s" };
+    const script: any = { title: "t", scenes: [] };
+    expect(scriptCritiquePrompt(job, "b", script)).toContain("cảnh cuối có khép lại");
+    expect(scriptReviewPrompt(job, "b", script)).toContain("closes the loop");
   });
 
   it("turns a Muse-Chat-MCP tool error into one readable line", async () => {

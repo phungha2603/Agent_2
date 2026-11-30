@@ -52,6 +52,8 @@ export interface CollabScene {
   clipLens?: number[];
   /** Per part: stretches where the text check saw letters, numbers or logos. */
   clipFlags?: ClipFlag[][];
+  /** Per clip: still almost motionless after one remake, so the cut uses it sparingly. */
+  clipStill?: boolean[];
   /** Hash of the picture and motions the clip was made from. */
   clipKey?: string;
 }
@@ -66,6 +68,8 @@ export interface EditPlan {
     textAt?: number;
     /** Words of the narration the captions highlight. */
     emphasis?: string[];
+    /** The one scene whose onScreenText is the video's main takeaway: shown as a bigger card. */
+    key?: boolean;
   }[];
   thumbnail: { scene: number; text: string };
 }
@@ -233,7 +237,7 @@ ${brief}
 --- Kịch bản (JSON) ---
 ${JSON.stringify(script)}
 
-Góp ý bằng tiếng Việt, đánh số, chỉ những điều đáng sửa: câu mở có vào thẳng điểm chạm trong 3 giây không (tối đa 14 từ: câu hỏi ngược đời, con số bất ngờ hoặc hiểu lầm quen thuộc; không chào hỏi, không giới thiệu chủ đề); lời đọc có giống người đang nói chuyện thật không (câu ngắn, gọi người xem là "bạn", ví dụ đời sống trước định nghĩa, không cụm sáo rỗng); cứ 3–5 giây có điều gì mới hoặc đổi nhịp không; nhịp giữa các cảnh; mỗi cảnh có một hình cụ thể vẽ được không ("visual"); độ dài; có câu nào nói khác hoặc nói quá bản nghiên cứu không. Không viết lại cả kịch bản.
+Góp ý bằng tiếng Việt, đánh số, chỉ những điều đáng sửa: câu mở có vào thẳng điểm chạm trong 3 giây không (tối đa 14 từ: câu hỏi ngược đời, con số bất ngờ hoặc hiểu lầm quen thuộc; không chào hỏi, không giới thiệu chủ đề); lời đọc có giống người đang nói chuyện thật không (câu ngắn, gọi người xem là "bạn", ví dụ đời sống trước định nghĩa, không cụm sáo rỗng); cứ 3–5 giây có điều gì mới hoặc đổi nhịp không; cảnh cuối có khép lại bằng một câu ngắn trả lời câu hỏi mở đầu không (lời dặn, lưu ý an toàn phải đứng trước, không được là câu cuối); nhịp giữa các cảnh; mỗi cảnh có một hình cụ thể vẽ được không ("visual"); độ dài; có câu nào nói khác hoặc nói quá bản nghiên cứu không. Không viết lại cả kịch bản.
 Luật hình ảnh (không được đòi làm ngược): "visual" không bao giờ có chữ, số, vạch số đọc được hay logo — ảnh AI vẽ sai chữ và bước dò chữ sẽ loại ảnh đó. Con số mà lời đọc nhắc tới nằm ở "onScreenText", không nằm trong hình; mặt đồng hồ, biển, màn hình phải quay đi hoặc mờ.
 ${reviewerNotes ? `--- Quyết định của Claude, người duyệt cuối (đã có hiệu lực) ---\n${reviewerNotes.slice(0, 4000)}\nKhông góp ý đòi làm ngược các điểm này. Kịch bản đã làm theo chúng là đúng; chỉ góp ý điều khác.\n` : ""}
 Nếu không còn gì quan trọng cần sửa, nói một câu.
@@ -249,7 +253,7 @@ ${brief}
 --- Script (JSON) ---
 ${JSON.stringify(script)}
 
-Approve only when: every claim matches the brief (no new facts, uncertainty kept), the hook lands in the first 3 seconds (first line ≤ 14 words, no greeting), the lines sound spoken (short sentences, no filler phrases), something changes every 3–5 seconds, the hook comes first${job.hook && job.hook !== "auto" ? " in the opening the owner chose" : ""}, the words fit the audience, the Vietnamese reads naturally aloud, the length fits, each "visual" is one concrete picture without text, and the title does not promise more than the video delivers.
+Approve only when: every claim matches the brief (no new facts, uncertainty kept), the hook lands in the first 3 seconds (first line ≤ 14 words, no greeting), the lines sound spoken (short sentences, no filler phrases), something changes every 3–5 seconds, the last line closes the loop on the opening question (cautions and tips come before it, never last), the hook comes first${job.hook && job.hook !== "auto" ? " in the opening the owner chose" : ""}, the words fit the audience, the Vietnamese reads naturally aloud, the length fits, each "visual" is one concrete picture without text, and the title does not promise more than the video delivers.
 If not, list the required changes in Vietnamese, numbered.
 The last line must be exactly VERDICT: APPROVE or VERDICT: REJECT.`;
 }
@@ -359,6 +363,8 @@ ${want.map((w) => `${sceneBlock(script, w.scene)}${w.previous ? `\n  previous re
 ${style ? `--- Visual style already used for the other scenes (keep it) ---\n${style}\n` : ""}${cast.length ? `--- Recurring subjects already drawn (reuse these ids and descriptions exactly) ---\n${cast.map((c) => `${c.id}: ${c.what}`).join("\n")}\n` : ""}
 Continuity: a person or object that appears in more than one scene (the same fan, the same hand, the same plane) must look identical everywhere — viewers notice when it changes. List each one in "cast" with a short latin id and a fixed description in Vietnamese (age, build, clothes, colours, model, material, wear). Settings recur too: consecutive scenes of one experiment or example happen in the same place under the same light (e.g. id "phong": "góc bàn gỗ cũ cạnh cửa sổ, nắng chiều xiên từ trái"); list such a setting in "cast" as well, and change the setting only when the narration moves somewhere new — never change subject, setting and light all at once between two consecutive scenes of one idea. In each scene, "uses" names the cast ids shown, and the request repeats their description word for word. The first picture of each subject becomes the reference for the others.
 Each request is written in natural Vietnamese (Muse reads Vietnamese; the owner reviews these requests) and follows the realism guide below.
+Every picture shows something happening that a clip can carry on: steam or smoke rising, liquid pouring or bubbling, a hand doing something, a person moving, leaves in wind — never an object just standing on a counter or an empty landscape. The scene that states the video's main takeaway needs this most.
+The thing the narration names (a rubber gasket, beef tendon, a valve) is the clear main subject: large in frame, sharp, recognisable at a glance on a phone — not a vague close-up of a surface.
 ${REALISM_GUIDE}
 ${style ? "" : `Also give "style", in Vietnamese: one photographic look shared by every scene (camera, light character, colour), e.g. "${REALISM_STYLE_VI}". Never an illustration or 3D-render style.\n`}Answer with exactly one \`\`\`json block:
 {${style ? "" : '"style": "...", '}"cast": [{"id": "quat", "what": "..."}], "scenes": [{"scene": 1, "uses": ["quat"], "request": "..."}]}`;
@@ -393,7 +399,7 @@ ${scenes
   })
   .join("\n")}
 
-For each scene write "clips": one motion per clip, in natural Vietnamese: the camera move and what moves in the picture — real things moving the way they do in life (a hand reaches, steam rises, a person turns to look). Clips of one scene differ in angle or move (e.g. a handheld push toward the subject; a short pan across the detail the narration names). The meaningful moment lands in the first 3–4 seconds. Every clip follows these rules: ${MOTION_REALISM}
+For each scene write "clips": one motion per clip, in natural Vietnamese: the camera move and what moves in the picture — real things moving the way they do in life (a hand reaches, steam rises, a person turns to look). Clips of one scene differ in angle or move (e.g. a handheld push toward the subject; a short pan across the detail the narration names). The meaningful moment lands in the first 3–4 seconds. A camera move alone is not enough: something in the picture itself must visibly move (steam, water, hands, people, leaves); if the picture has nothing that moves, add a natural action (a hand lifts the lid, steam starts to rise, a person walks past). Every clip follows these rules: ${MOTION_REALISM}
 Answer with exactly one \`\`\`json block:
 {"scenes": [{"scene": 1, "clips": ["..."]}]}`;
 }
@@ -448,21 +454,22 @@ const PLAN_FIELDS = `For each scene choose:
 - onScreenText: the key takeaway, at most 6 Vietnamese words and ~40 characters (symbols like = → · do not count as words) — a key number with its unit or a key term — or "" for none. Keep the writer's when it is good. Scene 1 always has one, shown from second 0.
 - textAt: seconds after the scene starts when onScreenText appears — when the narration says it (it stays ~4 s); scene 1: 0.
 - emphasis: 0–2 words or short phrases copied exactly from the narration that the captions highlight (numbers, the key term).
+- key: true on exactly one scene — the one whose onScreenText states the video's main takeaway (usually where the answer to the opening question is said). Its card is shown bigger, in the middle, longer. Give that scene a picture with movement, not a still object.
 Something must change every 3–5 seconds across the video: a cut, a new framing, on-screen text.
 And the thumbnail: the scene with the strongest picture, and at most 5 Vietnamese words that are not the title.
 Answer with exactly one \`\`\`json block:
-{"scenes": [{"scene": 1, "shots": [{"sec": 2.5, "source": "clip", "clip": 0, "from": 0, "rate": 1}, {"sec": 2.2, "source": "still", "zoom": 1.4, "focus": {"x": 50, "y": 40}, "cut": "punch"}], "transition": "cut", "captionPosition": "bottom", "onScreenText": "", "textAt": 0, "emphasis": []}], "thumbnail": {"scene": 1, "text": "..."}}`;
+{"scenes": [{"scene": 1, "shots": [{"sec": 2.5, "source": "clip", "clip": 0, "from": 0, "rate": 1}, {"sec": 2.2, "source": "still", "zoom": 1.4, "focus": {"x": 50, "y": 40}, "cut": "punch"}], "transition": "cut", "captionPosition": "bottom", "onScreenText": "", "textAt": 0, "emphasis": [], "key": false}], "thumbnail": {"scene": 1, "text": "..."}}`;
 
 export interface EditScene {
   seconds: number;
   /** Where the voice starts a new phrase (seconds into the scene): the natural places to cut. */
   breaks?: number[];
   /** The scene's clips: measured length, the camera move each was made with, stretches with text/logos. */
-  clips: { sec: number; motion?: string; bad?: ClipFlag[] }[];
+  clips: { sec: number; motion?: string; bad?: ClipFlag[]; still?: boolean }[];
 }
 
 const sceneLine = (script: Script, s: EditScene, i: number) =>
-  `Scene ${i + 1}: narration ${s.seconds.toFixed(2)} s — "${script.scenes[i].lines.map((l) => l.text).join(" ")}"${s.breaks?.length ? `\n  voice pauses (cut here): ${s.breaks.map((b) => b.toFixed(1)).join(", ")} s` : ""}${s.clips.map((c, k) => `\n  clip #${k}: ${c.sec.toFixed(1)} s${c.motion ? ` — ${c.motion}` : ""}${(c.bad ?? []).map((b) => `\n    NEVER USE ${b.from.toFixed(1)}–${b.to.toFixed(1)} s: ${b.note}`).join("")}`).join("")}${script.scenes[i].onScreenText ? `\n  writer's on-screen text: ${script.scenes[i].onScreenText}` : ""}`;
+  `Scene ${i + 1}: narration ${s.seconds.toFixed(2)} s — "${script.scenes[i].lines.map((l) => l.text).join(" ")}"${s.breaks?.length ? `\n  voice pauses (cut here): ${s.breaks.map((b) => b.toFixed(1)).join(", ")} s` : ""}${s.clips.map((c, k) => `\n  clip #${k}: ${c.sec.toFixed(1)} s${c.motion ? ` — ${c.motion}` : ""}${c.still ? "\n    ALMOST NO MOTION: use at most one short window of it; build the rest from crops of the picture at clearly different framings" : ""}${(c.bad ?? []).map((b) => `\n    NEVER USE ${b.from.toFixed(1)}–${b.to.toFixed(1)} s: ${b.note}`).join("")}`).join("")}${script.scenes[i].onScreenText ? `\n  writer's on-screen text: ${script.scenes[i].onScreenText}` : ""}`;
 
 export function editPlanPrompt(job: VideoJob, script: Script, scenes: EditScene[]): string {
   return `EDIT PLAN: You are the editor who finishes a Vietnamese explainer video. You have, per scene: the narration (already recorded, its length fixed), the approved picture, and the clips Muse made from it (measured lengths and camera moves below). You cut each scene into short shots of clip windows and picture crops.
@@ -526,8 +533,12 @@ export function parseEditPlan(
       onScreenText: ost || undefined,
       textAt: ost ? (i === 0 ? 0 : Math.round(Math.min(Math.max(0, sec - 1.5), Math.max(0, num(x?.textAt, 0.3))) * 10) / 10) : undefined,
       emphasis: emphasis.length ? emphasis : undefined,
+      key: ost && x?.key === true ? true : undefined,
     };
   });
+  // One main takeaway only: the first marked scene keeps it.
+  let seen = false;
+  for (const sc of out) if (sc.key) seen ? (sc.key = undefined) : (seen = true);
   const t = o?.thumbnail ?? {};
   const scene = Math.min(scenes.length, Math.max(1, Math.round(num(t.scene, 1))));
   const thumbText = typeof t.text === "string" && t.text.trim() ? t.text.trim().split(/\s+/).slice(0, 5).join(" ") : fallbackThumb;

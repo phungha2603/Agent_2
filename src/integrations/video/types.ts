@@ -143,6 +143,8 @@ export interface SceneAsset {
   textAt?: number;
   /** Words of the narration the captions highlight. */
   emphasis?: string[];
+  /** The video's main takeaway: its onScreenText is shown as a bigger card. */
+  key?: boolean;
   /** Length of the clip; default 10 s (Muse). */
   clipSec?: number;
   /** All the scene's clips with their measured length (several camera moves of one picture); `bad` = stretches with text or logos, never shown. */
