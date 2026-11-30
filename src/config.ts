@@ -1,3 +1,4 @@
+import { existsSync } from "node:fs";
 import "dotenv/config";
 import { createRoleSupport } from "./org/runtime.js";
 import os from "node:os";
@@ -22,6 +23,8 @@ import { createGeminiImages, createMfluxImages, createMockImages, createMockTts,
 import { createPublisher } from "./integrations/video/publish.js";
 import { createRemotionRenderer } from "./integrations/video/render.js";
 import { createGeminiTextCheck } from "./integrations/video/textCheck.js";
+import { createImageFix } from "./integrations/video/imageFix.js";
+import { createReaVideo } from "./integrations/video/aiLook.js";
 import { createAcestepMusic, createOpenverseMusic } from "./integrations/video/music.js";
 import { createLumreels } from "./integrations/video/lumreels.js";
 
@@ -337,6 +340,23 @@ export function buildVideoDeps(muse?: MuseAgent): VideoDeps {
       provider("GEMINI_PROVIDER") === "real" && process.env.VIDEO_IMAGE_CHECK !== "off"
         ? createGeminiTextCheck({ apiKeys: geminiApiKeys(), model: process.env.VIDEO_IMAGE_CHECK_MODEL || process.env.VIDEO_COLLAB_GEMINI_MODEL || "gemini-3.5-flash-lite" })
         : undefined,
+    // LaMa paints out the text the check found; Real-ESRGAN sharpens small pictures (uv runs both). VIDEO_IMAGE_FIX=off skips.
+    imageFix: process.env.VIDEO_IMAGE_FIX === "off" ? undefined : createImageFix(),
+    // rea-video: the AI-look check of each render and reference-video breakdowns. VIDEO_REA=off skips;
+    // VIDEO_REA_VLM=on lets Gemini watch the shots too (uploads them to Google).
+    reaVideo: reaVideo(),
+    // Compare/process scenes as HyperFrames motion graphics, written by Claude with tools (CLI only).
+    hyperframes: hyperframesDeps(),
+    // awesome-opus5-5-videos: prompts Claude can draw on when it writes a scene or a film as code.
+    // Lemo-Opuscar: films in code-made styles, built by Claude with tools (CLI only); its core must be installed (setup.sh deps).
+    styledFilm:
+      process.env.VIDEO_STYLED === "off" || claudeProvider() !== "cli"
+        ? undefined
+        : (() => {
+            const lib = firstDir(process.env.LEMO_OPUSCAR_DIR, path.join(os.homedir(), "lemo-opuscar"), "node_modules");
+            return lib && existsSync(path.join(lib, ".venv")) ? { lib, model: process.env.VIDEO_STYLED_MODEL || "claude-opus-5-5" } : undefined;
+          })(),
+    promptLibraryDir: firstDir(process.env.AWESOME_OPUS_DIR, path.join(os.homedir(), "awesome-opus5-5-videos"), "data/videos.json"),
     collab: {
       claudeModel: process.env.VIDEO_COLLAB_CLAUDE_MODEL || "claude-opus-5-5",
       geminiModel: process.env.VIDEO_COLLAB_GEMINI_MODEL || "gemini-3.5-flash-lite",
@@ -346,6 +366,33 @@ export function buildVideoDeps(muse?: MuseAgent): VideoDeps {
       claudeSeesImages: claudeProvider() === "cli",
     },
   };
+}
+
+/** The first of these folders that has `marker` inside. */
+function firstDir(...args: (string | undefined)[]): string | undefined {
+  const marker = args.pop()!;
+  return args.find((d) => d && existsSync(path.join(d, marker)));
+}
+
+function hyperframesDeps() {
+  if (process.env.VIDEO_HYPERFRAMES === "off" || claudeProvider() !== "cli") return undefined;
+  const repo = firstDir(process.env.HYPERFRAMES_DIR, path.join(os.homedir(), "hyperframes"), "registry/blocks");
+  const bins = [process.env.HYPERFRAMES_BIN, process.env.LUMREELS_DIR && path.join(process.env.LUMREELS_DIR, "node_modules/.bin/hyperframes"), path.join(os.homedir(), "lumreels/node_modules/.bin/hyperframes")];
+  const bin = bins.find((b) => b && existsSync(b));
+  return repo && bin ? { repo, bin, model: process.env.VIDEO_HYPERFRAMES_MODEL || "claude-sonnet-5-5" } : undefined;
+}
+
+function reaVideo() {
+  if (process.env.VIDEO_REA === "off") return undefined;
+  const bin = process.env.REA_VIDEO_BIN || path.join(os.homedir(), ".local/bin/rea-video");
+  if (!existsSync(bin)) return undefined;
+  return createReaVideo({
+    bin,
+    vlm: process.env.VIDEO_REA_VLM === "on",
+    // Only when Gemini is to watch too: without keys (mock mode) the check runs on pixels alone.
+    geminiKey: process.env.VIDEO_REA_VLM === "on" ? geminiApiKeys()[0] : undefined,
+    geminiModel: process.env.VIDEO_REA_MODEL || process.env.VIDEO_IMAGE_CHECK_MODEL || undefined,
+  });
 }
 
 export function youtubeTokenFile(): string {

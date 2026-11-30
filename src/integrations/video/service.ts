@@ -25,6 +25,11 @@ import { keyPointsBlock, mergeSeo, mockSeo, parseSeo, publishText, rightsChecks,
 import { applyFx, cleanFx, NO_FX, isPlain, type VoiceFx } from "./voiceFx.js";
 import { MAX_SOURCES, fetchSources, linksIn, parseAudience, parseHook } from "./brief.js";
 import type { TextCheck, TextVerdict } from "./textCheck.js";
+import type { ImageFix } from "./imageFix.js";
+import { parseBreakdown, referenceBrief, type ReaVideo } from "./aiLook.js";
+import { renderHyperframesScene } from "./hyperframes.js";
+import { loadPromptLibrary, type PromptLibrary } from "./promptLibrary.js";
+import { buildStyledFilm, listStyles, type FilmStyle } from "./styledFilm.js";
 import type { Character, ClaudeUsage, ClipFlag, Niche, RenderInput, SceneAsset, Script, Series, VideoDuration, VideoFormat, VideoJob, VideoStage } from "./types.js";
 
 /**
@@ -79,6 +84,16 @@ export interface VideoDeps {
   music?: { ai?: MusicProvider; stock?: MusicProvider };
   /** Reads AI pictures for stray text/numbers before the render (Gemini vision); unset = no check. */
   textCheck?: TextCheck;
+  /** LaMa paints out the text the check found; Real-ESRGAN sharpens pictures too small for a close crop. */
+  imageFix?: ImageFix;
+  /** rea-video: how the finished render gives the AI away, and the breakdown of a reference video. */
+  reaVideo?: ReaVideo;
+  /** HyperFrames for compare/process scenes (repo clone for docs and blocks, the CLI, Claude's model for it). */
+  hyperframes?: { repo: string; bin: string; model?: string };
+  /** awesome-opus5-5-videos clone: its prompts go to Claude when it writes a scene or a film as code. */
+  promptLibraryDir?: string;
+  /** Lemo-Opuscar clone (with its core installed): films in code-made styles, built by Claude. */
+  styledFilm?: { lib: string; model?: string };
   /** For reading the links in the CEO's reference material. */
   fetch?: typeof fetch;
 }
@@ -98,7 +113,9 @@ export type JobWithSource = VideoJob & {
   /** Explainer narrator; empty = default. */
   voice?: string;
   /** "lumreels" = motion graphics by LumReels; "collab" = Claude, Gemini and Muse together (collab.ts). */
-  engine?: "slides" | "lumreels" | "collab";
+  engine?: "slides" | "lumreels" | "collab" | "styled";
+  /** The Lemo-Opuscar style of a styled film. */
+  styled?: { slug: string; name: string };
   lumreels?: LumreelsRef;
   collab?: CollabState;
   /** A retry of chosen scenes (0-based): the other failed scenes stay failed. */
@@ -109,6 +126,8 @@ export type JobWithSource = VideoJob & {
   seoBack?: "final_review" | "published";
   /** The picture a thumbnail is drawn on when the video has no scene pictures (LumReels). */
   thumbFrame?: string;
+  /** Compare/process scenes as HyperFrames motion graphics (mixed sources and the collab engine). */
+  sceneGraphics?: "hyperframes";
   /** mixed sources: the LumReels style for compare/process scenes (unset = Remotion draws the diagram). */
   sceneLumreels?: { templateId: string; templateName: string; model: string };
   /** mixed sources: per scene index, the LumReels or Muse media made for it, by a key of what made it. */
@@ -245,6 +264,7 @@ export class VideoService extends EventEmitter {
     this.series = await this.readJson("series.json", []);
     this.voiceFx = await this.readJson("voice-settings.json", {});
     this.claudeQuota = await this.readJson<ClaudeQuota | undefined>("claude-quota.json", undefined);
+    if (this.deps.promptLibraryDir) this.library = await loadPromptLibrary(this.deps.promptLibraryDir, this.dataDir).catch(() => undefined);
     this.stopQuota = onQuota((q) => {
       this.claudeQuota = q;
       this.emit("change");
@@ -269,6 +289,8 @@ export class VideoService extends EventEmitter {
   private saving: Promise<void> = Promise.resolve();
 
   /** Saves one after another: the worker and a dashboard request can save at the same moment, and two writes would share a temp file name. */
+  /** awesome-opus5-5-videos, written to data/video/prompt-library.md for Claude to search. */
+  private library?: PromptLibrary;
   /** The account's Claude limits as last read on any call (company or video); kept across restarts. */
   private claudeQuota: ClaudeQuota | undefined;
   private stopQuota?: () => void;
@@ -301,6 +323,87 @@ export class VideoService extends EventEmitter {
     return known ? path.join(kind === "job" ? this.jobDir(id) : this.seriesDir(id), name) : undefined;
   }
 
+  // ---------------- reference videos and the AI-look check (rea-video) ----------------
+
+  private refsDir(): string {
+    return path.join(this.dataDir, "refs");
+  }
+
+  /** Keeps an uploaded reference video under its content hash; the same file uploaded twice is one reference. */
+  async addReference(data: Buffer, ext: string): Promise<{ id: string }> {
+    const e = ext.toLowerCase().replace(/[^a-z0-9]/g, "");
+    if (!["mp4", "mov", "webm", "m4v", "mkv"].includes(e)) throw new UserError("Video mẫu phải là mp4, mov, webm, m4v hoặc mkv.");
+    if (data.length < 10_000) throw new UserError("File video mẫu trống hoặc hỏng.");
+    const id = `${createHash("sha1").update(data).digest("hex").slice(0, 16)}.${e}`;
+    await mkdir(this.refsDir(), { recursive: true });
+    const file = path.join(this.refsDir(), id);
+    if (!(await exists(file))) await writeFile(file, data);
+    return { id };
+  }
+
+  private async referenceFile(id: string): Promise<string | undefined> {
+    if (!/^[a-f0-9]{16}\.[a-z0-9]+$/.test(id)) return undefined;
+    const file = path.join(this.refsDir(), id);
+    return (await exists(file)) ? file : undefined;
+  }
+
+  /** The reference video broken down once (kept beside it), trimmed for the prompts. */
+  private async referenceBreakdown(job: JobWithSource, signal: AbortSignal): Promise<string> {
+    const file = await this.referenceFile(job.reference!);
+    if (!file) throw new Error("file video mẫu đã bị xoá");
+    const out = `${file}.breakdown`;
+    if (!(await exists(path.join(out, "VIDEO.md")))) {
+      this.log(job, "rea-video mổ xẻ video mẫu (nhịp cắt, cấu trúc, phụ đề, âm thanh) — khoảng 1–3 phút…");
+      await this.deps.reaVideo!.decompose(file, out, { signal });
+    }
+    const brief = await referenceBrief(out);
+    this.log(job, "Đã có bản mổ xẻ video mẫu: kịch bản và kế hoạch dựng sẽ theo nhịp của nó.");
+    return brief;
+  }
+
+  /**
+   * rea-video looks at the finished render beside the queue (about a minute
+   * and a half): which shots give the AI away and why. It never blocks the
+   * video; the result shows on the review screen when ready.
+   */
+  private async aiLookCheck(job: JobWithSource): Promise<void> {
+    const rea = this.deps.reaVideo;
+    if (!rea || !job.output || job.aiLookRunning) return;
+    const dir = this.jobDir(job.id);
+    const out = path.join(dir, "ai-look");
+    job.aiLookRunning = true;
+    job.aiLookError = undefined;
+    this.emit("change");
+    try {
+      await rm(out, { recursive: true, force: true });
+      await rea.decompose(path.join(dir, job.output), out);
+      const starts: number[] = [];
+      let at = 0;
+      for (const a of job.scenes ?? []) {
+        starts.push(at);
+        at += a.durationSec;
+      }
+      const b = JSON.parse(await readFile(path.join(out, "breakdown.json"), "utf8"));
+      job.aiLook = { ...parseBreakdown(b, starts), at: now(), report: (await exists(path.join(out, "report.html"))) ? "ai-look/report.html" : undefined };
+      const worst = job.aiLook.shots.filter((s) => s.ai >= 0.75).length;
+      this.log(job, `rea-video xem bản dựng: ${worst ? `${worst} đoạn lộ AI rõ (≥ 75 %)` : "không đoạn nào lộ AI rõ"}${job.aiLook.common.length ? `; dấu hiệu chung: ${job.aiLook.common[0]}` : ""}.`);
+    } catch (e) {
+      job.aiLookError = (e as Error).message;
+      this.log(job, `⚠ rea-video không xem được bản dựng: ${job.aiLookError}`);
+    } finally {
+      job.aiLookRunning = false;
+      await this.save();
+    }
+  }
+
+  /** A file of the AI-look report (report.html and its pictures), never outside that folder. */
+  aiLookFile(id: string, rel: string): string | undefined {
+    if (!/^[\w-]+$/.test(id) || !this.jobs.some((j) => j.id === id)) return undefined;
+    const root = path.join(this.jobDir(id), "ai-look");
+    const file = path.resolve(root, rel);
+    return file.startsWith(root + path.sep) ? file : undefined;
+  }
+
   // ---------------- snapshot ----------------
 
   snapshot() {
@@ -315,6 +418,11 @@ export class VideoService extends EventEmitter {
         defaultVoice: this.deps.defaultVoice,
         lumreels: Boolean(this.deps.lumreels),
         collab: this.collabReady(),
+        hyperframes: this.hyperframesReady(),
+        styled: this.styledReady(),
+        reaVideo: Boolean(this.deps.reaVideo),
+        imageFix: Boolean(this.deps.imageFix),
+        promptLibrary: this.library?.count ?? 0,
         collabModels: this.deps.collab ? { claude: this.deps.collab.claudeModel, gemini: this.deps.collab.geminiModel } : null,
         music: this.musicCache,
         musicSources: { ai: Boolean(this.deps.music?.ai), stock: Boolean(this.deps.music?.stock) },
@@ -526,6 +634,9 @@ export class VideoService extends EventEmitter {
     sources?: string;
     music?: string;
     musicMood?: string;
+    reference?: string;
+    graphics?: string;
+    style?: string;
   }): Promise<VideoJob> {
     const topic = (input.topic ?? "").trim();
     if (topic.length < 4) throw new UserError("Nhập chủ đề cần giải thích.");
@@ -536,7 +647,12 @@ export class VideoService extends EventEmitter {
     if (music === "ai" && !this.deps.music?.ai) throw new UserError("ACE-Step chưa cấu hình (ACESTEP_DIR).");
     if (music === "openverse" && !this.deps.music?.stock) throw new UserError("Nhạc Openverse đang tắt.");
     const musicMood = typeof input.musicMood === "string" ? input.musicMood.trim().slice(0, 200) : "";
-    const controls = { audience: parseAudience(input.audience), hook: parseHook(input.hook), sources: sources || undefined, music, musicMood: musicMood || undefined };
+    const reference = typeof input.reference === "string" && input.reference.trim() ? input.reference.trim() : undefined;
+    if (reference && !(await this.referenceFile(reference))) throw new UserError("Không tìm thấy video mẫu đã tải lên — tải lại.");
+    if (reference && !this.deps.reaVideo) throw new UserError("Chưa cài rea-video nên chưa học được video mẫu (VIDEO_REA=off hoặc thiếu lệnh rea-video).");
+    const sceneGraphics = input.graphics === "hyperframes" ? ("hyperframes" as const) : undefined;
+    if (sceneGraphics && !this.hyperframesReady()) throw new UserError("HyperFrames chưa sẵn sàng (cần HYPERFRAMES_DIR, lệnh hyperframes và Claude CLI).");
+    const controls = { audience: parseAudience(input.audience), hook: parseHook(input.hook), sources: sources || undefined, music, musicMood: musicMood || undefined, reference, sceneGraphics };
     if (input.engine === "lumreels") {
       const lr = this.deps.lumreels;
       if (!lr) throw new UserError("LumReels chưa cấu hình (LUMREELS_DIR).");
@@ -557,6 +673,24 @@ export class VideoService extends EventEmitter {
         engine: "lumreels",
         lumreels: { templateId: tpl.id, templateName: tpl.name, model },
         ...controls,
+      });
+    }
+    if (input.engine === "styled") {
+      if (!this.styledReady()) throw new UserError("Phim phong cách cần Lemo-Opuscar (LEMO_OPUSCAR_DIR, đã cài phần lõi) và Claude CLI.");
+      const style = (await this.filmStyles()).find((s) => s.slug === input.style);
+      if (!style) throw new UserError("Chọn một phong cách phim.");
+      return this.addJob({
+        niche: "explainer",
+        topic,
+        format: parseFormat(input.format),
+        duration: parseDuration(input.duration, parseFormat(input.format)),
+        notes: input.notes,
+        imageSource: "ai", // unused: the film is drawn in code
+        voice: input.voice?.trim() || undefined,
+        engine: "styled",
+        styled: { slug: style.slug, name: style.name },
+        ...controls,
+        sceneGraphics: undefined,
       });
     }
     if (input.engine === "collab") {
@@ -592,7 +726,8 @@ export class VideoService extends EventEmitter {
     const topic = job.seo?.followUps?.[index];
     if (!topic) throw new UserError("Không có gợi ý chủ đề này.");
     const from = job.seo?.title ?? job.script?.title ?? job.topic;
-    const engine = job.engine === "lumreels" && !this.deps.lumreels ? "slides" : job.engine === "collab" && !this.collabReady() ? "slides" : (job.engine ?? "slides");
+    const engine =
+      (job.engine === "lumreels" && !this.deps.lumreels) || (job.engine === "collab" && !this.collabReady()) || (job.engine === "styled" && !this.styledReady()) ? "slides" : (job.engine ?? "slides");
     return this.createExplainer({
       topic,
       format: job.format,
@@ -606,6 +741,8 @@ export class VideoService extends EventEmitter {
       hook: job.hook,
       music: job.music,
       musicMood: job.musicMood,
+      graphics: job.sceneGraphics,
+      style: job.styled?.slug,
       notes: [job.notes, `Video tiếp theo sau "${from}": nếu tự nhiên, nhắc một câu về video trước ở phần mở đầu; không lặp lại nội dung đã nói.`].filter(Boolean).join("\n"),
     });
   }
@@ -1014,6 +1151,15 @@ export class VideoService extends EventEmitter {
 
   private async research(job: JobWithSource, signal: AbortSignal): Promise<void> {
     const series = job.seriesId ? this.needSeries(job.seriesId) : undefined;
+    if (job.reference && !job.referenceBrief && this.deps.reaVideo) {
+      try {
+        job.referenceBrief = await this.referenceBreakdown(job, signal);
+      } catch (e) {
+        if (signal.aborted) return;
+        this.log(job, `⚠ Không mổ xẻ được video mẫu (${(e as Error).message}) — viết như bình thường.`);
+      }
+      if (signal.aborted) return;
+    }
     if (job.sources && !job.sourceDocs && linksIn(job.sources).length) {
       this.log(job, `Đọc ${linksIn(job.sources).length} link trong tài liệu tham khảo…`);
       job.sourceDocs = await fetchSources(job.sources, this.deps.fetch);
@@ -1197,6 +1343,8 @@ export class VideoService extends EventEmitter {
   /** With YouTube or Facebook connected, the AI writes the publishing pack before the CEO watches. */
   private afterRender(job: JobWithSource, note: string): void {
     job.seoMode = undefined;
+    job.aiLook = undefined;
+    void this.aiLookCheck(job);
     if (this.publishReady()) return this.setStage(job, "seo", `${note} AI viết tiêu đề, mô tả, hashtag và ảnh bìa…`);
     this.setStage(job, "final_review", `${note} Chờ bạn xem và quyết định đăng.`);
     this.emit("finished", job);
@@ -1256,6 +1404,7 @@ export class VideoService extends EventEmitter {
 
   private async produce(job: JobWithSource, signal: AbortSignal): Promise<void> {
     if (job.engine === "lumreels") return this.produceLumreels(job, signal);
+    if (job.engine === "styled") return this.produceStyled(job, signal);
     if (job.engine === "collab") return this.produceCollab(job, signal);
     const script = job.script!;
     const series = job.seriesId ? this.needSeries(job.seriesId) : undefined;
@@ -1331,6 +1480,10 @@ export class VideoService extends EventEmitter {
         this.log(job, `Cảnh ${i + 1}: không có ảnh thật phù hợp (${(e as Error).message}) — vẽ ảnh AI.`);
       }
     }
+    if ((kind === "compare" || kind === "process") && job.sceneGraphics === "hyperframes" && this.hyperframesReady()) {
+      const hf = await this.hyperframesSceneClip(job, scene, i, seconds, dir, signal, job.imageRedo?.[i]?.note);
+      return { image: hf.image, clip: hf.clip, clipSec: hf.clipSec, clipStart: 0, rate: 1, clipFit: "contain" };
+    }
     if (kind === "compare" || kind === "process") {
       const image = await drawAi();
       if (this.deps.lumreels && job.sceneLumreels) {
@@ -1341,6 +1494,107 @@ export class VideoService extends EventEmitter {
     }
     if (kind === "motion" && this.deps.muse?.media) return this.museSceneClip(job, scene, i, dir, signal);
     return { image: await drawAi() };
+  }
+
+  styledReady(): boolean {
+    return Boolean(this.deps.styledFilm && this.deps.claude);
+  }
+
+  /** The Lemo-Opuscar styles a film can be made in (those needing an outside image generator are left out). */
+  async filmStyles(): Promise<FilmStyle[]> {
+    return this.deps.styledFilm ? listStyles(this.deps.styledFilm.lib) : [];
+  }
+
+  /**
+   * A styled film: our voice for every scene, joined into one narration with
+   * line and word timings; then Claude builds the whole film in the style
+   * (styledFilm.ts) in the job's film/ folder, which a retry continues from.
+   */
+  private async produceStyled(job: JobWithSource, signal: AbortSignal): Promise<void> {
+    const script = job.script!;
+    const dir = this.jobDir(job.id);
+    await mkdir(dir, { recursive: true });
+    const voiced: SceneAsset[] = [];
+    const errors: { scene: number; error: string }[] = [];
+    for (const [i, scene] of script.scenes.entries()) {
+      if (signal.aborted) return;
+      this.log(job, `Cảnh ${i + 1}/${script.scenes.length}: giọng đọc…`);
+      try {
+        voiced.push({ ...(await this.voiceScene(job, scene, i, dir)), image: "" });
+      } catch (err) {
+        if (signal.aborted) return;
+        errors.push({ scene: i + 1, error: `Giọng đọc: ${(err as Error).message}` });
+      }
+    }
+    this.failScenes(job, errors);
+    job.scenes = voiced;
+    const project = path.join(dir, "film");
+    await mkdir(project, { recursive: true });
+    const narration = await this.narrationFile(job.id);
+    await copyFile(narration.path, path.join(project, "narration.wav"));
+    // Line and word timings over the whole narration, so the film needs no speech recognition.
+    let at = 0;
+    const lines: { scene: number; text: string; start: number; end: number }[] = [];
+    const words: { text: string; start: number; end: number }[] = [];
+    for (const [i, a] of voiced.entries()) {
+      for (const c of a.captions) {
+        lines.push({ scene: i + 1, text: c.text, start: +(at + c.start).toFixed(3), end: +(at + c.end).toFixed(3) });
+        for (const w of c.words ?? []) words.push({ text: w.text, start: +(at + w.start).toFixed(3), end: +(at + w.end).toFixed(3) });
+      }
+      at += a.durationSec;
+    }
+    await writeFile(path.join(project, "narration.json"), JSON.stringify({ seconds: +at.toFixed(3), lines, words }, null, 1));
+    const style = (await this.filmStyles()).find((s) => s.slug === job.styled?.slug);
+    if (!style) throw new Error(`Không còn phong cách "${job.styled?.name}" trong Lemo-Opuscar.`);
+    this.log(job, `Claude dựng phim phong cách "${style.name}" bằng code (vẽ, nhạc, phụ đề) — thường 30–90 phút, tốn nhiều hạn mức Claude…`);
+    const film = await buildStyledFilm(this.deps.claude!, { lib: this.deps.styledFilm!.lib, style, project, script, format: job.format, seconds: at, library: this.library, model: this.deps.styledFilm!.model }, signal);
+    if (signal.aborted) return;
+    const name = `film-${hash(String(Date.now()))}.mp4`; // a new name per build, so the browser never shows a cached old cut
+    await copyFile(film, path.join(dir, name));
+    job.output = name;
+    const sec = (await this.clipTools().duration(path.join(dir, name))) ?? at;
+    job.thumbnail = (await this.frameAt(path.join(dir, name), path.join(dir, `thumb-${name}.png`), sec * 0.3)) ? `thumb-${name}.png` : undefined;
+    job.thumbFrame = job.thumbnail;
+    this.afterRender(job, `Phim phong cách "${style.name}" đã xong (${Math.round(sec)} giây).`);
+  }
+
+  hyperframesReady(): boolean {
+    return Boolean(this.deps.hyperframes && this.deps.claude);
+  }
+
+  /**
+   * A compare/process scene as HyperFrames motion graphics written by Claude
+   * (hyperframes.ts), kept under a key of what it shows; a still frame of it
+   * stands for the scene in the picture review and the thumbnail.
+   */
+  private async hyperframesSceneClip(job: JobWithSource, scene: Script["scenes"][number], i: number, seconds: number, dir: string, signal: AbortSignal, note?: string): Promise<{ image: string; clip: string; clipSec: number }> {
+    const sec = Math.ceil((seconds + 0.6) * 10) / 10;
+    const key = hash("hf", job.format, String(sec), scene.lines.map((l) => l.text).join(" "), scene.onScreenText ?? "", JSON.stringify(scene.graphic ?? null), note ?? "");
+    const media = (job.sceneMedia ??= {});
+    const cur = media[i]?.key === key ? media[i] : (media[i] = { key });
+    if (!cur.clip || !(await exists(path.join(dir, cur.clip)))) {
+      const clip = `hf-scene-${i + 1}-${key}.mp4`;
+      this.log(job, `Cảnh ${i + 1}: Claude dựng sơ đồ bằng HyperFrames (${sec} giây) — vài phút…`);
+      await renderHyperframesScene(
+        this.deps.claude!,
+        { scene: i + 1, seconds: sec, format: job.format, kind: scene.kind ?? "process", narration: scene.lines.map((l) => l.text).join(" "), onScreenText: scene.onScreenText, graphic: scene.graphic, visual: scene.visual, videoTitle: job.script?.title ?? job.topic ?? "", note },
+        path.join(dir, `hf-scene-${i + 1}`),
+        path.join(dir, clip),
+        { ...this.deps.hyperframes!, library: this.library },
+        signal,
+      );
+      cur.clip = clip;
+      cur.image = undefined;
+      await this.save();
+    }
+    const clipSec = (await this.clipTools().duration(path.join(dir, cur.clip))) ?? sec;
+    if (!cur.image || !(await exists(path.join(dir, cur.image)))) {
+      const still = cur.clip.replace(/\.mp4$/, ".png");
+      if (await this.frameAt(path.join(dir, cur.clip), path.join(dir, still), Math.min(clipSec - 0.2, Math.max(1, clipSec * 0.6)))) cur.image = still;
+    }
+    if (!cur.image) throw new Error("không lấy được khung hình của sơ đồ HyperFrames");
+    this.log(job, `Cảnh ${i + 1}: xong sơ đồ HyperFrames (${clipSec.toFixed(1)} giây).`);
+    return { image: cur.image, clip: cur.clip, clipSec };
   }
 
   /** A compare/process scene as a short LumReels clip; the LumReels job is kept so a retry follows it instead of starting over. */
@@ -1458,10 +1712,51 @@ export class VideoService extends EventEmitter {
         break;
       }
     }
-    job.imageChecks = todo.filter(({ a }) => seen[a.image]).map(({ a, i }) => ({ scene: i + 1, ...seen[a.image] }));
+    await this.paintOutText(job, todo, seen, signal);
+    if (signal.aborted) return [];
+    job.imageChecks = todo.filter(({ a }) => seen[a.image]).map(({ a, i }) => ({ scene: i + 1, ok: seen[a.image].ok, note: seen[a.image].note }));
     const flagged = job.imageChecks.filter((c) => !c.ok);
     if (fresh.length) this.log(job, flagged.length ? `⚠ ${flagged.length} ảnh có chữ/số: cảnh ${flagged.map((c) => c.scene).join(", ")}.` : "Không ảnh nào có chữ/số.");
     return flagged;
+  }
+
+  /**
+   * Text the check located is painted out with LaMa and the picture checked
+   * again; when it comes back clean the scene uses the cleaned copy, so the
+   * CEO is not asked to wait for a new drawing. Pictures still flagged go
+   * to the review as before.
+   */
+  private async paintOutText(job: JobWithSource, todo: { a: SceneAsset; i: number }[], seen: Record<string, TextVerdict>, signal: AbortSignal): Promise<void> {
+    const fix = this.deps.imageFix;
+    const check = this.deps.textCheck;
+    if (!fix || !check) return;
+    const dir = this.jobDir(job.id);
+    for (const item of todo) {
+      const v = seen[item.a.image];
+      if (!v || v.ok || !v.boxes?.length || signal.aborted) continue;
+      const clean = `clean-${item.a.image.replace(/\.[a-z0-9]+$/i, "")}.png`;
+      try {
+        if (!(await exists(path.join(dir, clean)))) {
+          this.log(job, `Cảnh ${item.i + 1}: LaMa xoá ${v.boxes.length} vùng chữ/logo…`);
+          await fix.inpaint(path.join(dir, item.a.image), path.join(dir, clean), v.boxes, signal);
+        }
+        seen[clean] ??= await check(path.join(dir, clean));
+      } catch (e) {
+        if (signal.aborted) return;
+        this.log(job, `⚠ Cảnh ${item.i + 1}: không xoá được chữ (${(e as Error).message}).`);
+        continue;
+      }
+      if (!seen[clean].ok) {
+        this.log(job, `Cảnh ${item.i + 1}: xoá xong vẫn còn chữ — để bạn quyết định.`);
+        continue;
+      }
+      const old = item.a.image;
+      item.a.image = clean;
+      job.scenes![item.i] = { ...job.scenes![item.i], image: clean };
+      const sc = job.collab?.scenes[item.i];
+      if (sc?.image === old) sc.image = clean;
+      this.log(job, `Cảnh ${item.i + 1}: đã tự xoá chữ/logo khỏi ảnh (LaMa), Gemini kiểm lại sạch.`);
+    }
   }
 
   private async renderJob(job: JobWithSource, signal: AbortSignal): Promise<void> {
@@ -1490,6 +1785,8 @@ export class VideoService extends EventEmitter {
       return { ...a, shots: normalizeShots(shots, a.durationSec, clipsOf(a), { format: job.format, breaks: speechBreaks(a.captions) }) };
     });
     const scenes = job.scenes;
+    const hd = await this.sharpen(job, signal);
+    if (signal.aborted) return false;
     const sfx = "sfx-whoosh.wav";
     if (!(await exists(path.join(dir, sfx)))) await writeFile(path.join(dir, sfx), whooshWav());
     const music = await this.musicFor(job, signal);
@@ -1503,11 +1800,12 @@ export class VideoService extends EventEmitter {
       this.jobDir(job.id),
       {
         format: job.format,
-        fps: 30,
+        // Muse clips are 24 fps: a 30 fps render repeats every fourth frame, a judder rea-video flags as AI.
+        fps: job.engine === "collab" ? 24 : 30,
         title: script.title,
         thumbnailText: job.collab?.edit?.thumbnail.text ?? script.thumbnailText,
         thumbnailScene: job.collab?.edit ? job.collab.edit.thumbnail.scene - 1 : 0,
-        scenes: scenes.map((a, i) => ({ ...a, onScreenText: job.collab?.edit ? job.collab.edit.scenes[i]?.onScreenText : script.scenes[i]?.onScreenText })),
+        scenes: scenes.map((a, i) => ({ ...a, image: hd.get(a.image) ?? a.image, onScreenText: job.collab?.edit ? job.collab.edit.scenes[i]?.onScreenText : script.scenes[i]?.onScreenText })),
         music: music ? { file: music.file, volume: MUSIC_VOLUME } : undefined,
         sfx,
       },
@@ -1524,6 +1822,37 @@ export class VideoService extends EventEmitter {
     job.output = path.basename(video);
     job.thumbnail = path.basename(thumbnail);
     return true;
+  }
+
+  /**
+   * Pictures too small for the closest crop (zoom 1.6) are sharpened once
+   * with Real-ESRGAN; the render uses the sharp copy, the job keeps the
+   * original name (checks and reviews stay keyed on it).
+   */
+  private async sharpen(job: JobWithSource, signal: AbortSignal): Promise<Map<string, string>> {
+    const fix = this.deps.imageFix;
+    const out = new Map<string, string>();
+    if (!fix) return out;
+    const dir = this.jobDir(job.id);
+    const width = { short: 1080, square: 1080, long: 1920 }[job.format] * 1.6;
+    const todo: [string, string][] = [];
+    for (const a of job.scenes ?? []) {
+      if (a.graphic || a.clipFit === "contain" || !a.image || out.has(a.image)) continue;
+      const hd = `hd-${a.image.replace(/\.[a-z0-9]+$/i, "")}.png`;
+      out.set(a.image, hd);
+      if (!(await exists(path.join(dir, hd)))) todo.push([path.join(dir, a.image), path.join(dir, hd)]);
+    }
+    if (!todo.length) return out;
+    this.log(job, `Real-ESRGAN làm nét ${todo.length} ảnh cho khung cận…`);
+    try {
+      const n = await fix.upscaleMany(todo, width, signal);
+      this.log(job, n ? `Đã làm nét ${n} ảnh nhỏ hơn khung cận.` : "Ảnh đã đủ nét, giữ nguyên.");
+    } catch (e) {
+      if (signal.aborted) return out;
+      this.log(job, `⚠ Không làm nét được ảnh (${(e as Error).message}) — dựng bằng ảnh gốc.`);
+      for (const [src] of todo) out.delete(path.basename(src));
+    }
+    return out;
   }
 
   /** Tracks in the music folder (licensed by the CEO), with the first line of a `<track>.license.txt` beside each. */
@@ -1940,10 +2269,13 @@ export class VideoService extends EventEmitter {
     });
     const missing: number[] = [];
     const kept: { scene: number; error: string }[] = [];
+    // Compare/process scenes become HyperFrames motion graphics when asked: Claude builds them while Muse draws the rest.
+    const asGraphic = (i: number) => job.sceneGraphics === "hyperframes" && this.hyperframesReady() && ["compare", "process"].includes(script.scenes[i].kind ?? "");
+    const graphics: number[] = [];
     for (const [i, sc] of state.scenes.entries()) {
-      if (!(sc.redo || !sc.image || !(await exists(path.join(dir, sc.image))))) continue;
+      if (!(sc.redo || !sc.image || !(await exists(path.join(dir, sc.image))) || Boolean(sc.graphic) !== asGraphic(i))) continue;
       const old = skip(i);
-      old ? kept.push(old) : missing.push(i);
+      old ? kept.push(old) : asGraphic(i) ? graphics.push(i) : missing.push(i);
     }
     const toWrite = missing.filter((i) => !state.scenes[i].request || state.scenes[i].redo);
     if (toWrite.length) {
@@ -1959,6 +2291,20 @@ export class VideoService extends EventEmitter {
     // Continuity: the first scene showing a recurring subject is drawn first; later scenes get its picture as a reference.
     const anchorOf = (id: string) => state.scenes.findIndex((x) => x.uses?.includes(id));
     const isAnchor = (i: number) => (state.scenes[i].uses ?? []).some((id) => anchorOf(id) === i);
+    const graphicErrors: { scene: number; error: string }[] = [];
+    const building = (async () => {
+      for (const i of graphics) {
+        if (signal.aborted) return;
+        const sc = state.scenes[i];
+        try {
+          const hf = await this.hyperframesSceneClip(job, script.scenes[i], i, voiced[i].durationSec, dir, signal, sc.redo);
+          Object.assign(sc, { image: hf.image, clip: hf.clip, clipSec: hf.clipSec, clipKey: hf.image, parts: [hf.clip], clipLens: [hf.clipSec], motions: [], motion: undefined, graphic: true, redo: undefined });
+          await this.save();
+        } catch (e) {
+          if (!signal.aborted) graphicErrors.push({ scene: i + 1, error: `Sơ đồ HyperFrames: ${(e as Error).message}` });
+        }
+      }
+    })();
     let drawn = 0;
     const draw = async (i: number) => {
       const sc = state.scenes[i];
@@ -1973,6 +2319,7 @@ export class VideoService extends EventEmitter {
       const prompt = museImagePrompt(this.clean(job, sc.request!), state.style, job.format, items);
       sc.image = await this.museFile(job, "image", prompt, `muse-img-${hash(prompt, String(Date.now()))}`, signal, files);
       sc.redo = undefined;
+      sc.graphic = undefined;
       sc.clip = sc.clipKey = sc.motion = undefined;
       this.log(job, `Xong ảnh cảnh ${i + 1} (${++drawn}/${missing.length}).`);
       await this.save();
@@ -1980,9 +2327,13 @@ export class VideoService extends EventEmitter {
     const drawErrors = [...(await this.eachMuse(job, missing.filter(isAnchor), signal, draw))];
     if (signal.aborted) return;
     drawErrors.push(...(await this.eachMuse(job, missing.filter((i) => !isAnchor(i)), signal, draw)));
+    await building;
     if (signal.aborted) return;
-    this.failScenes(job, [...kept, ...drawErrors]);
-    job.scenes = voiced.map((v, i) => ({ ...v, image: state.scenes[i].image! }));
+    this.failScenes(job, [...kept, ...drawErrors, ...graphicErrors]);
+    job.scenes = voiced.map((v, i) => {
+      const sc = state.scenes[i];
+      return sc.graphic ? { ...v, image: sc.image!, clip: sc.clip, clipSec: sc.clipSec, clipStart: 0, rate: 1, clipFit: "contain" as const } : { ...v, image: sc.image! };
+    });
     await this.checkImages(job, signal);
     if (signal.aborted) return;
     this.setStage(job, "image_review", `Muse đã vẽ xong ${script.scenes.length} ảnh${missing.length < script.scenes.length ? ` (vẽ mới ${missing.length})` : ""}. Chờ bạn duyệt ảnh.`);
@@ -2094,6 +2445,8 @@ export class VideoService extends EventEmitter {
     job.scenes = job.scenes!.map((a, i) => {
       const { onScreenText: _ost, ...cut } = plan.scenes[i];
       const clips = this.sceneClips(job, i).map(({ file, sec, bad }) => ({ file, sec, bad }));
+      // A HyperFrames diagram plays whole: no crops, no windows, whatever the plan says.
+      if (state.scenes[i]?.graphic) return { ...a, ...cut, clip: clips[0]?.file, clipSec: clips[0]?.sec, clips, shots: undefined, clipStart: 0, rate: 1, clipFit: "contain" as const };
       return { ...a, clip: clips[0]?.file, clipSec: clips[0]?.sec, clips, ...cut };
     });
   }

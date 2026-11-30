@@ -9,12 +9,14 @@ import type { VideoDuration, VideoFormat, VideoStage } from "./types.js";
  * rough defaults until there is some.
  */
 
-export type Engine = "slides" | "lumreels" | "collab";
+export type Engine = "slides" | "lumreels" | "collab" | "styled";
 
 export const FLOW: Record<Engine, VideoStage[]> = {
   slides: ["researching", "writing", "script_review", "producing", "rendering", "seo", "final_review", "publishing", "published"],
   collab: ["researching", "writing", "script_review", "producing", "image_review", "animating", "editing", "rendering", "polishing", "seo", "final_review", "publishing", "published"],
   lumreels: ["researching", "writing", "script_review", "producing", "seo", "final_review", "publishing", "published"],
+  // Lemo-Opuscar: the voice, then Claude builds the whole film in the producing stage.
+  styled: ["researching", "writing", "script_review", "producing", "seo", "final_review", "publishing", "published"],
 };
 
 const GATES: VideoStage[] = ["script_review", "image_review", "final_review", "published"];
@@ -44,7 +46,7 @@ export interface Eta {
 
 const engineOf = (j: EtaJob): Engine => j.engine ?? "slides";
 const scenesOf = (j: EtaJob) => j.script?.scenes.length || SCENES_GUESS[durationOf(j)];
-const perScene = (j: EtaJob, s: VideoStage) => PER_SCENE.includes(s) && !(s === "producing" && engineOf(j) === "lumreels");
+const perScene = (j: EtaJob, s: VideoStage) => PER_SCENE.includes(s) && !(s === "producing" && (engineOf(j) === "lumreels" || engineOf(j) === "styled"));
 
 function fallback(j: EtaJob, stage: VideoStage, parallel: number): number {
   const e = engineOf(j);
@@ -57,6 +59,7 @@ function fallback(j: EtaJob, stage: VideoStage, parallel: number): number {
       return e === "collab" ? 540 : 100;
     case "producing":
       if (e === "lumreels") return 480;
+      if (e === "styled") return 3600;
       if (e === "collab") return 15 * n + batches * 120;
       return n * (j.imageSource === "stock" ? 12 : 40);
     case "animating":

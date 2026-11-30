@@ -1,3 +1,4 @@
+import type { AiLookReport } from "./aiLook.js";
 /** Data model of the Auto Video tab. Plain JSON: it is stored in data/video/ and sent to the dashboard as-is. */
 
 export type Niche = "explainer" | "series";
@@ -252,6 +253,15 @@ export interface VideoJob {
   stageLog?: { stage: VideoStage; at: string }[];
   /** Scenes done in the current per-scene stage. */
   work?: { done: number; total: number };
+  /** rea-video's look at the finished render: which shots give the AI away, and why. */
+  aiLook?: AiLookReport;
+  /** The AI-look check is running (it runs beside the queue once the video is ready). */
+  aiLookRunning?: boolean;
+  aiLookError?: string;
+  /** A reference video the CEO uploaded (id in data/video/refs): its pacing and structure guide the script and the cut. */
+  reference?: string;
+  /** rea-video's breakdown of the reference, trimmed for prompts. */
+  referenceBrief?: string;
   /** Claude tokens spent on this video, all runs and retries included (Gemini and Muse are not counted). */
   claudeUsage?: ClaudeUsage;
   /** Scenes that failed in the last run (1-based), each retryable on its own. */

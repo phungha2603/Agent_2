@@ -92,7 +92,22 @@ export function briefControls(job: VideoJob, part: "research" | "script" | "revi
         : `The owner gave reference material (below). Build on it first: prefer its facts, numbers and wording over your memory; do not add claims it does not support unless they are well-established, and say so when they are. If something in it looks wrong, point it out instead of repeating it.\n${src}`,
     );
   }
+  if (job.referenceBrief && part !== "research") out.push(referenceBlock(job.referenceBrief, part === "review" ? "review" : "write"));
   return out.length ? `--- Owner's controls ---\n${out.join("\n")}\n` : "";
+}
+
+/**
+ * A video the owner likes, broken down by rea-video: follow its form —
+ * hook, pacing, shot length, structure, caption and text style, where sound
+ * lands — never its content, facts or wording.
+ */
+export function referenceBlock(brief: string, use: "write" | "review" | "edit"): string {
+  const how = {
+    write: "Write this video in the same form: how fast it opens and what the hook does, how long the lines and scenes are, the order of its beats (hook → context → proof → turn → payoff…), how often something changes. Take none of its subject, facts, names or wording.",
+    review: "Check that the script follows the form of this reference (hook, pace, structure) without copying any of its content.",
+    edit: "Cut this video to the rhythm of the reference: similar shot lengths and cut frequency, where text appears and how long it stays, where a pause or a punch-in lands. Our pictures and facts stay our own.",
+  }[use];
+  return `The owner gave a reference video they want this one to feel like. Its breakdown (by rea-video, English):\n=== Reference video ===\n${brief}\n=== End of reference video ===\n${how}`;
 }
 
 function sourceBlock(job: VideoJob): string {

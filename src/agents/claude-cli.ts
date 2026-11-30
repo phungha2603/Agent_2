@@ -122,8 +122,13 @@ export function createClaudeCliAgent(
     tools: string;
     maxTurns?: number;
     model?: string;
+    permit?: boolean;
+    timeoutMs?: number;
   }
-  const turnArgs = (call: CallSetup) => (lean && call.tools && call.maxTurns ? ["--max-turns", String(call.maxTurns)] : []);
+  const turnArgs = (call: CallSetup) => [
+    ...(lean && call.tools && call.maxTurns ? ["--max-turns", String(call.maxTurns)] : []),
+    ...(call.permit && call.tools && call.tools !== "default" ? ["--allowedTools", call.tools] : []),
+  ];
 
   async function runStreaming(input: string, call: CallSetup, onChunk?: (t: string) => void, signal?: AbortSignal): Promise<{ text: string; usage?: Usage }> {
     const lines = new LineDecoder();
@@ -152,7 +157,7 @@ export function createClaudeCliAgent(
       ["-p", "--output-format", "stream-json", "--verbose", "--include-partial-messages", ...modelArgs(call), ...leanArgs(call.tools), ...turnArgs(call)],
       input,
       call.cwd,
-      timeoutMs,
+      call.timeoutMs ?? timeoutMs,
       (chunk) => lines.push(chunk).forEach(handle),
       signal,
     );
@@ -169,7 +174,7 @@ export function createClaudeCliAgent(
   }
 
   async function runPlain(input: string, call: CallSetup, onChunk?: (t: string) => void, signal?: AbortSignal): Promise<{ text: string; usage?: Usage }> {
-    const proc = await runCli(bin, ["-p", ...modelArgs(call), ...leanArgs(call.tools), ...turnArgs(call)], input, call.cwd, timeoutMs, undefined, signal);
+    const proc = await runCli(bin, ["-p", ...modelArgs(call), ...leanArgs(call.tools), ...turnArgs(call)], input, call.cwd, call.timeoutMs ?? timeoutMs, undefined, signal);
     if (proc.code !== 0) {
       if (call.maxTurns && /max(imum)?[ _-]?turns/i.test(`${proc.stdout}\n${proc.stderr}`)) {
         throw new MaxTurnsReached(`claude CLI used up its ${call.maxTurns} turns before answering`);
@@ -191,7 +196,14 @@ export function createClaudeCliAgent(
       // names it, else the configured default.
       const input = `${prompt}\n\n${formatContext(context)}`;
       const signal = sendOpts?.signal;
-      const call: CallSetup = { cwd: sendOpts?.cwd ?? opts.cwd, tools: sendOpts?.tools ?? toolsSetting, maxTurns: sendOpts?.maxTurns, model: sendOpts?.model };
+      const call: CallSetup = {
+        cwd: sendOpts?.cwd ?? opts.cwd,
+        tools: sendOpts?.tools ?? toolsSetting,
+        maxTurns: sendOpts?.maxTurns,
+        model: sendOpts?.model,
+        permit: sendOpts?.permitTools,
+        timeoutMs: sendOpts?.timeoutSec ? sendOpts.timeoutSec * 1000 : undefined,
+      };
       const attempt = async (): Promise<{ text: string; usage?: Usage }> => {
         if (!streaming) return runPlain(input, call, sendOpts?.onChunk, signal);
         try {

@@ -295,6 +295,7 @@ app.get("/api/nav-badges", route(async (_req, res) => {
 app.get("/api/video", (_req, res) => res.json(video.snapshot()));
 app.get("/api/video/voices", route(async (_req, res) => res.json(await video.voices())));
 app.get("/api/video/music", route(async (_req, res) => res.json(await video.musicTracks())));
+app.get("/api/video/styles", route(async (_req, res) => res.json(await video.filmStyles())));
 app.get("/api/video/file/:kind/:id/:name", (req, res) => {
   const kind = req.params.kind === "series" ? "series" : "job";
   const file = video.filePath(kind, req.params.id, req.params.name);
@@ -311,6 +312,16 @@ app.get("/api/video/lumreels/thumb/:id", route(async (req, res) => {
 app.post("/api/video/voices", express.raw({ type: () => true, limit: "20mb" }), route(async (req, res) => {
   ok(res, await video.addVoice(String(req.query.name ?? ""), req.body as Buffer, String(req.query.ext ?? "").toLowerCase()));
 }));
+// A reference video for "make it feel like this one" (rea-video breaks it down when the job starts).
+app.post("/api/video/refs", express.raw({ type: () => true, limit: "400mb" }), route(async (req, res) => {
+  ok(res, await video.addReference(req.body as Buffer, String(req.query.ext ?? "")));
+}));
+// rea-video's report on a render, with its pictures.
+app.get(/^\/api\/video\/jobs\/([\w-]+)\/ai-look\/(.+)$/, (req, res) => {
+  const file = video.aiLookFile(req.params[0], decodeURIComponent(req.params[1]));
+  if (!file) return res.status(404).end();
+  res.sendFile(file, (err) => err && !res.headersSent && res.status(404).end());
+});
 app.post("/api/video/voices/remove", route(async (req, res) => ok(res, await video.removeVoice(String(req.body?.name ?? "")))));
 app.post("/api/video/voices/fx", route(async (req, res) => ok(res, { fx: await video.setVoiceFx(String(req.body?.name ?? ""), req.body ?? {}) })));
 app.get("/api/video/voices/preview", route(async (req, res) => res.sendFile(await video.previewVoice(String(req.query.name ?? "")))));

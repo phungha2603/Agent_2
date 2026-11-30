@@ -1587,3 +1587,7 @@ body.vid-noscroll { overflow: hidden; }
 #vid-review-backdrop, #vid-settings-backdrop { z-index: 55; }
 .vid-rv-side .decision-row { flex-wrap: wrap; }
 #vid-config { display: block; }
+.vid-ailook { border: 1px solid var(--card-border); border-left: 3px solid #a855f7; border-radius: 6px; padding: 8px 10px; display: flex; flex-direction: column; gap: 6px; max-width: 100%; }
+.vid-ailook-list { display: flex; flex-direction: column; gap: 4px; }
+.vid-ai-pill { font-size: 11px; padding: 1px 6px; border-radius: 9px; background: color-mix(in srgb, #a855f7 18%, transparent); color: #c084fc; }
+.vid-ai-pill.hot { background: color-mix(in srgb, #ef4444 20%, transparent); color: #f87171; }

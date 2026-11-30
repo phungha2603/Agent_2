@@ -63,6 +63,14 @@ export interface SendOptions {
    * context — the reason a ~4k-token prompt cost ~286k input tokens.
    */
   maxTurns?: number;
+  /**
+   * Claude CLI: run the listed `tools` without asking (--allowedTools), for
+   * unattended work in a folder of its own (rendering a scene, building a
+   * film). Never for a call that works in a project the CEO cares about.
+   */
+  permitTools?: boolean;
+  /** Claude CLI: this call's own time limit, for long builds; unset = the agent's setting. */
+  timeoutSec?: number;
   /** Model for this call only (Claude, Gemini); unset = the agent's configured model. */
   model?: string;
 }

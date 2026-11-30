@@ -1,7 +1,7 @@
 import type { Agent } from "../../types.js";
 import { MOTION_REALISM, REALISM_AVOID, REALISM_GUIDE, REALISM_STYLE_VI } from "./realism.js";
 import { SHOT_SEC, autoShots, normalizeShots } from "./shots.js";
-import { briefControls } from "./brief.js";
+import { briefControls, referenceBlock } from "./brief.js";
 import { lengthOf, extractJson, parseScript, researchPrompt, scriptPrompt } from "./script.js";
 import type { ClipFlag, Script, Shot, VideoFormat, VideoJob } from "./types.js";
 
@@ -52,6 +52,8 @@ export interface CollabScene {
   clipLens?: number[];
   /** Per part: stretches where the text check saw letters, numbers or logos. */
   clipFlags?: ClipFlag[][];
+  /** A compare/process scene drawn as HyperFrames motion graphics instead of a Muse picture: one clip, never cut up. */
+  graphic?: boolean;
   /** Per clip: still almost motionless after one remake, so the cut uses it sparingly. */
   clipStill?: boolean[];
   /** Hash of the picture and motions the clip was made from. */
@@ -475,6 +477,7 @@ export function editPlanPrompt(job: VideoJob, script: Script, scenes: EditScene[
   return `EDIT PLAN: You are the editor who finishes a Vietnamese explainer video. You have, per scene: the narration (already recorded, its length fixed), the approved picture, and the clips Muse made from it (measured lengths and camera moves below). You cut each scene into short shots of clip windows and picture crops.
 Title: ${script.title}
 Format: ${ASPECT[job.format]}
+${job.referenceBrief ? `${referenceBlock(job.referenceBrief, "edit")}\n` : ""}
 --- Scenes ---
 ${scenes.map((s, i) => sceneLine(script, s, i)).join("\n")}
 
