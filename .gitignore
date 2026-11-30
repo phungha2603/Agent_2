@@ -6,3 +6,4 @@ data/visual/*.png
 data/dashboard.json
 data/workspaces/
 data/video/
+.DS_Store
