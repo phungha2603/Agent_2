@@ -11,6 +11,7 @@ import { createMockAgent } from "./agents/mock.js";
 import { createAntigravityRunner, type StrongGemini } from "./agents/antigravity.js";
 import { createGeminiAgent } from "./agents/gemini.js";
 import { createGeminiWebImages, type GeminiWebImages } from "./integrations/video/geminiWeb.js";
+import { videoModelMap } from "./integrations/video/modelMap.js";
 import { createGeminiImageGenerator } from "./agents/geminiImage.js";
 import { createClaudeAgent } from "./agents/claude.js";
 import { createClaudeCliAgent } from "./agents/claude-cli.js";
@@ -21,7 +22,7 @@ import type { SchedulerSettings } from "./orchestrator/scheduler.js";
 import type { Price } from "./agents/limited.js";
 import type { Agent } from "./types.js";
 import type { VideoDeps } from "./integrations/video/service.js";
-import { createGeminiImages, createMfluxImages, createMockImages, createMockTts, createOpenverseImages, createVieneuTts } from "./integrations/video/providers.js";
+import { createMockTts, createVieneuTts } from "./integrations/video/providers.js";
 import { createPublisher } from "./integrations/video/publish.js";
 import { createRemotionRenderer } from "./integrations/video/render.js";
 import { createGeminiTextCheck } from "./integrations/video/textCheck.js";
@@ -324,30 +325,13 @@ export function buildVideoDeps(muse?: MuseAgent): VideoDeps {
         })
       : createMockTts();
 
-  const aiKind = (process.env.VIDEO_IMAGES ?? "mock").toLowerCase();
-  const ai =
-    aiKind === "mflux"
-      ? createMfluxImages({
-          python: process.env.MFLUX_PYTHON || path.join(os.homedir(), ".local/share/uv/tools/mflux/bin/python"),
-          script: fileURLToPath(new URL("./integrations/video/mflux_worker.py", import.meta.url)),
-          quantize: num("MFLUX_QUANTIZE", 8),
-          steps: num("MFLUX_STEPS", 4),
-        })
-      : aiKind === "gemini"
-        ? createGeminiImages({ apiKeys: geminiApiKeys(), model: process.env.GEMINI_IMAGE_MODEL })
-        : aiKind === "none"
-          ? undefined
-          : createMockImages();
-  // Openverse needs no key; VIDEO_STOCK=none turns real photos off.
-  const stock = process.env.VIDEO_STOCK === "none" ? undefined : createOpenverseImages();
-
   const ytId = process.env.YOUTUBE_CLIENT_ID;
   const ytSecret = process.env.YOUTUBE_CLIENT_SECRET;
   const fbPage = process.env.FACEBOOK_PAGE_ID;
   const fbToken = process.env.FACEBOOK_PAGE_TOKEN;
   const privacy = process.env.VIDEO_DEFAULT_PRIVACY;
 
-  return {
+  const deps: VideoDeps = {
     dataDir,
     gemini,
     endGeminiSession: gemini && geminiStrong() ? (session) => geminiStrong()!.end(session) : undefined,
@@ -356,14 +340,12 @@ export function buildVideoDeps(muse?: MuseAgent): VideoDeps {
     geminiWebPauseMin: num("GEMINI_WEB_PAUSE_MIN", 30),
     claude,
     tts,
-    images: { ai, stock },
     renderer: createRemotionRenderer(),
     publisher: createPublisher({
       youtube: ytId && ytSecret ? { clientId: ytId, clientSecret: ytSecret, tokenFile: youtubeTokenFile() } : undefined,
       facebook: fbPage && fbToken ? { pageId: fbPage, pageToken: fbToken, graphVersion: process.env.FACEBOOK_GRAPH_VERSION || undefined } : undefined,
     }),
     defaultVoice: process.env.VIDEO_VOICE || (ttsKind === "vieneu" ? "Hải Đăng" : "mock-female"),
-    explainerStyle: process.env.VIDEO_EXPLAINER_STYLE || undefined,
     defaultPrivacy: privacy === "public" || privacy === "unlisted" ? privacy : "private",
     lumreels:
       process.env.LUMREELS_DIR || process.env.LUMREELS_URL
@@ -413,6 +395,25 @@ export function buildVideoDeps(muse?: MuseAgent): VideoDeps {
       claudeSeesImages: claudeProvider() === "cli",
     },
   };
+  const geminiWebModel = deps.geminiWeb ? (process.env.GEMINI_WEB_MODEL || process.env.GEMINI_MODEL_STRONG)?.trim() : undefined;
+  deps.models = videoModelMap({
+    geminiLight: gemini ? process.env.VIDEO_GEMINI_MODEL || process.env.GEMINI_MODEL || "gemini-2.5-pro" : undefined,
+    geminiStrong: gemini ? geminiStrong()?.model : undefined,
+    geminiWeb: geminiWebModel,
+    collab: gemini && claude && deps.muse ? { claude: deps.collab!.claudeModel, gemini: deps.collab!.geminiModel } : undefined,
+    claude: claude ? process.env.VIDEO_CLAUDE_MODEL || process.env.CLAUDE_MODEL || "" : undefined,
+    claudeVia: claudeProvider() === "api" ? "api" : "cli",
+    muse: Boolean(deps.muse),
+    textCheck: deps.textCheck ? process.env.VIDEO_IMAGE_CHECK_MODEL || process.env.GEMINI_MODEL || "gemini-3.5-flash-lite" : undefined,
+    tts: ttsKind,
+    music: { ai: Boolean(deps.music?.ai), stock: Boolean(deps.music?.stock) },
+    imageFix: Boolean(deps.imageFix),
+    rea: deps.reaVideo ? { vlm: process.env.VIDEO_REA_VLM === "on", model: process.env.VIDEO_REA_MODEL || process.env.VIDEO_IMAGE_CHECK_MODEL || undefined } : undefined,
+    hyperframes: deps.hyperframes?.model,
+    styled: deps.styledFilm?.model,
+    lumreels: deps.lumreels ? deps.lumreelsModel : undefined,
+  });
+  return deps;
 }
 
 /** The first of these folders that has `marker` inside. */

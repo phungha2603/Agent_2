@@ -47,7 +47,7 @@ export function createAcestepMusic(opts: { baseUrl?: string; dir?: string; start
   const f = opts.fetchImpl ?? fetch;
   let child: ChildProcess | null = null;
   let starting: Promise<void> | null = null;
-  // One piece at a time: the GPU is shared with FLUX and VieNeu.
+  // One piece at a time: the GPU is shared with VieNeu.
   let chain: Promise<unknown> = Promise.resolve();
 
   const healthy = () => f(`${base}/health`, { signal: AbortSignal.timeout(2000) }).then((r) => r.ok, () => false);

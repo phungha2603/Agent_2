@@ -94,7 +94,7 @@ ${issues.length ? `--- Problems the checker found (all must be fixed) ---\n${iss
 Tasks:
 1. Find the drop-off points: a stretch of more than ~5 s without a new fact, a surprise or a change; a slow setup; a definition before an example; a line that only repeats.
 2. Fix them in the script itself: tighten or cut lines, bring the most surprising fact earlier, add a concrete everyday example, break long sentences, add a short onScreenText where the eye needs a change.
-3. Keep every fact as the brief has it: no new claims, numbers or names. Keep the length within ±10 %, the scene order, the "music" line as it is, and each scene's "kind", "visual", "search" and "graphic" unless you merge or remove that scene.
+3. Keep every fact as the brief has it: no new claims, numbers or names. Keep the length within ±10 %, the scene order, the "music" line as it is, and each scene's "kind" and "visual" unless you merge or remove that scene.
 Rules:
 ${HOOK_RULE}
 ${SPOKEN_RULES}
@@ -198,27 +198,19 @@ export function scriptPrompt(opts: {
   job: VideoJob;
   series?: Series;
   brief: string;
-  imageSource: "ai" | "stock" | "mixed";
   previousScript?: Script;
   /** Extra section before the rules (the collab engine's reviewers' notes). */
   extra?: string;
 }): string {
-  const { job, series, brief, imageSource } = opts;
+  const { job, series, brief } = opts;
   const speakers = series ? `"narrator" or exactly one of: ${series.characters.map((c) => JSON.stringify(c.name)).join(", ")}` : `always "narrator"`;
-  const visual =
-    imageSource === "stock"
-      ? `2–4 English search words for a stock photo that fits the scene (e.g. "city traffic night"). Stock photos cannot show specific people or diagrams, so pick concrete scenery or objects.`
-      : series
-        ? `an English image prompt for this scene's single frame: setting, which characters (by name), their pose and expression, camera angle, lighting. Do not describe the characters' looks or the art style — those are added automatically.`
-        : `an English image prompt (40–80 words) for one photographic frame: subject and what they are doing, setting, light source, camera angle. Make it ${REALISM_SHORT}.`;
-  // Explainers label each scene by what its picture does; with mixed sources the label picks the source.
+  const visual = series
+    ? `an English image prompt for this scene's single frame: setting, which characters (by name), their pose and expression, camera angle, lighting. Do not describe the characters' looks or the art style — those are added automatically.`
+    : `an English image prompt (40–80 words) for one photographic frame: subject and what they are doing, setting, light source, camera angle. Make it ${REALISM_SHORT}.`;
+  // Explainers label each scene by what its picture does: compare/process scenes can become HyperFrames diagrams.
   const kinds = series
     ? ""
-    : `\n- kind: what the scene's picture does — "concept" (illustrate an idea), "compare" (two or more things side by side), "process" (a diagram, cause → effect, or steps), "example" (a real-world case or object), "motion" (something that must be seen moving to be understood). Use compare/process wherever the narration compares or lists steps.${
-        imageSource === "mixed"
-          ? `\n- Pictures come from different sources by kind: concept/motion → "visual" is drawn by an image AI; example → "search": 2–4 English words for a real stock photo; compare/process → "graphic": {"title": "...", "items": ["...", "..."]} in Vietnamese, drawn as a motion-graphics diagram (2–5 short items, each at most 8 words; for compare one item per side, e.g. "Pin Li-ion: 250 Wh/kg"). Still give "visual" for every scene (the fallback picture).`
-          : ""
-      }`;
+    : `\n- kind: what the scene's picture does — "concept" (illustrate an idea), "compare" (two or more things side by side), "process" (a diagram, cause → effect, or steps), "example" (a real-world case or object), "motion" (something that must be seen moving to be understood). Use compare/process wherever the narration compares or lists steps.`;
   const revision = opts.previousScript
     ? `\n--- Your previous draft (rewrite it; keep what works) ---\n${JSON.stringify(opts.previousScript)}\n--- Owner's revision requests (every one must be done) ---\n${job.feedback.map((f) => `- ${f}`).join("\n")}\n`
     : job.feedback.length
@@ -241,7 +233,7 @@ ${series ? '- The first scene opens on the concrete question or conflict within 
 ${series ? '- summary: 2–4 sentences of what happened in this episode, for continuity.\n' : `- music, in English: the mood and 2–3 instruments of an instrumental background bed, at most 20 words (e.g. "curious and light, soft piano, pizzicato strings, gentle pulse"). ${job.musicMood ? `The owner wants this music: "${job.musicMood}" — write exactly that, in English, adding only instruments if none are named.` : "Fit it to the topic and the audience."}\n`}- ${SAFETY}
 
 Answer with exactly one \`\`\`json block and nothing else:
-{"title": "...", "description": "...", "tags": ["..."], "thumbnailText": "...",${series ? ' "summary": "...",' : ' "music": "...",'} "scenes": [{"lines": [{"speaker": "narrator", "text": "..."}],${series ? "" : ' "kind": "concept",'} "visual": "...",${imageSource === "mixed" ? ' "search": "...", "graphic": {"title": "...", "items": ["..."]},' : ""} "onScreenText": "..."}]}`;
+{"title": "...", "description": "...", "tags": ["..."], "thumbnailText": "...",${series ? ' "summary": "...",' : ' "music": "...",'} "scenes": [{"lines": [{"speaker": "narrator", "text": "..."}],${series ? "" : ' "kind": "concept",'} "visual": "...", "onScreenText": "..."}]}`;
 }
 
 export function biblePrompt(input: { premise: string; genre: string; style?: string; voices: string[] }): string {
@@ -289,15 +281,7 @@ export function parseScript(text: string, speakers?: string[]): Script {
     const visual = s(sc?.visual);
     if (!visual) throw new Error(`scene ${i + 1} has no "visual"`);
     const kind = typeof sc?.kind === "string" && sc.kind in SCENE_KINDS ? (sc.kind as SceneKind) : undefined;
-    const items = Array.isArray(sc?.graphic?.items) ? sc.graphic.items.map(s).filter(Boolean).slice(0, 6) : [];
-    return {
-      lines,
-      visual,
-      onScreenText: s(sc?.onScreenText) || undefined,
-      kind,
-      search: s(sc?.search) || undefined,
-      graphic: items.length ? { title: s(sc.graphic.title), items } : undefined,
-    };
+    return { lines, visual, onScreenText: s(sc?.onScreenText) || undefined, kind };
   });
   return {
     title: title.slice(0, 100), // YouTube's limit
@@ -340,9 +324,9 @@ export const mockWriter = {
         {
           lines: [{ speaker: who, text: "Đây là cảnh thứ hai, dùng để kiểm tra giọng đọc và phụ đề." }],
           visual: "a quiet library with warm light",
-          ...(series ? {} : { kind: "compare" as const, graphic: { title: "So sánh nhanh", items: ["Cách cũ: 5 bước", "Cách mới: 2 bước"] }, onScreenText: "Nhanh hơn 60%" }),
+          ...(series ? {} : { kind: "compare" as const, onScreenText: "Nhanh hơn 60%" }),
         },
-        { lines: [{ speaker: "narrator", text: "Và đây là cảnh cuối cùng của bản thử." }], visual: "sunrise over a city", ...(series ? {} : { kind: "example" as const, search: "city sunrise" }) },
+        { lines: [{ speaker: "narrator", text: "Và đây là cảnh cuối cùng của bản thử." }], visual: "sunrise over a city", ...(series ? {} : { kind: "example" as const }) },
       ],
     };
   },

@@ -39,7 +39,7 @@ function framing(k: number, focus = { x: 50, y: 45 }): Pick<Shot, "zoom" | "focu
   return { zoom: f.zoom, focus: { x: Math.round(f.focus.x), y: Math.round(f.focus.y) } };
 }
 
-/** The shots of a scene nobody planned (slides engine, or a plan without usable shots). */
+/** The shots of a scene nobody planned (a plan without usable shots). */
 /**
  * Moments in a scene where the voice starts a new phrase: each caption chunk
  * after the first, and the end of a word that carries punctuation.
@@ -55,8 +55,7 @@ export function speechBreaks(captions: SceneAsset["captions"]): number[] {
 
 export function autoShots(a: SceneAsset, format: VideoFormat): Shot[] {
   const total = a.durationSec;
-  // A diagram card or a whole-frame LumReels clip is one continuous piece.
-  if (a.graphic) return [{ sec: total, source: "still", zoom: 1 }];
+  // A whole-frame motion-graphics clip (HyperFrames) is one continuous piece.
   if (a.clipFit === "contain") return [{ sec: total, source: "clip", clip: 0, from: a.clipStart ?? 0, rate: 1, zoom: 1 }];
   const [lo, hi] = SHOT_SEC[format];
   const n = Math.max(1, Math.round(total / ((lo + hi) / 2)));

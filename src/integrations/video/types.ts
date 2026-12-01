@@ -45,15 +45,11 @@ export type Hook = "auto" | "question" | "myth" | "result";
 
 export interface Scene {
   lines: ScriptLine[];
-  /** English image prompt (AI image) or search words (stock photo) for this scene's picture. */
+  /** English image prompt for this scene's picture. */
   visual: string;
   /** Short text shown big on screen (a key number, a term), optional. */
   onScreenText?: string;
   kind?: SceneKind;
-  /** 2–4 English stock-photo words (example scenes). */
-  search?: string;
-  /** compare/process scenes: the diagram's title and its items, in Vietnamese. */
-  graphic?: { title: string; items: string[] };
 }
 
 export interface Script {
@@ -125,8 +121,6 @@ export interface ClipFlag {
 export interface SceneAsset {
   audio: string; // file name in the job folder
   image: string;
-  /** A diagram Remotion draws itself (compare/process scenes without LumReels): text by code, never misspelt. */
-  graphic?: { kind: SceneKind; title: string; items: string[] };
   durationSec: number;
   /** Caption chunks, seconds from the scene start; each word timed for word-by-word captions. */
   captions: { start: number; end: number; text: string; words?: { start: number; end: number; text: string }[] }[];

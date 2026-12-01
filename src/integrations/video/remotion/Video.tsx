@@ -41,47 +41,6 @@ const LAYOUT = {
 const ACCENT = "#f5c451";
 const fadeIn = (t: number, at: number) => interpolate(t, [at, at + 0.35], [0, 1], { extrapolateLeft: "clamp", extrapolateRight: "clamp" });
 
-/**
- * A compare/process diagram drawn by code (no image model, so no misspelt
- * text): a title, then the items one after another — two sides for a
- * comparison of two, numbered steps for a process.
- */
-function GraphicCard({ g, t, unit, tall }: { g: NonNullable<RenderInput["scenes"][number]["graphic"]>; t: number; unit: number; tall: boolean }) {
-  const item = (text: string, k: number, extra: React.CSSProperties = {}) => (
-    <div
-      key={k}
-      style={{
-        opacity: fadeIn(t, 0.4 + k * 0.45),
-        transform: `translateY(${(1 - fadeIn(t, 0.4 + k * 0.45)) * unit}px)`,
-        background: "rgba(255,255,255,0.08)",
-        border: "1px solid rgba(255,255,255,0.16)",
-        borderRadius: unit * 1.2,
-        padding: `${unit * (tall ? 2.2 : 1.2)}px ${unit * (tall ? 3 : 1.8)}px`,
-        fontSize: unit * (tall ? 4.6 : 2.4),
-        lineHeight: 1.25,
-        ...extra,
-      }}
-    >
-      {text}
-    </div>
-  );
-  const sides = g.kind === "compare" && g.items.length === 2;
-  return (
-    <div style={{ position: "absolute", left: unit * 6, right: unit * (tall ? 16 : 6), top: unit * (tall ? 24 : 5), bottom: unit * (tall ? 82 : 10), color: "#ffffff", fontFamily: FONT, display: "flex", flexDirection: "column", justifyContent: "center", gap: unit * (tall ? 2.4 : 1.2) }}>
-      {g.title ? <div style={{ fontWeight: 700, fontSize: unit * (tall ? 6 : 3.4), opacity: fadeIn(t, 0.1), borderLeft: `${unit * 0.8}px solid ${ACCENT}`, paddingLeft: unit * 2 }}>{g.title}</div> : null}
-      {sides ? (
-        <div style={{ display: "flex", flexDirection: tall ? "column" : "row", alignItems: "stretch", gap: unit * 2 }}>
-          {item(g.items[0], 0, { flex: 1 })}
-          <div style={{ alignSelf: "center", color: ACCENT, fontWeight: 700, fontSize: unit * (tall ? 5 : 2.6), opacity: fadeIn(t, 0.7) }}>vs</div>
-          {item(g.items[1], 1, { flex: 1 })}
-        </div>
-      ) : (
-        g.items.map((x, k) => item(g.kind === "process" ? `${k + 1}. ${x}` : `• ${x}`, k))
-      )}
-    </div>
-  );
-}
-
 /** Caption text with the planned words in the accent colour (matched case-insensitively). */
 function highlight(text: string, words: string[] = []): React.ReactNode {
   const list = words.filter(Boolean).sort((a, b) => b.length - a.length);
@@ -174,7 +133,7 @@ function ShotView({ shot, scene, seed }: { shot: Shot; scene: SceneProps; seed: 
   const t = frame / fps;
   const unit = width / 100;
   const contain = scene.clipFit === "contain";
-  const card = contain || Boolean(scene.graphic);
+  const card = contain;
   const focus = `${shot.focus?.x ?? 50}% ${shot.focus?.y ?? 50}%`;
   // A punch snaps in from a wider frame; any other shot only settles a hair, so nothing floats.
   const settle =
@@ -219,7 +178,7 @@ function SceneView({ scene, index, lead }: { scene: RenderInput["scenes"][number
   const takeawayStart = index === 0 ? 0 : Math.max(0, scene.textAt ?? 0.2);
   const key = Boolean(scene.key);
   const takeawayEnd = Math.min(sceneSec - 0.3, takeawayStart + (key ? KEY_SEC : TAKEAWAY_SEC));
-  const showTakeaway = Boolean(scene.onScreenText) && !scene.graphic && !contain && takeawayEnd - takeawayStart >= 1.2 && t >= takeawayStart && t < takeawayEnd;
+  const showTakeaway = Boolean(scene.onScreenText) && !contain && takeawayEnd - takeawayStart >= 1.2 && t >= takeawayStart && t < takeawayEnd;
   return (
     <AbsoluteFill style={{ backgroundColor: "#111214", opacity: enter.opacity, transform: enter.transform }}>
       {shots.map((shot, k) => {
@@ -233,7 +192,6 @@ function SceneView({ scene, index, lead }: { scene: RenderInput["scenes"][number
         at += frames;
         return el;
       })}
-      {scene.graphic ? <GraphicCard g={scene.graphic} t={t} unit={unit} tall={height > width} /> : null}
       <Sequence from={lead} layout="none">
         <Html5Audio src={staticFile(scene.audio)} />
       </Sequence>

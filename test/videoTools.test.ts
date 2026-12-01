@@ -1,10 +1,10 @@
-import { copyFile, mkdir, mkdtemp, readFile, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { describe, expect, it } from "vitest";
 import type { Agent } from "../src/types.js";
 import { VideoService, type VideoDeps } from "../src/integrations/video/service.js";
-import { createMockImages, createMockTts } from "../src/integrations/video/providers.js";
+import { createMockTts } from "../src/integrations/video/providers.js";
 import { parseVerdict } from "../src/integrations/video/textCheck.js";
 import { parseBreakdown } from "../src/integrations/video/aiLook.js";
 import { loadPromptLibrary } from "../src/integrations/video/promptLibrary.js";
@@ -36,7 +36,7 @@ function deps(over: Partial<VideoDeps>, dataDir: string, rendered?: { input?: an
     },
   };
   const publisher = { youtubeReady: false, facebookReady: false } as unknown as Publisher;
-  return { dataDir, gemini: null, claude: null, tts: createMockTts(), images: { ai: createMockImages(), stock: createMockImages() }, renderer, publisher, defaultVoice: "mock-female", ...over };
+  return { dataDir, gemini: null, claude: null, tts: createMockTts(), renderer, publisher, defaultVoice: "mock-female", ...over };
 }
 
 const until = async (cond: () => boolean) => {
@@ -98,13 +98,13 @@ describe("video tools: parsing and prompts", () => {
     expect(lib.pick("process steps chart", 1)[0].slug).toBe("b");
   });
 
-  it("tells Claude how to build a HyperFrames scene: exact Vietnamese text, the caption band kept clear, no clipboard", () => {
+  it("tells Claude how to build a HyperFrames scene: no words of its own, the caption band kept clear, no clipboard", () => {
     const p = hyperframesScenePrompt(
-      { scene: 2, seconds: 5.4, format: "short", kind: "compare", narration: "Xanh mạnh hơn đỏ.", onScreenText: "Xanh > Đỏ", graphic: { title: "Tán xạ", items: ["Xanh: mạnh", "Đỏ: yếu"] }, videoTitle: "Trời xanh" },
+      { scene: 2, seconds: 5.4, format: "short", kind: "compare", narration: "Xanh mạnh hơn đỏ.", onScreenText: "Xanh > Đỏ", videoTitle: "Trời xanh" },
       { repo: "/hf", bin: "/bin/hyperframes", outFile: "/job/hf.mp4" },
     );
     expect(p.startsWith("HYPERFRAMES SCENE:")).toBe(true);
-    expect(p).toContain('"Tán xạ", "Xanh: mạnh", "Đỏ: yếu"');
+    expect(p).toContain("wordless diagram");
     expect(p).toContain('already shows "Xanh > Đỏ" as a label');
     expect(p).toContain("1080×1920, exactly 5.4 s");
     expect(p).toContain("58% to 74%");
@@ -131,60 +131,6 @@ describe("video tools: parsing and prompts", () => {
 });
 
 describe("video tools in the pipeline", () => {
-  it("paints out the text Gemini located and sharpens the pictures the render uses", async () => {
-    const rendered: { input?: any } = {};
-    const inpainted: number[][][] = [];
-    const sharpened: string[] = [];
-    const imageFix = {
-      inpaint: async (src: string, out: string, boxes: number[][]) => (inpainted.push(boxes), copyFile(src, out)),
-      upscale: async () => ({ upscaled: true, size: [1, 1] as [number, number] }),
-      upscaleMany: async (pairs: [string, string][]) => {
-        for (const [src, out] of pairs) (sharpened.push(path.basename(src)), await copyFile(src, out));
-        return pairs.length;
-      },
-    };
-    const textCheck = async (file: string) => (path.basename(file).startsWith("img-") ? { ok: false, note: "Ảnh có chữ", boxes: [[100, 100, 200, 400]] } : { ok: true, note: "" });
-    const svc = new VideoService(deps({ imageFix, textCheck }, await tmp(), rendered));
-    await svc.init();
-    const job: any = await svc.createExplainer({ topic: "Vì sao trời xanh", imageSource: "ai" });
-    await until(() => job.stage === "script_review");
-    await svc.decideScript(job.id, "approve");
-    await until(() => job.stage === "final_review");
-    expect(inpainted.length).toBe(job.scenes.length);
-    expect(job.scenes.every((a: any) => a.image.startsWith("clean-"))).toBe(true);
-    expect(job.imageChecks.every((c: any) => c.ok)).toBe(true);
-    expect(sharpened.every((f) => f.startsWith("clean-"))).toBe(true);
-    expect(rendered.input.scenes.every((s: any) => s.image.startsWith("hd-clean-"))).toBe(true);
-    expect(job.progress.some((p: any) => p.text.includes("đã tự xoá chữ"))).toBe(true);
-  });
-
-  it("checks the finished render for AI tells beside the queue, and follows a reference video's form", async () => {
-    const decomposed: string[] = [];
-    const reaVideo = {
-      async decompose(video: string, out: string) {
-        decomposed.push(path.basename(video));
-        await mkdir(out, { recursive: true });
-        await writeFile(path.join(out, "VIDEO.md"), "Hook in 1.5 s, 2.1 s shots, captions word by word.");
-        await writeFile(path.join(out, "report.html"), "<html></html>");
-        await writeFile(path.join(out, "breakdown.json"), JSON.stringify({ summary: { verdict: "AI 80%", confidence: 0.5 }, shots: [{ start: 0, end: 2, base: { label: "ai_video", probs: { ai_video: 0.86 } }, deterministic: { evidence: ["Warped lid"] } }] }));
-      },
-    };
-    const prompts: string[] = [];
-    const svc = new VideoService(deps({ reaVideo, claude: writer(prompts) }, await tmp()));
-    await svc.init();
-    const { id } = await svc.addReference(Buffer.alloc(20_000, 1), "mp4");
-    const job: any = await svc.createExplainer({ topic: "Vì sao trời xanh", imageSource: "ai", reference: id });
-    await until(() => job.stage === "script_review");
-    expect(job.referenceBrief).toContain("Hook in 1.5 s");
-    expect(prompts.find((p) => p.startsWith("VIDEO SCRIPT:"))).toContain("=== Reference video ===");
-    await svc.decideScript(job.id, "approve");
-    await until(() => Boolean(job.aiLook));
-    expect(decomposed).toEqual([id, "final.mp4"]);
-    expect(job.aiLook.shots[0]).toMatchObject({ scene: 1, ai: 0.86, evidence: ["Warped lid"] });
-    expect(svc.aiLookFile(job.id, "report.html")).toMatch(/ai-look\/report\.html$/);
-    expect(svc.aiLookFile(job.id, "../jobs.json")).toBeUndefined();
-  });
-
   it("makes a styled film: our narration and its timings handed to Claude, the film it builds becomes the video", async () => {
     const lib = await tmp();
     await mkdir(path.join(lib, "styles", "blueprint"), { recursive: true });

@@ -3,7 +3,7 @@ import os from "node:os";
 import path from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { captionChunks, concatPcm, encodeWav, parseWav, solidPng, wavDurationSec } from "../src/integrations/video/media.js";
-import { createMfluxImages, createMockImages, createMockTts, createOpenverseImages, createVieneuTts, shorterQueries } from "../src/integrations/video/providers.js";
+import { createMockTts, createVieneuTts } from "../src/integrations/video/providers.js";
 import { createPublisher, saveYoutubeToken, youtubeMetadata, type Publisher } from "../src/integrations/video/publish.js";
 import type { Renderer } from "../src/integrations/video/render.js";
 import { extractJson, parseScript } from "../src/integrations/video/script.js";
@@ -118,7 +118,6 @@ async function service(over: Partial<VideoDeps> = {}) {
     gemini: null,
     claude: null,
     tts: createMockTts(),
-    images: { ai: createMockImages(), stock: createMockImages() },
     renderer: fakeRenderer(),
     publisher: fakePublisher(),
     defaultVoice: "mock-female",
@@ -134,16 +133,138 @@ const until = async (cond: () => boolean) => {
   expect(cond()).toBe(true);
 };
 
+/**
+ * Fake Claude, Gemini and Muse for the collab engine, answering by the prompt's first word.
+ * `answer` takes a prompt first (return undefined to fall through); `failMedia` makes a Muse request fail.
+ */
+function collabAgents(
+  opt: { long?: boolean; review?: string; rejectAll?: boolean; approveAfter?: number; script?: object; usage?: object; answer?: (who: "claude" | "gemini", prompt: string) => string | undefined; failMedia?: (prompt: string) => boolean } = {},
+) {
+  const models: Record<string, Set<string | undefined>> = { claude: new Set(), gemini: new Set() };
+  const claudeOpts: any[] = [];
+  // ~16 s with the mock voice (14 characters a second): two Muse clips.
+  const longLine = "Ánh sáng mặt trời đi qua khí quyển, gặp các phân tử khí rất nhỏ, và ánh sáng xanh có bước sóng ngắn bị tán xạ mạnh hơn nhiều lần so với ánh sáng đỏ, nên khắp bầu trời đều sáng lên một màu xanh dịu.";
+  let critiques = 0;
+  let reviews = 0;
+  const prompts: string[] = [];
+  const script = {
+    title: "Vì sao trời xanh",
+    description: "Mô tả.\n#khoahoc",
+    tags: ["khoa học"],
+    thumbnailText: "Trời xanh",
+    scenes: [1, 2, 3].map((n) => ({ lines: [{ speaker: "narrator", text: n === 3 && opt.long ? longLine : `Câu đọc của cảnh ${n}.` }], visual: `sky picture ${n}` })),
+    ...opt.script,
+  };
+  const claude: Agent = {
+    role: "claude",
+    async send(prompt, _c, o) {
+      prompts.push(prompt);
+      models.claude.add(o?.model);
+      const custom = opt.answer?.("claude", prompt);
+      if (custom !== undefined) return { role: "claude", content: custom, usage: opt.usage as any };
+      if (prompt.startsWith("RESEARCH REVISION:")) return { role: "claude", content: "PHẢN HỒI: 1. Nhận — thêm số liệu\n=== BẢN NGHIÊN CỨU ===\nbản nghiên cứu v2" };
+      if (prompt.startsWith("RESEARCH:")) return { role: "claude", content: "bản nghiên cứu v1" };
+      if (prompt.startsWith("SCRIPT REVIEW:")) {
+        const n = ++reviews;
+        const reject = opt.approveAfter !== undefined ? n <= opt.approveAfter : n === 1 || opt.rejectAll;
+        return { role: "claude", content: reject ? "1. Câu mở chưa đủ mạnh\n2. Cảnh 3: thêm chữ 'hiện đại'\nVERDICT: REJECT" : "VERDICT: APPROVE" };
+      }
+      if (prompt.startsWith("SCRIPT POLISH:")) return { role: "claude", content: "NOTES:\n- Đã thêm 'hiện đại' ở cảnh 3.\n```json\n" + JSON.stringify(script) + "\n```", usage: opt.usage as any };
+      if (prompt.startsWith("EDIT REVIEW:")) return (claudeOpts.push(o), { role: "claude", content: opt.review ?? "VERDICT: APPROVE" });
+      if (prompt.startsWith("EDIT PLAN:")) return { role: "claude", content: '{"scenes":[{"scene":1,"clipStart":0,"rate":1},{"scene":2,"clipStart":1,"rate":1,"transition":"cut"},{"scene":3,"clipStart":0,"rate":1}],"thumbnail":{"scene":2,"text":"Ánh sáng tán xạ"}}' };
+      throw new Error(`unexpected Claude prompt: ${prompt.slice(0, 40)}`);
+    },
+  };
+  const gemini: Agent = {
+    role: "gemini",
+    async send(prompt, _c, o) {
+      prompts.push(prompt);
+      models.gemini.add(o?.model);
+      const custom = opt.answer?.("gemini", prompt);
+      if (custom !== undefined) return { role: "gemini", content: custom };
+      if (prompt.startsWith("RESEARCH CRITIQUE:")) return { role: "gemini", content: ++critiques === 1 ? "1. Thiếu số liệu bước sóng\nAGREE: NO" : "Ổn rồi.\nAGREE: YES" };
+      if (prompt.startsWith("VIDEO SCRIPT:")) return { role: "gemini", content: "```json\n" + JSON.stringify(script) + "\n```" };
+      if (prompt.startsWith("IMAGE REQUESTS:")) return { role: "gemini", content: JSON.stringify({ style: "flat illustration", scenes: [1, 2, 3].map((n) => ({ scene: n, request: `draw scene ${n}${prompt.includes("owner's note") ? " brighter" : ""}` })) }) };
+      if (prompt.startsWith("MOTION REQUESTS:")) return { role: "gemini", content: JSON.stringify({ scenes: [1, 2, 3].map((n) => ({ scene: n, clips: n === 3 && opt.long ? ["đẩy chậm vào bầu trời", "tiếp tục đẩy lên đỉnh trời"] : [`slow push-in ${n}`] })) }) };
+      throw new Error(`unexpected Gemini prompt: ${prompt.slice(0, 40)}`);
+    },
+  };
+  const mediaCalls: { prompt: string; files?: string[] }[] = [];
+  const muse = {
+    role: "muse" as const,
+    async send(prompt: string) {
+      prompts.push(prompt);
+      return { role: "muse" as const, content: "Kịch bản ổn.\nAGREE: YES" };
+    },
+    parallel: 2,
+    running: 0,
+    peak: 0,
+    async media(prompt: string, o: { dir: string; files?: string[] }) {
+      mediaCalls.push({ prompt, files: o.files });
+      if (opt.failMedia?.(prompt)) throw new Error("Muse lỗi mạng");
+      muse.peak = Math.max(muse.peak, ++muse.running);
+      await new Promise((r) => setTimeout(r, 5));
+      muse.running--;
+      const video = prompt.includes("video");
+      const file = path.join(o.dir, `m${mediaCalls.length}`);
+      await writeFile(file, Buffer.concat([Buffer.from(video ? "\0\0\0\x20ftypisom" : "RIFF\0\0\0\0WEBPVP8 "), Buffer.alloc(20_000)]));
+      return { reply: "Xong", threadUrl: "t", files: [{ path: file, kind: video ? ("video" as const) : ("image" as const), ext: video ? "mp4" : "webp", bytes: 20_016 }] };
+    },
+  };
+  return { claude, gemini, muse, models, prompts, mediaCalls, claudeOpts };
+}
+
+function fakeLumreels(opts: { failFirst?: boolean } = {}) {
+  const created: { content: string; voice: string; model: string }[] = [];
+  let fail = opts.failFirst ?? false;
+  const client = {
+    baseUrl: "http://lr",
+    templates: async () => [{ id: "011", name: "Giấy cắt dán", blurb: "", category: "faceless", genre: "", technique: ["svg"], narration: true }],
+    voices: async () => ["Hải Đăng", "Mai Anh", "mock-female"],
+    createJob: async (input: any) => (created.push(input), { id: `lr${created.length}`, status: "queued" }),
+    job: async (id: string) => {
+      if (fail) {
+        fail = false;
+        return { id, status: "error", error: "shader lỗi" };
+      }
+      return { id, status: "done" };
+    },
+    download: async (_id: string, out: string) => writeFile(out, "mp4"),
+    thumb: async () => new Response(""),
+    narration: async () => ["Câu mở đầu."],
+    close: () => {},
+  };
+  return { client, created };
+}
+
+/** A service with the fake collab agents. */
+async function collabService(over: Partial<VideoDeps> = {}, opt: Parameters<typeof collabAgents>[0] = {}) {
+  const a = collabAgents(opt);
+  const s = await service({ claude: a.claude, gemini: a.gemini, muse: a.muse as any, collab: { claudeModel: "claude-opus-5-5", geminiModel: "gemini-3.5-flash-lite", rounds: 3 }, ...over });
+  return { ...s, a };
+}
+
+/** The CEO approves the script and the pictures; waits for the final review. */
+async function approveToFinal(svc: VideoService, job: any) {
+  await until(() => job.stage === "script_review");
+  await svc.decideScript(job.id, "approve");
+  await until(() => job.stage === "image_review");
+  await svc.decideImages(job.id, "approve");
+  await until(() => job.stage === "final_review");
+}
+
+/** A LumReels explainer: the shortest real engine, for what does not depend on how the video is made. */
+const lumreelsExplainer = (svc: VideoService, input: Parameters<VideoService["createExplainer"]>[0] = {}) => svc.createExplainer({ engine: "lumreels", templateId: "011", ...input });
+
 describe("VideoService flow", () => {
   it("stops for the CEO at the script, then produces and renders up to the final review", async () => {
-    const { svc } = await service();
-    const job = await svc.createExplainer({ topic: "Vì sao trời xanh", format: "short" });
+    const { svc } = await collabService();
+    const job: any = await svc.createExplainer({ topic: "Vì sao trời xanh", engine: "collab", format: "short" });
     await until(() => job.stage === "script_review");
     expect(job.script?.scenes.length).toBeGreaterThan(0);
-    await svc.decideScript(job.id, "approve");
-    await until(() => job.stage === "final_review");
+    await approveToFinal(svc, job);
     expect(job.output).toBe("final.mp4");
-    expect(job.scenes?.every((s) => s.durationSec > 1 && s.captions.length > 0)).toBe(true);
+    expect(job.scenes?.every((s: any) => s.durationSec > 1 && s.captions.length > 0)).toBe(true);
   });
 
   it("rewrites with the CEO's note, keeping earlier notes", async () => {
@@ -156,8 +277,8 @@ describe("VideoService flow", () => {
       },
     };
     const gemini: Agent = { role: "gemini", send: async () => ({ role: "gemini", content: "research brief" }) };
-    const { svc } = await service({ claude, gemini });
-    const job = await svc.createExplainer({ topic: "Trời xanh" });
+    const { svc } = await service({ claude, gemini, lumreels: fakeLumreels().client });
+    const job = await lumreelsExplainer(svc, { topic: "Trời xanh" });
     await until(() => job.stage === "script_review");
     await svc.decideScript(job.id, "revise", "Mở đầu bằng một câu hỏi");
     const writes = () => prompts.filter((p) => p.startsWith("VIDEO SCRIPT:"));
@@ -180,16 +301,16 @@ describe("VideoService flow", () => {
       },
     };
     const gemini: Agent = { role: "gemini", send: async () => ({ role: "gemini", content: "brief" }) };
-    const { svc } = await service({ claude, gemini });
-    const job = await svc.createExplainer({ topic: "Trời xanh" });
+    const { svc } = await service({ claude, gemini, lumreels: fakeLumreels().client });
+    const job = await lumreelsExplainer(svc, { topic: "Trời xanh" });
     await until(() => job.stage === "script_review");
     expect(n).toBe(2);
   });
 
   it("publishes only after the CEO asks, and a retry resends only what failed", async () => {
     const publisher = fakePublisher({ failFacebook: true });
-    const { svc } = await service({ publisher });
-    const job = await svc.createExplainer({ topic: "Trời xanh" });
+    const { svc } = await service({ publisher, lumreels: fakeLumreels().client, ffmpeg: "/nonexistent/ffmpeg" });
+    const job = await lumreelsExplainer(svc, { topic: "Trời xanh" });
     await until(() => job.stage === "script_review");
     await svc.decideScript(job.id, "approve");
     await until(() => job.stage === "final_review");
@@ -238,38 +359,71 @@ describe("VideoService flow", () => {
     ]);
   });
 
-  it("reuses images that did not change when the script is rewritten", async () => {
-    let generated = 0;
-    const base = createMockImages();
-    const images = { ai: { kind: "mock" as const, generate: async (...a: Parameters<typeof base.generate>) => (generated++, base.generate(...a)) } };
-    const { svc } = await service({ images });
-    const job = await svc.createExplainer({ topic: "Trời xanh", imageSource: "ai" });
-    await until(() => job.stage === "script_review");
-    await svc.decideScript(job.id, "approve");
-    await until(() => job.stage === "final_review");
-    const first = generated;
-    await svc.decideFinal(job.id, "revise", "Đổi giọng kể vui hơn");
-    await until(() => job.stage === "script_review");
-    await svc.decideScript(job.id, "approve");
-    await until(() => job.stage === "final_review");
-    expect(generated).toBe(first); // the mock writer returns the same scenes
-  });
-
-  it("builds a series, numbers its episodes and uses character voices", async () => {
-    const { svc } = await service();
+  it("makes each episode with the collab engine: characters' lines and voices, pictures in the series style from the portraits", async () => {
+    const episode = {
+      title: "Đèn lồng — Tập 1",
+      description: "Tập mở đầu.\n#phim",
+      tags: ["phim"],
+      thumbnailText: "Tập 1",
+      summary: "Minh tìm thấy chiếc đèn lồng.",
+      scenes: [
+        { lines: [{ speaker: "Minh", text: "Cái đèn này đang phát sáng kìa!" }], visual: "Minh holds a glowing lantern" },
+        { lines: [{ speaker: "narrator", text: "Chuyến đi bắt đầu." }, { speaker: "Lan", text: "Đi thôi!" }], visual: "Minh and Lan run down an old street" },
+      ],
+    };
+    const voices: string[] = [];
+    const base = createMockTts();
+    const tts = { ...base, synthesize: async (text: string, voice: string, out: string) => (voices.push(voice), base.synthesize(text, voice, out)) };
+    const { svc, a } = await collabService(
+      { tts },
+      {
+        script: episode,
+        answer: (who, p) => {
+          if (who === "claude" && p.startsWith("SERIES BIBLE:")) return JSON.stringify({ title: "Đèn lồng", style: "2D anime, soft cel shading", characters: [{ name: "Minh", look: "boy, round glasses", personality: "tò mò", voice: "mock-male" }, { name: "Lan", look: "girl, red scarf", personality: "bình tĩnh" }] });
+          if (who === "gemini" && p.startsWith("OUTLINE:")) return "Dàn ý tập 1: Minh tìm thấy đèn lồng ở Hội An.";
+          if (who === "gemini" && p.startsWith("IMAGE REQUESTS:")) return JSON.stringify({ scenes: [{ scene: 1, uses: ["minh"], request: "Minh cầm đèn lồng" }, { scene: 2, uses: ["minh", "lan"], request: "Minh và Lan chạy trên phố cổ" }] });
+          return undefined;
+        },
+      },
+    );
     const series = await svc.createSeries({ premise: "Hai học sinh phát hiện chiếc đèn lồng kỳ lạ ở Hội An", genre: "bí ẩn" });
-    await svc.updateSeries(series.id, { characters: series.characters.map((c, i) => ({ ...c, voice: i === 0 ? "mock-male" : "" })) });
+    expect(series.characters.map((c) => c.name)).toEqual(["Minh", "Lan"]);
     await svc.makePortraits(series.id);
     expect(series.characters.every((c) => c.refImage)).toBe(true);
-    const ep1 = await svc.createEpisode(series.id, {});
-    const ep2 = await svc.createEpisode(series.id, { topic: "Chuyến đi đầu tiên" });
-    expect([ep1.episode, ep2.episode]).toEqual([1, 2]);
-    await expect(svc.updateSeries(series.id, { characters: [] })).rejects.toThrow(/ít nhất một nhân vật/);
-  });
+    expect(a.mediaCalls[0].prompt).toContain("2D anime, soft cel shading");
 
+    const ep1: any = await svc.createEpisode(series.id, {});
+    expect(ep1).toMatchObject({ episode: 1, engine: "collab" });
+    await until(() => ep1.stage === "script_review");
+    // Gemini outlines (no research debate), then writes with the bible; Muse and Claude review it as an episode.
+    expect(ep1.research).toContain("Dàn ý tập 1");
+    expect(a.prompts.some((p) => p.startsWith("RESEARCH:"))).toBe(false);
+    expect(a.prompts.find((p) => p.startsWith("VIDEO SCRIPT:"))).toContain("Series bible");
+    expect(a.prompts.find((p) => p.startsWith("SCRIPT CRITIQUE:"))).toContain("phim hoạt hình dài tập");
+    expect(a.prompts.find((p) => p.startsWith("SCRIPT REVIEW:"))).toContain("episode 1");
+    expect(a.prompts.some((p) => p.startsWith("SCRIPT POLISH:"))).toBe(false);
+
+    const portraits = a.mediaCalls.length;
+    await svc.decideScript(ep1.id, "approve");
+    await until(() => ep1.stage === "image_review");
+    expect(voices).toEqual(expect.arrayContaining(["mock-male", "mock-female"]));
+    const pictures = a.mediaCalls.slice(portraits);
+    expect(pictures).toHaveLength(2);
+    // The series' style, not the explainers' photographic realism; each character's portrait goes along.
+    expect(pictures.every((c) => c.prompt.includes("2D anime, soft cel shading") && !c.prompt.includes("đời thường"))).toBe(true);
+    expect(pictures[1].files).toHaveLength(2);
+    expect(pictures[1].files!.every((f) => f.includes("series"))).toBe(true);
+
+    const ep2 = await svc.createEpisode(series.id, { topic: "Chuyến đi đầu tiên" });
+    expect(ep2.episode).toBe(2);
+    await expect(svc.updateSeries(series.id, { characters: [] })).rejects.toThrow(/ít nhất một nhân vật/);
+    const { svc: plain } = await service();
+    const other = await plain.createSeries({ premise: "Một chú mèo đi tìm đường về nhà qua thành phố", genre: "phiêu lưu" });
+    await expect(plain.createEpisode(other.id, {})).rejects.toThrow(/AI phối hợp/);
+  });
   it("serves only known files with safe names", async () => {
-    const { svc } = await service();
-    const job = await svc.createExplainer({ topic: "Trời xanh" });
+    const { svc } = await service({ lumreels: fakeLumreels().client });
+    const job = await lumreelsExplainer(svc, { topic: "Trời xanh" });
     expect(svc.filePath("job", job.id, "final.mp4")).toBe(path.join(svc.jobDir(job.id), "final.mp4"));
     expect(svc.filePath("job", job.id, "../jobs.json")).toBeUndefined();
     expect(svc.filePath("job", "nope", "final.mp4")).toBeUndefined();
@@ -278,9 +432,9 @@ describe("VideoService flow", () => {
   it("marks a job that was mid-way when the dashboard stopped as failed, resumable", async () => {
     const { dataDir } = await service();
     await mkdir(dataDir, { recursive: true });
-    const stuck = { id: "vid-1", niche: "explainer", format: "short", topic: "x", stage: "rendering", feedback: [], publish: {}, progress: [], createdAt: "", updatedAt: "", imageSource: "ai" };
+    const stuck = { id: "vid-1", niche: "explainer", format: "short", topic: "x", stage: "rendering", feedback: [], publish: {}, progress: [], createdAt: "", updatedAt: "", engine: "collab" };
     await writeFile(path.join(dataDir, "jobs.json"), JSON.stringify([stuck]));
-    const svc = new VideoService({ dataDir, gemini: null, claude: null, tts: createMockTts(), images: {}, renderer: fakeRenderer(), publisher: fakePublisher(), defaultVoice: "x" });
+    const svc = new VideoService({ dataDir, gemini: null, claude: null, tts: createMockTts(), renderer: fakeRenderer(), publisher: fakePublisher(), defaultVoice: "x" });
     await svc.init();
     const job = svc.snapshot().jobs[0];
     expect(job.stage).toBe("failed");
@@ -305,13 +459,12 @@ describe("Auto Video queue, frame and publishing pack", () => {
   });
 
   it("keeps the frame and the length apart, down to the writer's prompt", async () => {
-    const prompts: string[] = [];
-    const { svc } = await service(writer(prompts));
-    const job = await svc.createExplainer({ topic: "Trời xanh", format: "square", duration: "30s" });
+    const { svc, a } = await collabService();
+    const job = await svc.createExplainer({ topic: "Trời xanh", engine: "collab", format: "square", duration: "30s" });
     await until(() => job.stage === "script_review");
     expect(job).toMatchObject({ format: "square", duration: "30s" });
-    expect(prompts.find((p) => p.startsWith("RESEARCH:"))).toContain("square 1:1 video, about 30 seconds");
-    const old = await svc.createExplainer({ topic: "Trời xanh", format: "long" });
+    expect(a.prompts.find((p) => p.startsWith("RESEARCH:"))).toContain("square 1:1 video, about 30 seconds");
+    const old = await svc.createExplainer({ topic: "Trời xanh", engine: "collab", format: "long" });
     expect(old.duration).toBe("3-5m");
   });
 
@@ -319,8 +472,8 @@ describe("Auto Video queue, frame and publishing pack", () => {
     let release!: () => void;
     const gate = new Promise<void>((r) => (release = r));
     const gemini: Agent = { role: "gemini", send: async (_p, _c, o) => (await Promise.race([gate, new Promise((r) => o?.signal?.addEventListener("abort", r))]), { role: "gemini", content: "brief" }) };
-    const { svc } = await service({ gemini, claude: writer([]).claude });
-    const job = await svc.createExplainer({ topic: "Trời xanh" });
+    const { svc } = await service({ gemini, claude: writer([]).claude, lumreels: fakeLumreels().client });
+    const job = await lumreelsExplainer(svc, { topic: "Trời xanh" });
     await until(() => svc.snapshot().running === job.id);
     await svc.pause(job.id);
     expect(job).toMatchObject({ stage: "paused", pausedStage: "researching" });
@@ -331,9 +484,9 @@ describe("Auto Video queue, frame and publishing pack", () => {
   });
 
   it("estimates when each queued video reaches its gate, one after another", async () => {
-    const { svc } = await service();
-    const a = await svc.createExplainer({ topic: "Chủ đề một" });
-    const b = await svc.createExplainer({ topic: "Chủ đề hai" });
+    const { svc } = await service({ lumreels: fakeLumreels().client });
+    const a = await lumreelsExplainer(svc, { topic: "Chủ đề một" });
+    const b = await lumreelsExplainer(svc, { topic: "Chủ đề hai" });
     const snap = svc.snapshot();
     const ea = snap.eta[a.id];
     const eb = snap.eta[b.id];
@@ -344,34 +497,21 @@ describe("Auto Video queue, frame and publishing pack", () => {
   });
 
   it("finishes the other scenes when one fails, and retries only that scene", async () => {
-    let calls = 0;
     let failTwo = true;
-    const base = createMockImages();
-    const images = {
-      ai: {
-        kind: "mock" as const,
-        generate: async (...a: Parameters<typeof base.generate>) => {
-          calls++;
-          if (a[0].startsWith("sky two") && failTwo) throw new Error("GPU bận");
-          return base.generate(...a);
-        },
-      },
-    };
-    const { svc } = await service({ ...writer([]), images });
-    const job = await svc.createExplainer({ topic: "Trời xanh", imageSource: "ai" });
+    const { svc, a } = await collabService({}, { failMedia: (p) => failTwo && p.includes("draw scene 2") });
+    const job: any = await svc.createExplainer({ topic: "Trời xanh", engine: "collab" });
     await until(() => job.stage === "script_review");
     await svc.decideScript(job.id, "approve");
     await until(() => job.stage === "failed");
-    expect(job.sceneErrors).toEqual([{ scene: 2, error: "GPU bận" }]);
-    expect(calls).toBe(2);
+    expect(job.sceneErrors).toEqual([{ scene: 2, error: "Muse lỗi mạng" }]);
+    const drawn = a.mediaCalls.length;
     await expect(svc.retry(job.id, 1)).rejects.toThrow(/không lỗi/);
     failTwo = false;
     await svc.retry(job.id, 2);
-    await until(() => job.stage === "final_review");
-    expect(calls).toBe(3); // scene 1's picture was kept
+    await until(() => job.stage === "image_review");
+    expect(a.mediaCalls.length).toBe(drawn + 1); // scenes 1 and 3 kept their pictures
     expect(job.sceneErrors).toBeUndefined();
   });
-
   it("writes the publishing pack after the render, uploads it, and redraws the thumbnail on a new text", async () => {
     const prompts: string[] = [];
     const seo = { title: "Vì sao bầu trời có màu xanh?", description: "Mô tả chuẩn SEO.", hashtags: ["KhoaHoc", "#BauTroi"], tags: ["bầu trời", "tán xạ"], thumbnailText: "Ánh sáng xanh" };
@@ -379,11 +519,9 @@ describe("Auto Video queue, frame and publishing pack", () => {
     const renderer = { ...fakeRenderer(), thumbnail: async (dir: string, input: any, name: string) => (thumbs.push(input.thumbnailText), await writeFile(path.join(dir, name), "png"), path.join(dir, name)) };
     let sent: any;
     const publisher = { ...fakePublisher(), youtube: async (_v: string, _t: string | undefined, meta: any) => ((sent = meta.script), { id: "yt9", url: "https://youtu.be/yt9" }) };
-    const { svc } = await service({ ...writer(prompts, seo), renderer, publisher });
-    const job = await svc.createExplainer({ topic: "Trời xanh" });
-    await until(() => job.stage === "script_review");
-    await svc.decideScript(job.id, "approve");
-    await until(() => job.stage === "final_review");
+    const { svc } = await collabService({ renderer, publisher }, { answer: (who, p) => (who === "gemini" && p.startsWith("SEO:") ? (prompts.push(p), JSON.stringify(seo)) : undefined) });
+    const job = await svc.createExplainer({ topic: "Trời xanh", engine: "collab" });
+    await approveToFinal(svc, job);
     expect(job.seo).toMatchObject({ title: seo.title, hashtags: ["#KhoaHoc", "#BauTroi"], by: "Gemini" });
     expect(job.seo!.checks.some((c) => c.text.startsWith("Hình"))).toBe(true);
     expect(thumbs).toEqual(["Ánh sáng xanh"]);
@@ -428,21 +566,14 @@ describe("Auto Video: brief controls, scene kinds, picture check, publishing pac
     claude: { role: "claude", send: async (p: string) => (prompts.push(p), { role: "claude", content: JSON.stringify(kinded) }) } as Agent,
     gemini: { role: "gemini", send: async (p: string) => (prompts.push(p), { role: "gemini", content: extra(p) ?? "brief" }) } as Agent,
   });
-  const tracking = () => {
-    const base = createMockImages();
-    const calls: { kind: string; prompt: string }[] = [];
-    const make = <K extends "mock" | "openverse">(kind: K) => ({ kind, generate: async (...a: Parameters<typeof base.generate>) => (calls.push({ kind, prompt: a[0] }), base.generate(...a)) });
-    return { calls, ai: make("mock"), stock: make("openverse") };
-  };
-
   it("puts the audience, the opening and the reference material (with its links read) into the writers' prompts", async () => {
     const prompts: string[] = [];
     const fetchImpl = (async (url: string) =>
       url.includes("good")
         ? new Response(`<html><script>x()</script><p>${"Tán xạ Rayleigh tỉ lệ nghịch với lũy thừa bậc bốn của bước sóng. ".repeat(5)}</p></html>`, { headers: { "content-type": "text/html" } })
         : new Response("", { status: 404 })) as typeof fetch;
-    const { svc } = await service({ ...agents(prompts), fetch: fetchImpl });
-    const job = await svc.createExplainer({ topic: "Trời xanh", audience: "student", hook: "myth", sources: "Ghi chú: bước sóng xanh 450 nm.\nhttps://good.example/a https://bad.example/b" });
+    const { svc } = await service({ ...agents(prompts), fetch: fetchImpl, lumreels: fakeLumreels().client });
+    const job = await lumreelsExplainer(svc, { topic: "Trời xanh", audience: "student", hook: "myth", sources: "Ghi chú: bước sóng xanh 450 nm.\nhttps://good.example/a https://bad.example/b" });
     await until(() => job.stage === "script_review");
     expect(job.sourceDocs?.map((d) => Boolean(d.text))).toEqual([true, false]);
     const research = prompts.find((p) => p.startsWith("RESEARCH:"))!;
@@ -456,66 +587,6 @@ describe("Auto Video: brief controls, scene kinds, picture check, publishing pac
     expect(script).toContain("common misconception");
     expect(script).toContain('"kind"');
     expect(job.script?.scenes.map((s) => s.kind)).toEqual(["concept", "compare", "example"]);
-  });
-
-  it("takes each scene's picture from the source its kind calls for", async () => {
-    const t = tracking();
-    const { svc } = await service({ ...agents([]), images: { ai: t.ai, stock: t.stock } });
-    const job = await svc.createExplainer({ topic: "Trời xanh", imageSource: "mixed" });
-    await until(() => job.stage === "script_review");
-    await svc.decideScript(job.id, "approve");
-    await until(() => job.stage === "final_review");
-    expect(t.calls.filter((c) => c.kind === "openverse").map((c) => c.prompt)).toEqual(["hanoi sunset"]);
-    expect(job.scenes![1].graphic).toEqual({ kind: "compare", title: "Tán xạ", items: ["Xanh: mạnh", "Đỏ: yếu"] });
-    expect(job.scenes![2].image.startsWith("photo-")).toBe(true);
-  });
-
-  it("uses a muted, contained LumReels clip for a compare scene when LumReels is chosen", async () => {
-    const created: any[] = [];
-    const lumreels = {
-      baseUrl: "http://lr",
-      templates: async () => [{ id: "011", name: "Giấy", blurb: "", category: "faceless", genre: "", technique: [], narration: true }],
-      voices: async () => ["Hải Đăng"],
-      createJob: async (input: any) => (created.push(input), { id: `lr${created.length}`, status: "queued" }),
-      job: async (id: string) => ({ id, status: "done" }),
-      download: async (_id: string, out: string) => writeFile(out, "mp4"),
-      thumb: async () => new Response(""),
-      narration: async () => undefined,
-      close: () => {},
-    };
-    const t = tracking();
-    const { svc } = await service({ ...agents([]), images: { ai: t.ai, stock: t.stock }, lumreels });
-    const job = await svc.createExplainer({ topic: "Trời xanh", imageSource: "mixed", templateId: "11" });
-    await until(() => job.stage === "script_review");
-    await svc.decideScript(job.id, "approve");
-    await until(() => job.stage === "final_review");
-    expect(created).toHaveLength(1);
-    expect(created[0].content).toContain("1. Xanh tán xạ mạnh hơn đỏ.");
-    expect(created[0].content).toContain("- Xanh: mạnh");
-    expect(created[0].voice).toBe("Hải Đăng");
-    expect(job.scenes![1]).toMatchObject({ clipFit: "contain", clipSec: 10, clip: "lr-scene-2-lr1.mp4" });
-  });
-
-  it("stops for the CEO when a picture has text in it, and redraws only that scene", async () => {
-    const t = tracking();
-    const checked: string[] = [];
-    const textCheck = async (file: string) => {
-      checked.push(path.basename(file));
-      return checked.length === 1 ? { ok: false, note: "Chữ/số bị méo: biển hiệu" } : { ok: true, note: "" };
-    };
-    const { svc } = await service({ ...agents([]), images: { ai: t.ai }, textCheck });
-    const job: any = await svc.createExplainer({ topic: "Trời xanh", imageSource: "ai" });
-    await until(() => job.stage === "script_review");
-    await svc.decideScript(job.id, "approve");
-    await until(() => job.stage === "image_review");
-    expect(job.imageChecks.map((c: any) => c.ok)).toEqual([false, true, true]);
-    expect(svc.snapshot().jobs[0].flow).toContain("image_review");
-    const drawn = t.calls.length;
-    await svc.decideImages(job.id, "redo", [{ scene: 1, note: "Bỏ chữ" }]);
-    await until(() => job.stage === "final_review");
-    expect(t.calls.length).toBe(drawn + 1);
-    expect(t.calls.at(-1)!.prompt).toContain("Owner's correction (1): Bỏ chữ");
-    expect(checked).toHaveLength(4); // the two clean pictures were not checked again
   });
 
   it("reads the picture check's answer", async () => {
@@ -541,11 +612,9 @@ describe("Auto Video: brief controls, scene kinds, picture check, publishing pac
     });
     let sent: any;
     const publisher = { ...fakePublisher(), youtube: async (_v: string, _t: string | undefined, meta: any) => ((sent = meta.script), { id: "y", url: "https://youtu.be/y" }) };
-    const { svc } = await service({ ...agents([], (p) => (p.startsWith("SEO:") ? JSON.stringify(pack()) : undefined)), publisher });
-    const job: any = await svc.createExplainer({ topic: "Trời xanh", imageSource: "ai", audience: "general", hook: "question", format: "square", duration: "30s" });
-    await until(() => job.stage === "script_review");
-    await svc.decideScript(job.id, "approve");
-    await until(() => job.stage === "final_review");
+    const { svc } = await collabService({ publisher }, { answer: (who, p) => (who === "gemini" && p.startsWith("SEO:") ? JSON.stringify(pack()) : undefined) });
+    const job: any = await svc.createExplainer({ topic: "Trời xanh", engine: "collab", audience: "general", hook: "question", format: "square", duration: "30s" });
+    await approveToFinal(svc, job);
     expect(job.seo.title).toBe("450 nm: vì sao trời xanh"); // the first variant without issues
     expect(job.seo.titleOptions[0].issues.length).toBeGreaterThan(0);
     await svc.updateSeo(job.id, { title: "Tiêu đề của tôi" });
@@ -559,7 +628,7 @@ describe("Auto Video: brief controls, scene kinds, picture check, publishing pac
     await until(() => job.stage === "published" && job.seo.keyPoints[0] === "Ý 2a" && !svc.snapshot().running);
     await expect(svc.updateSeo(job.id, { action: "regen", part: "all" })).rejects.toThrow(/đã đăng/);
     const next: any = await svc.createFollowUp(job.id, 1);
-    expect(next).toMatchObject({ topic: "Vì sao mây màu trắng", format: "square", duration: "30s", audience: "general", hook: "question", imageSource: "ai" });
+    expect(next).toMatchObject({ topic: "Vì sao mây màu trắng", format: "square", duration: "30s", audience: "general", hook: "question", engine: "collab" });
     expect(next.notes).toContain("Video tiếp theo sau");
   });
 });
@@ -599,8 +668,8 @@ describe("Auto Video: less AI-looking, more gripping", () => {
       }),
     };
     const gemini: Agent = { role: "gemini", send: async () => ({ role: "gemini", content: "nghiên cứu", usage: { inputTokens: 99_999, outputTokens: 99_999 } }) };
-    const { svc } = await service({ claude, gemini });
-    const job: any = await svc.createExplainer({ topic: "Trời xanh" });
+    const { svc } = await service({ claude, gemini, lumreels: fakeLumreels().client });
+    const job: any = await lumreelsExplainer(svc, { topic: "Trời xanh" });
     await until(() => job.stage === "script_review");
     const u = job.claudeUsage;
     expect(u.inputTokens).toBe(u.calls * 1000);
@@ -640,8 +709,8 @@ describe("Auto Video: less AI-looking, more gripping", () => {
       send: async (p) => (prompts.push(p), { role: "claude", content: p.startsWith("SCRIPT POLISH:") ? "NOTES:\n- Giây 0–2: chào hỏi, người xem lướt đi → mở bằng câu hỏi.\n```json\n" + JSON.stringify(fixed) + "\n```" : JSON.stringify(draft) }),
     };
     const gemini: Agent = { role: "gemini", send: async () => ({ role: "gemini", content: "brief" }) };
-    const { svc } = await service({ claude, gemini });
-    const job: any = await svc.createExplainer({ topic: "Trời xanh" });
+    const { svc } = await service({ claude, gemini, lumreels: fakeLumreels().client });
+    const job: any = await lumreelsExplainer(svc, { topic: "Trời xanh" });
     await until(() => job.stage === "script_review");
     const polish = prompts.find((p) => p.startsWith("SCRIPT POLISH:"))!;
     expect(polish).toContain("Cảnh 1 chào hỏi");
@@ -672,22 +741,18 @@ describe("Auto Video: less AI-looking, more gripping", () => {
     await writeFile(path.join(musicDir, "nhe-nhang.mp3.license.txt"), "YouTube Audio Library — không cần ghi nguồn\n");
     let input: any;
     const renderer = { ...fakeRenderer(), render: async (dir: string, i: any) => ((input = i), await writeFile(path.join(dir, "final.mp4"), "mp4"), { video: path.join(dir, "final.mp4"), thumbnail: path.join(dir, "final.mp4") }) };
-    const { svc } = await service({ musicDir, renderer });
+    const { svc } = await collabService({ musicDir, renderer });
     expect(svc.snapshot().config.music).toEqual([{ name: "nhe-nhang.mp3", license: "YouTube Audio Library — không cần ghi nguồn" }]);
-    await expect(svc.createExplainer({ topic: "Trời xanh", music: "khong-co.mp3" })).rejects.toThrow(/Không có bài/);
-    const job: any = await svc.createExplainer({ topic: "Trời xanh" });
-    await until(() => job.stage === "script_review");
-    await svc.decideScript(job.id, "approve");
-    await until(() => job.stage === "final_review");
+    await expect(svc.createExplainer({ topic: "Trời xanh", engine: "collab", music: "khong-co.mp3" })).rejects.toThrow(/Không có bài/);
+    const job: any = await svc.createExplainer({ topic: "Trời xanh", engine: "collab" });
+    await approveToFinal(svc, job);
     expect(input.music).toMatchObject({ volume: 0.1 });
     expect(input.music.file).toMatch(/^music-.*\.mp3$/);
     expect(input.scenes[0].shots.length).toBeGreaterThanOrEqual(1);
     expect(job.musicUsed).toBe("nhe-nhang.mp3");
     expect(job.seo.checks.find((c: any) => c.text.startsWith("Nhạc nền"))).toMatchObject({ ok: true });
-    const quiet: any = await svc.createExplainer({ topic: "Trời xanh không nhạc", music: "none" });
-    await until(() => quiet.stage === "script_review");
-    await svc.decideScript(quiet.id, "approve");
-    await until(() => quiet.stage === "final_review");
+    const quiet: any = await svc.createExplainer({ topic: "Trời xanh không nhạc", engine: "collab", music: "none" });
+    await approveToFinal(svc, quiet);
     expect(input.music).toBeUndefined();
   });
 });
@@ -712,55 +777,44 @@ describe("Auto Video: background music sources", () => {
     const stock = fakeProvider("openverse");
     let input: any;
     const renderer = { ...fakeRenderer(), render: async (dir: string, i: any) => ((input = i), await writeFile(path.join(dir, "final.mp4"), "mp4"), { video: path.join(dir, "final.mp4"), thumbnail: path.join(dir, "final.mp4") }) };
-    const { svc } = await service({ music: { ai, stock }, renderer });
-    const job: any = await svc.createExplainer({ topic: "Trời xanh" });
-    await until(() => job.stage === "script_review");
-    await svc.decideScript(job.id, "approve");
-    await until(() => job.stage === "final_review");
+    const { svc } = await collabService({ music: { ai, stock }, renderer });
+    const job: any = await svc.createExplainer({ topic: "Trời xanh", engine: "collab" });
+    await approveToFinal(svc, job);
     expect(input.music.file).toMatch(/^music-acestep-.*\.mp3$/);
     expect(job.musicCredit.source).toBe("acestep");
     expect(job.seo.checks.find((c: any) => c.text.startsWith("Nhạc nền")).text).toContain("ACE-Step");
     // A rewrite re-renders: the piece is kept, not composed again.
     await svc.decideFinal(job.id, "revise", "Đổi giọng kể");
-    await until(() => job.stage === "script_review");
-    await svc.decideScript(job.id, "approve");
-    await until(() => job.stage === "final_review");
+    await approveToFinal(svc, job);
     expect(ai.calls).toBe(1);
 
     const broken = fakeProvider("acestep", true);
-    const { svc: svc2 } = await service({ music: { ai: broken, stock }, renderer });
-    const job2: any = await svc2.createExplainer({ topic: "Trời xanh" });
-    await until(() => job2.stage === "script_review");
-    await svc2.decideScript(job2.id, "approve");
-    await until(() => job2.stage === "final_review");
+    const { svc: svc2 } = await collabService({ music: { ai: broken, stock }, renderer });
+    const job2: any = await svc2.createExplainer({ topic: "Trời xanh", engine: "collab" });
+    await approveToFinal(svc2, job2);
     expect(input.music.file).toMatch(/^music-openverse-/);
     expect(job2.progress.some((p: any) => p.text.includes("ACE-Step không cho được nhạc"))).toBe(true);
     const { publishText } = await import("../src/integrations/video/seo.js");
     expect(publishText(job2.script, job2.seo, job2.musicCredit).description).toContain('Nhạc nền: "Sóng nhẹ" — Lan (CC0 (miền công cộng), https://x/1)');
-    await expect(svc2.createExplainer({ topic: "Trời xanh", music: "ai" })).resolves.toBeTruthy();
+    await expect(svc2.createExplainer({ topic: "Trời xanh", engine: "collab", music: "ai" })).resolves.toBeTruthy();
     const { svc: svc3 } = await service();
     await expect(svc3.createExplainer({ topic: "Trời xanh", music: "ai" })).rejects.toThrow(/ACE-Step chưa cấu hình/);
   });
 
   it("follows the owner's music wish, and composes from the line the owner edits at the script review", async () => {
-    const prompts: string[] = [];
-    const claude: Agent = { role: "claude", send: async (p) => (prompts.push(p), { role: "claude", content: JSON.stringify({ ...goodScript, music: "calm, solo piano, light rain" }) }) };
-    const gemini: Agent = { role: "gemini", send: async () => ({ role: "gemini", content: "brief" }) };
     const moods: string[] = [];
     const ai = { kind: "acestep" as const, make: async (i: { mood: string; outBase: string }) => (moods.push(i.mood), await writeFile(`${i.outBase}.mp3`, "mp3"), { file: `${i.outBase}.mp3`, credit: { source: "acestep" as const, license: "MIT" } }) };
-    const { svc } = await service({ claude, gemini, music: { ai } });
-    const job: any = await svc.createExplainer({ topic: "Trời xanh", musicMood: "trầm, chỉ piano và tiếng mưa nhẹ" });
+    const { svc, a } = await collabService({ music: { ai } }, { script: { music: "calm, solo piano, light rain" } });
+    const job: any = await svc.createExplainer({ topic: "Trời xanh", engine: "collab", musicMood: "trầm, chỉ piano và tiếng mưa nhẹ" });
     await until(() => job.stage === "script_review");
-    expect(prompts.find((p) => p.startsWith("VIDEO SCRIPT:"))).toContain('The owner wants this music: "trầm, chỉ piano và tiếng mưa nhẹ"');
+    expect(a.prompts.find((p) => p.startsWith("VIDEO SCRIPT:"))).toContain('The owner wants this music: "trầm, chỉ piano và tiếng mưa nhẹ"');
     expect(job.script.music).toBe("calm, solo piano, light rain");
     await expect(svc.setMusicMood(job.id, "  ")).rejects.toThrow(/không được trống/);
     await svc.setMusicMood(job.id, "warm acoustic guitar, slow");
-    await svc.decideScript(job.id, "approve");
-    await until(() => job.stage === "final_review");
+    await approveToFinal(svc, job);
     expect(moods).toEqual(["warm acoustic guitar, slow"]);
     await expect(svc.setMusicMood(job.id, "x")).rejects.toThrow(/trước khi dựng/);
   });
-
   it("talks to ACE-Step's task API and to Openverse audio", async () => {
     const { createAcestepMusic, createOpenverseMusic } = await import("../src/integrations/video/music.js");
     const dir = await mkdtemp(path.join(os.tmpdir(), "music-"));
@@ -839,15 +893,11 @@ describe("Auto Video: word-by-word captions and a less flat voice", () => {
         },
       ],
     };
-    const claude: Agent = { role: "claude", send: async () => ({ role: "claude", content: JSON.stringify(script) }) };
-    const gemini: Agent = { role: "gemini", send: async () => ({ role: "gemini", content: "brief" }) };
-    const { svc } = await service({ claude, gemini, tts });
+    const { svc } = await collabService({ tts }, { script });
     await svc.setVoiceFx("mock-female", { expr: 1.0 });
     await expect(svc.setVoiceFx("mock-female", { expr: 2 })).rejects.toThrow(/Biểu cảm/);
-    const job: any = await svc.createExplainer({ topic: "Trời xanh" });
-    await until(() => job.stage === "script_review");
-    await svc.decideScript(job.id, "approve");
-    await until(() => job.stage === "final_review");
+    const job: any = await svc.createExplainer({ topic: "Trời xanh", engine: "collab" });
+    await approveToFinal(svc, job);
     expect(temps.every((t) => t === 1)).toBe(true);
     const caps = job.scenes[0].captions;
     const lineStart = (text: string) => caps.find((c: any) => c.text.startsWith(text)).start;
@@ -964,82 +1014,6 @@ describe("VieNeu TTS provider", () => {
   });
 });
 
-describe("Openverse images", () => {
-  it("shortens a description into search words, keeping the end of it", () => {
-    expect(shorterQueries("A curious person looking at the night sky.")).toEqual(["curious person night sky", "person night sky", "night sky", "sky"]);
-  });
-
-  it("asks only for CC0/public-domain, skips links that are not images, and falls back to any orientation", async () => {
-    const dir = await mkdtemp(path.join(os.tmpdir(), "ov-"));
-    const urls: string[] = [];
-    const fetchImpl = (async (url: string) => {
-      urls.push(url);
-      if (url.includes("api.openverse.org")) {
-        const tall = new URL(url).searchParams.get("aspect_ratio") === "tall";
-        const results = tall ? [] : [{ id: "a", url: "https://img/a", width: 3000 }, { id: "b", url: "https://img/b", width: 800 }];
-        return new Response(JSON.stringify({ results }));
-      }
-      if (url === "https://img/a") return new Response("<html>", { headers: { "content-type": "text/html" } });
-      return new Response(new Uint8Array([1, 2, 3]), { headers: { "content-type": "image/jpeg" } });
-    }) as typeof fetch;
-    const ov = createOpenverseImages({ fetchImpl });
-    await ov.generate("city night", path.join(dir, "x.jpg"), { format: "short" });
-    expect(new URL(urls[0]).searchParams.get("license")).toBe("cc0,pdm");
-    expect(new URL(urls[1]).searchParams.has("aspect_ratio")).toBe(false);
-    expect(urls.slice(2)).toEqual(["https://img/a", "https://img/b"]);
-    expect([...(await readFile(path.join(dir, "x.jpg")))]).toEqual([1, 2, 3]);
-  });
-});
-
-describe("mflux images", () => {
-  /** Stands in for mflux_worker.py: same line protocol, writes a tiny file instead of loading FLUX. */
-  async function fakeWorker(dir: string, opts: { failOn?: string } = {}) {
-    const script = path.join(dir, "worker.py");
-    await writeFile(
-      script,
-      [
-        "import json, sys",
-        'print(json.dumps({"ready": True}), flush=True)',
-        "for line in sys.stdin:",
-        "    req = json.loads(line)",
-        `    if ${JSON.stringify(opts.failOn ?? "")} and ${JSON.stringify(opts.failOn ?? "")} in req["prompt"]:`,
-        '        print(json.dumps({"id": req["id"], "ok": False, "error": "boom"}), flush=True); continue',
-        '    open(req["out"], "w").write(json.dumps(req))',
-        '    print(json.dumps({"id": req["id"], "ok": True}), flush=True)',
-      ].join("\n"),
-    );
-    return script;
-  }
-
-  it("keeps one worker, sends the format's size and the references, and gives one prompt one seed", async () => {
-    const dir = await mkdtemp(path.join(os.tmpdir(), "mflux-"));
-    const img = createMfluxImages({ python: "python3", script: await fakeWorker(dir) });
-    await Promise.all([
-      img.generate("a cat", path.join(dir, "1.png"), { format: "short", refs: ["/r/minh.png"] }),
-      img.generate("a cat", path.join(dir, "2.png"), { format: "long" }),
-    ]);
-    const a = JSON.parse(await readFile(path.join(dir, "1.png"), "utf8"));
-    const b = JSON.parse(await readFile(path.join(dir, "2.png"), "utf8"));
-    expect([a.width, a.height, b.width, b.height]).toEqual([720, 1280, 1280, 720]);
-    expect(a.refs).toEqual(["/r/minh.png"]);
-    expect(a.seed).toBe(b.seed);
-    img.close!();
-  });
-
-  it("reports a failed image without stopping the worker", async () => {
-    const dir = await mkdtemp(path.join(os.tmpdir(), "mflux-"));
-    const img = createMfluxImages({ python: "python3", script: await fakeWorker(dir, { failOn: "bad" }) });
-    await expect(img.generate("bad prompt", path.join(dir, "x.png"), { format: "long" })).rejects.toThrow(/mflux: boom/);
-    await img.generate("good prompt", path.join(dir, "y.png"), { format: "long" });
-    img.close!();
-  });
-
-  it("says how to install mflux when its Python is missing", async () => {
-    const img = createMfluxImages({ python: "/nonexistent/python", script: "x.py" });
-    await expect(img.generate("x", "/tmp/x.png", { format: "long" })).rejects.toThrow(/uv tool install mflux/);
-  });
-});
-
 describe("LumReels", async () => {
   const { lumreelsContent, lumreelsDuration, narrationMatch } = await import("../src/integrations/video/lumreels.js");
   const script = {
@@ -1063,29 +1037,6 @@ describe("LumReels", async () => {
     expect(narrationMatch(script, ["ánh nắng trông màu trắng", "Ánh sáng xanh bị tán xạ mạnh hơn!"])).toBe(1);
     expect(narrationMatch(script, ["Ánh nắng trông màu trắng."])).toBe(0.5);
   });
-
-  function fakeLumreels(opts: { failFirst?: boolean } = {}) {
-    const created: { content: string; voice: string; model: string }[] = [];
-    let fail = opts.failFirst ?? false;
-    const client = {
-      baseUrl: "http://lr",
-      templates: async () => [{ id: "011", name: "Giấy cắt dán", blurb: "", category: "faceless", genre: "", technique: ["svg"], narration: true }],
-      voices: async () => ["Hải Đăng", "Mai Anh"],
-      createJob: async (input: any) => (created.push(input), { id: `lr${created.length}`, status: "queued" }),
-      job: async (id: string) => {
-        if (fail) {
-          fail = false;
-          return { id, status: "error", error: "shader lỗi" };
-        }
-        return { id, status: "done" };
-      },
-      download: async (_id: string, out: string) => writeFile(out, "mp4"),
-      thumb: async () => new Response(""),
-      narration: async () => ["Câu mở đầu."],
-      close: () => {},
-    };
-    return { client, created };
-  }
 
   it("builds the approved script with LumReels, skipping pictures and Remotion", async () => {
     const lr = fakeLumreels();
@@ -1609,75 +1560,6 @@ describe("collab engine (Claude · Gemini · Muse)", async () => {
     expect(left).toEqual(["3.bin"]);
   });
 
-  function collabAgents(opt: { long?: boolean; review?: string; rejectAll?: boolean; approveAfter?: number } = {}) {
-    const models: Record<string, Set<string | undefined>> = { claude: new Set(), gemini: new Set() };
-    const claudeOpts: any[] = [];
-    // ~16 s with the mock voice (14 characters a second): two Muse clips.
-    const longLine = "Ánh sáng mặt trời đi qua khí quyển, gặp các phân tử khí rất nhỏ, và ánh sáng xanh có bước sóng ngắn bị tán xạ mạnh hơn nhiều lần so với ánh sáng đỏ, nên khắp bầu trời đều sáng lên một màu xanh dịu.";
-    let critiques = 0;
-    let reviews = 0;
-    const prompts: string[] = [];
-    const script = {
-      title: "Vì sao trời xanh",
-      description: "Mô tả.\n#khoahoc",
-      tags: ["khoa học"],
-      thumbnailText: "Trời xanh",
-      scenes: [1, 2, 3].map((n) => ({ lines: [{ speaker: "narrator", text: n === 3 && opt.long ? longLine : `Câu đọc của cảnh ${n}.` }], visual: `sky picture ${n}` })),
-    };
-    const claude: Agent = {
-      role: "claude",
-      async send(prompt, _c, o) {
-        prompts.push(prompt);
-        models.claude.add(o?.model);
-        if (prompt.startsWith("RESEARCH REVISION:")) return { role: "claude", content: "PHẢN HỒI: 1. Nhận — thêm số liệu\n=== BẢN NGHIÊN CỨU ===\nbản nghiên cứu v2" };
-        if (prompt.startsWith("RESEARCH:")) return { role: "claude", content: "bản nghiên cứu v1" };
-        if (prompt.startsWith("SCRIPT REVIEW:")) {
-          const n = ++reviews;
-          const reject = opt.approveAfter !== undefined ? n <= opt.approveAfter : n === 1 || opt.rejectAll;
-          return { role: "claude", content: reject ? "1. Câu mở chưa đủ mạnh\n2. Cảnh 3: thêm chữ 'hiện đại'\nVERDICT: REJECT" : "VERDICT: APPROVE" };
-        }
-        if (prompt.startsWith("SCRIPT POLISH:")) return { role: "claude", content: "NOTES:\n- Đã thêm 'hiện đại' ở cảnh 3.\n```json\n" + JSON.stringify(script) + "\n```" };
-        if (prompt.startsWith("EDIT REVIEW:")) return (claudeOpts.push(o), { role: "claude", content: opt.review ?? "VERDICT: APPROVE" });
-        if (prompt.startsWith("EDIT PLAN:")) return { role: "claude", content: '{"scenes":[{"scene":1,"clipStart":0,"rate":1},{"scene":2,"clipStart":1,"rate":1,"transition":"cut"},{"scene":3,"clipStart":0,"rate":1}],"thumbnail":{"scene":2,"text":"Ánh sáng tán xạ"}}' };
-        throw new Error(`unexpected Claude prompt: ${prompt.slice(0, 40)}`);
-      },
-    };
-    const gemini: Agent = {
-      role: "gemini",
-      async send(prompt, _c, o) {
-        prompts.push(prompt);
-        models.gemini.add(o?.model);
-        if (prompt.startsWith("RESEARCH CRITIQUE:")) return { role: "gemini", content: ++critiques === 1 ? "1. Thiếu số liệu bước sóng\nAGREE: NO" : "Ổn rồi.\nAGREE: YES" };
-        if (prompt.startsWith("VIDEO SCRIPT:")) return { role: "gemini", content: "```json\n" + JSON.stringify(script) + "\n```" };
-        if (prompt.startsWith("IMAGE REQUESTS:")) return { role: "gemini", content: JSON.stringify({ style: "flat illustration", scenes: [1, 2, 3].map((n) => ({ scene: n, request: `draw scene ${n}${prompt.includes("owner's note") ? " brighter" : ""}` })) }) };
-        if (prompt.startsWith("MOTION REQUESTS:")) return { role: "gemini", content: JSON.stringify({ scenes: [1, 2, 3].map((n) => ({ scene: n, clips: n === 3 && opt.long ? ["đẩy chậm vào bầu trời", "tiếp tục đẩy lên đỉnh trời"] : [`slow push-in ${n}`] })) }) };
-        throw new Error(`unexpected Gemini prompt: ${prompt.slice(0, 40)}`);
-      },
-    };
-    const mediaCalls: { prompt: string; files?: string[] }[] = [];
-    const muse = {
-      role: "muse" as const,
-      async send(prompt: string) {
-        prompts.push(prompt);
-        return { role: "muse" as const, content: "Kịch bản ổn.\nAGREE: YES" };
-      },
-      parallel: 2,
-      running: 0,
-      peak: 0,
-      async media(prompt: string, o: { dir: string; files?: string[] }) {
-        mediaCalls.push({ prompt, files: o.files });
-        muse.peak = Math.max(muse.peak, ++muse.running);
-        await new Promise((r) => setTimeout(r, 5));
-        muse.running--;
-        const video = prompt.includes("video");
-        const file = path.join(o.dir, `m${mediaCalls.length}`);
-        await writeFile(file, Buffer.concat([Buffer.from(video ? "\0\0\0\x20ftypisom" : "RIFF\0\0\0\0WEBPVP8 "), Buffer.alloc(20_000)]));
-        return { reply: "Xong", threadUrl: "t", files: [{ path: file, kind: video ? ("video" as const) : ("image" as const), ext: video ? "mp4" : "webp", bytes: 20_016 }] };
-      },
-    };
-    return { claude, gemini, muse, models, prompts, mediaCalls, claudeOpts };
-  }
-
   it("debates, waits for the CEO at the script and the pictures, then animates and cuts", async () => {
     const a = collabAgents();
     let rendered: any;
@@ -1793,6 +1675,64 @@ describe("collab engine (Claude · Gemini · Muse)", async () => {
     const pool = createMusePoolAgent([{ role: "muse", send, media }], { warn: () => {} });
     await Promise.all([pool.media!("a", { dir: "/tmp" }), pool.media!("b", { dir: "/tmp" })]);
     expect(peak).toBe(1);
+  });
+
+  it("paints out the text Gemini located and sharpens the pictures the render uses", async () => {
+    let rendered: any;
+    const renderer: Renderer = {
+      async render(jobDir, input) {
+        rendered = input;
+        await writeFile(path.join(jobDir, "final.mp4"), "mp4");
+        await writeFile(path.join(jobDir, "thumbnail.png"), "png");
+        return { video: path.join(jobDir, "final.mp4"), thumbnail: path.join(jobDir, "thumbnail.png") };
+      },
+    };
+    const inpainted: number[][][] = [];
+    const sharpened: string[] = [];
+    const { copyFile } = await import("node:fs/promises");
+    const imageFix = {
+      inpaint: async (src: string, out: string, boxes: number[][]) => (inpainted.push(boxes), copyFile(src, out)),
+      upscale: async () => ({ upscaled: true, size: [1, 1] as [number, number] }),
+      upscaleMany: async (pairs: [string, string][]) => {
+        for (const [src, out] of pairs) (sharpened.push(path.basename(src)), await copyFile(src, out));
+        return pairs.length;
+      },
+    };
+    const textCheck = async (file: string) => (path.basename(file).startsWith("muse-img-") ? { ok: false, note: "Ảnh có chữ", boxes: [[100, 100, 200, 400]] } : { ok: true, note: "" });
+    const { svc } = await collabService({ imageFix, textCheck, renderer });
+    const job: any = await svc.createExplainer({ topic: "Vì sao trời xanh", engine: "collab" });
+    await approveToFinal(svc, job);
+    expect(inpainted.length).toBe(job.scenes.length);
+    expect(job.scenes.every((a: any) => a.image.startsWith("clean-"))).toBe(true);
+    expect(job.imageChecks.every((c: any) => c.ok)).toBe(true);
+    expect(sharpened.every((f) => f.startsWith("clean-"))).toBe(true);
+    expect(rendered.scenes.every((s: any) => s.image.startsWith("hd-clean-"))).toBe(true);
+    expect(job.progress.some((p: any) => p.text.includes("đã tự xoá chữ"))).toBe(true);
+  });
+
+  it("checks the finished render for AI tells beside the queue, and follows a reference video's form", async () => {
+    const decomposed: string[] = [];
+    const reaVideo = {
+      async decompose(video: string, out: string) {
+        decomposed.push(path.basename(video));
+        await mkdir(out, { recursive: true });
+        await writeFile(path.join(out, "VIDEO.md"), "Hook in 1.5 s, 2.1 s shots, captions word by word.");
+        await writeFile(path.join(out, "report.html"), "<html></html>");
+        await writeFile(path.join(out, "breakdown.json"), JSON.stringify({ summary: { verdict: "AI 80%", confidence: 0.5 }, shots: [{ start: 0, end: 2, base: { label: "ai_video", probs: { ai_video: 0.86 } }, deterministic: { evidence: ["Warped lid"] } }] }));
+      },
+    };
+    const { svc, a } = await collabService({ reaVideo });
+    const { id } = await svc.addReference(Buffer.alloc(20_000, 1), "mp4");
+    const job: any = await svc.createExplainer({ topic: "Vì sao trời xanh", engine: "collab", reference: id });
+    await until(() => job.stage === "script_review");
+    expect(job.referenceBrief).toContain("Hook in 1.5 s");
+    expect(a.prompts.find((p) => p.startsWith("VIDEO SCRIPT:"))).toContain("=== Reference video ===");
+    await approveToFinal(svc, job);
+    await until(() => Boolean(job.aiLook));
+    expect(decomposed).toEqual([id, "final.mp4"]);
+    expect(job.aiLook.shots[0]).toMatchObject({ scene: 1, ai: 0.86, evidence: ["Warped lid"] });
+    expect(svc.aiLookFile(job.id, "report.html")).toMatch(/ai-look\/report\.html$/);
+    expect(svc.aiLookFile(job.id, "../jobs.json")).toBeUndefined();
   });
 
   it("is refused without a real Muse that can make media", async () => {

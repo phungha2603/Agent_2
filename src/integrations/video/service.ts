@@ -6,32 +6,33 @@ import path from "node:path";
 import type { Agent, ClaudeQuota, Usage } from "../../types.js";
 import { onQuota } from "../../agents/claudeQuota.js";
 import type { MuseAgent } from "../../agents/muse.js";
-import { MORE_MOTION, REALISM_STYLE, REALISM_STYLE_VI, sanitizePrompt } from "./realism.js";
+import { MORE_MOTION, sanitizePrompt } from "./realism.js";
 import { autoShots, clipsOf, normalizeShots, speechBreaks } from "./shots.js";
 import type { MusicProvider } from "./music.js";
 import type { GeminiWebImages } from "./geminiWeb.js";
-import { CLIP_SEC, editPlan, imageRequests, motionRequests, museClipPrompt, museImagePrompt, researchDebate, reviewScript, reviewEdit, scriptDebate, type CollabCtx, type CollabState, type EditPlan, type EditScene } from "./collab.js";
+import { CLIP_SEC, castIdOf, editPlan, imageRequests, motionRequests, museClipPrompt, museImagePrompt, researchDebate, reviewScript, reviewEdit, scriptDebate, type CastItem, type CollabCtx, type CollabState, type EditPlan, type EditScene } from "./collab.js";
 import { STILL_SCORE, createClipTools, type ClipTools } from "./clipTools.js";
 import { UserError } from "../../orchestrator/scheduler.js";
 import { writeFileAtomic } from "../../store/atomicWrite.js";
 import { captionChunks, concatPcm, encodeWav, parseWav, voicedRange, wavDurationSec, whooshWav, type Pcm } from "./media.js";
-import type { ImageProvider, TtsProvider, Voice } from "./providers.js";
+import type { TtsProvider, Voice } from "./providers.js";
 import type { Publisher } from "./publish.js";
 import type { Renderer } from "./render.js";
-import { lumreelsContent, lumreelsDuration, lumreelsSceneContent, narrationMatch, type LumreelsClient, type LumreelsTemplate } from "./lumreels.js";
+import { lumreelsContent, lumreelsDuration, narrationMatch, type LumreelsClient, type LumreelsTemplate } from "./lumreels.js";
 import { spawn } from "node:child_process";
-import { SCENE_KINDS, parsePolish, polishPrompt, scriptLint, biblePrompt, mockWriter, outlinePrompt, parseBible, parseScript, researchPrompt, scriptPrompt, spokenWords } from "./script.js";
-import { estimates, FLOW } from "./eta.js";
+import { parsePolish, polishPrompt, scriptLint, biblePrompt, mockWriter, outlinePrompt, parseBible, parseScript, researchPrompt, scriptPrompt, spokenWords } from "./script.js";
+import { estimates, FLOW, type Engine } from "./eta.js";
 import { keyPointsBlock, mergeSeo, mockSeo, parseSeo, publishText, rightsChecks, seoPrompt, type SeoPart } from "./seo.js";
 import { applyFx, cleanFx, NO_FX, isPlain, type VoiceFx } from "./voiceFx.js";
 import { MAX_SOURCES, fetchSources, linksIn, parseAudience, parseHook } from "./brief.js";
 import type { TextCheck, TextVerdict } from "./textCheck.js";
 import type { ImageFix } from "./imageFix.js";
 import { parseBreakdown, referenceBrief, type ReaVideo } from "./aiLook.js";
+import type { ModelRow } from "./modelMap.js";
 import { renderHyperframesScene } from "./hyperframes.js";
 import { loadPromptLibrary, type PromptLibrary } from "./promptLibrary.js";
 import { buildStyledFilm, listStyles, type FilmStyle } from "./styledFilm.js";
-import type { Character, ClaudeUsage, ClipFlag, Niche, RenderInput, SceneAsset, Script, Series, VideoDuration, VideoFormat, VideoJob, VideoStage } from "./types.js";
+import type { Character, ClaudeUsage, ClipFlag, RenderInput, SceneAsset, Script, Series, VideoDuration, VideoFormat, VideoJob, VideoStage } from "./types.js";
 
 /**
  * The Auto Video tab. One job at a time moves through
@@ -46,12 +47,11 @@ import type { Character, ClaudeUsage, ClipFlag, Niche, RenderInput, SceneAsset, 
  * rewrite reuses every image that didn't change instead of paying for it again.
  */
 
-/** mixed = the picture source follows each scene's kind (FLUX, Openverse, LumReels, Muse). */
-export type ImageSource = "ai" | "stock" | "mixed";
-
 const geminiSessionOf = (jobId: string) => `video-${jobId}`;
 
 export interface VideoDeps {
+  /** Which model runs each step, for the model table on /video. */
+  models?: ModelRow[];
   dataDir?: string;
   /** null = the mock writer (no Gemini/Claude configured). */
   gemini: Agent | null;
@@ -67,11 +67,9 @@ export interface VideoDeps {
   endGeminiSession?: (session: string) => Promise<void>;
   claude: Agent | null;
   tts: TtsProvider;
-  images: { ai?: ImageProvider; stock?: ImageProvider };
   renderer: Renderer;
   publisher: Publisher;
   defaultVoice: string;
-  explainerStyle?: string;
   defaultPrivacy?: "public" | "unlisted" | "private";
   /** Motion-graphics explainers through a local LumReels server (optional). */
   lumreels?: LumreelsClient;
@@ -121,12 +119,11 @@ export interface LumreelsRef {
 }
 
 export type JobWithSource = VideoJob & {
-  imageSource: ImageSource;
   failedStage?: VideoStage;
   /** Explainer narrator; empty = default. */
   voice?: string;
-  /** "lumreels" = motion graphics by LumReels; "collab" = Claude, Gemini and Muse together (collab.ts). */
-  engine?: "slides" | "lumreels" | "collab" | "styled";
+  /** "lumreels" = motion graphics by LumReels; "collab" = Claude, Gemini and Muse together (collab.ts, also every series episode); "styled" = a Lemo-Opuscar film. */
+  engine: Engine;
   /** The Lemo-Opuscar style of a styled film. */
   styled?: { slug: string; name: string };
   lumreels?: LumreelsRef;
@@ -139,19 +136,16 @@ export type JobWithSource = VideoJob & {
   seoBack?: "final_review" | "published";
   /** The picture a thumbnail is drawn on when the video has no scene pictures (LumReels). */
   thumbFrame?: string;
-  /** Compare/process scenes as HyperFrames motion graphics (mixed sources and the collab engine). */
+  /** Compare/process scenes as HyperFrames motion graphics (collab engine). */
   sceneGraphics?: "hyperframes";
-  /** mixed sources: the LumReels style for compare/process scenes (unset = Remotion draws the diagram). */
-  sceneLumreels?: { templateId: string; templateName: string; model: string };
-  /** mixed sources: per scene index, the LumReels or Muse media made for it, by a key of what made it. */
-  sceneMedia?: Record<string, { key: string; lumreelsJobId?: string; image?: string; clip?: string }>;
+  /** Per scene index, the HyperFrames clip made for it, by a key of what made it. */
+  sceneMedia?: Record<string, { key: string; image?: string; clip?: string }>;
   /** Text-check verdicts by image file name, so a picture is checked once. */
   checkedImages?: Record<string, TextVerdict>;
-  /** Pictures the CEO kept although the check flagged them. */
-  approvedImages?: string[];
-  /** CEO's redraw notes per scene index (slides engine); n makes each redraw a new picture. */
-  imageRedo?: Record<string, { note: string; n: number }>;
 };
+
+/** Where a picture is saved and whose log tells about it: a video's folder, or a series' (character portraits). */
+type Out = { dir: string; log: (text: string) => void };
 
 const AUTO_STAGES: VideoStage[] = ["researching", "writing", "producing", "animating", "editing", "rendering", "polishing", "seo", "publishing"];
 const MAX_STAGE_LOG = 60;
@@ -424,7 +418,6 @@ export class VideoService extends EventEmitter {
       config: {
         writer: this.deps.claude && this.deps.gemini ? "real" : "mock",
         tts: this.deps.tts.kind,
-        images: { ai: this.deps.images.ai?.kind ?? null, stock: this.deps.images.stock?.kind ?? null },
         youtube: this.deps.publisher.youtubeReady,
         facebook: this.deps.publisher.facebookReady,
         defaultPrivacy: this.deps.defaultPrivacy ?? "private",
@@ -436,6 +429,7 @@ export class VideoService extends EventEmitter {
         reaVideo: Boolean(this.deps.reaVideo),
         imageFix: Boolean(this.deps.imageFix),
         promptLibrary: this.library?.count ?? 0,
+        models: this.deps.models ?? [],
         collabModels: this.deps.collab ? { claude: this.deps.collab.claudeModel, gemini: this.deps.collab.geminiModel } : null,
         music: this.musicCache,
         musicSources: { ai: Boolean(this.deps.music?.ai), stock: Boolean(this.deps.music?.stock) },
@@ -459,11 +453,9 @@ export class VideoService extends EventEmitter {
     };
   }
 
-  /** The steps this video goes through: SEO only when it will run, the picture review of the slides engine only when it stopped there. */
+  /** The steps this video goes through: SEO only when it will run. */
   private flowOf(j: JobWithSource): VideoStage[] {
-    const flow = FLOW[j.engine ?? "slides"].filter((st) => st !== "seo" || j.seo || j.stage === "seo" || this.publishReady());
-    if (!flow.includes("image_review") && (j.stage === "image_review" || j.imageChecks?.some((c) => !c.ok))) flow.splice(flow.indexOf("producing") + 1, 0, "image_review");
-    return flow;
+    return FLOW[j.engine ?? "collab"].filter((st) => st !== "seo" || j.seo || j.stage === "seo" || this.publishReady());
   }
 
   private publishReady(): boolean {
@@ -597,24 +589,23 @@ export class VideoService extends EventEmitter {
     return s;
   }
 
-  /** One reference portrait per character, used as an input image for every scene they appear in. */
+  /**
+   * One reference portrait per character, attached to every scene picture
+   * they appear in: drawn like the episode pictures (Gemini web, else Muse).
+   */
   async makePortraits(id: string): Promise<Series> {
     const s = this.needSeries(id);
-    const ai = this.deps.images.ai;
-    if (!ai) throw new UserError("Chưa có nguồn ảnh AI (VIDEO_IMAGES=mflux).");
+    if (!this.geminiWebReady() && !this.deps.muse?.media) throw new UserError("Vẽ ảnh nhân vật cần Gemini web (VIDEO_COLLAB_IMAGES=gemini-web) hoặc Muse thật (MUSE_PROVIDER=real).");
     if (this.busySeries.has(id)) throw new UserError("Đang tạo ảnh nhân vật cho phim này.");
     this.busySeries.add(id);
     this.emit("change");
+    const out: Out = { dir: this.seriesDir(id), log: (text) => console.warn(`[${s.title}] ${text}`) };
     try {
+      await mkdir(out.dir, { recursive: true });
       for (const c of s.characters) {
-        if (c.refImage && (await exists(path.join(this.seriesDir(id), c.refImage)))) continue;
-        const name = `char-${hash(c.name, c.look, s.style)}.png`;
-        await ai.generate(
-          `Character reference portrait of ${c.name}: ${c.look}. Front view, head and shoulders, neutral expression, plain light background. Art style: ${s.style}. No text, signature or watermark.`,
-          path.join(this.seriesDir(id), name),
-          { format: "long" },
-        );
-        c.refImage = name;
+        if (c.refImage && (await exists(path.join(out.dir, c.refImage)))) continue;
+        const prompt = `Tạo đúng 1 ảnh tham chiếu nhân vật, tỉ lệ 9:16.\nNhân vật ${c.name}: ${c.look}.\nChính diện, từ đầu đến hông, nét mặt bình thường, nền sáng trơn.\nPhong cách: ${s.style}.\nKhông có chữ, số, chữ ký hay watermark trong ảnh. Không hỏi lại, tạo luôn.`;
+        c.refImage = await this.drawPicture(out, prompt, new AbortController().signal, []);
         await this.save();
       }
     } finally {
@@ -637,7 +628,6 @@ export class VideoService extends EventEmitter {
     format?: string;
     duration?: string;
     notes?: string;
-    imageSource?: string;
     voice?: string;
     engine?: string;
     templateId?: string;
@@ -681,7 +671,6 @@ export class VideoService extends EventEmitter {
         format: "short", // LumReels renders 9:16 only
         duration: parseDuration(input.duration, "short"),
         notes: input.notes,
-        imageSource: "ai", // unused: LumReels draws the scenes itself
         voice,
         engine: "lumreels",
         lumreels: { templateId: tpl.id, templateName: tpl.name, model },
@@ -698,7 +687,6 @@ export class VideoService extends EventEmitter {
         format: parseFormat(input.format),
         duration: parseDuration(input.duration, parseFormat(input.format)),
         notes: input.notes,
-        imageSource: "ai", // unused: the film is drawn in code
         voice: input.voice?.trim() || undefined,
         engine: "styled",
         styled: { slug: style.slug, name: style.name },
@@ -714,23 +702,13 @@ export class VideoService extends EventEmitter {
         format: parseFormat(input.format),
         duration: parseDuration(input.duration, parseFormat(input.format)),
         notes: input.notes,
-        imageSource: "ai", // unused: Muse draws the pictures
         voice: input.voice?.trim() || undefined,
         engine: "collab",
         collab: { scenes: [], debate: [] },
         ...controls,
       });
     }
-    const format = parseFormat(input.format);
-    const imageSource = this.pickSource(input.imageSource, "explainer");
-    let sceneLumreels: JobWithSource["sceneLumreels"];
-    if (imageSource === "mixed" && this.deps.lumreels && input.templateId) {
-      const tpl = (await this.deps.lumreels.templates()).find((t) => t.id === String(input.templateId).padStart(3, "0"));
-      if (!tpl) throw new UserError("Không có mẫu LumReels này.");
-      const model = ["auto", "sonnet", "opus", "haiku"].includes(String(input.model)) ? String(input.model) : (this.deps.lumreelsModel ?? "auto");
-      sceneLumreels = { templateId: tpl.id, templateName: tpl.name, model };
-    }
-    return this.addJob({ niche: "explainer", topic, format, duration: parseDuration(input.duration, format), notes: input.notes, imageSource, sceneLumreels, voice: input.voice?.trim() || undefined, ...controls });
+    throw new UserError("Chọn kiểu dựng: LumReels, AI phối hợp hoặc phim phong cách.");
   }
 
   /** A new explainer on one of the follow-up topics of a finished one, with the same settings. */
@@ -739,17 +717,15 @@ export class VideoService extends EventEmitter {
     const topic = job.seo?.followUps?.[index];
     if (!topic) throw new UserError("Không có gợi ý chủ đề này.");
     const from = job.seo?.title ?? job.script?.title ?? job.topic;
-    const engine =
-      (job.engine === "lumreels" && !this.deps.lumreels) || (job.engine === "collab" && !this.collabReady()) || (job.engine === "styled" && !this.styledReady()) ? "slides" : (job.engine ?? "slides");
+    if (job.seriesId) throw new UserError("Tập phim không có gợi ý video tiếp theo: tạo tập mới trong phim.");
     return this.createExplainer({
       topic,
       format: job.format,
       duration: job.duration,
-      imageSource: job.imageSource,
       voice: job.voice,
-      engine,
-      templateId: engine === "lumreels" ? job.lumreels?.templateId : job.sceneLumreels?.templateId,
-      model: engine === "lumreels" ? job.lumreels?.model : job.sceneLumreels?.model,
+      engine: job.engine,
+      templateId: job.lumreels?.templateId,
+      model: job.lumreels?.model,
       audience: job.audience,
       hook: job.hook,
       music: job.music,
@@ -771,7 +747,7 @@ export class VideoService extends EventEmitter {
   async decideImages(id: string, action: string, redo?: { scene?: unknown; note?: unknown }[]): Promise<void> {
     const job = this.needJob(id);
     if (job.stage !== "image_review") throw new UserError("Video này không ở bước duyệt ảnh.");
-    if (!job.collab) return this.decideSlideImages(job, action, redo);
+    if (!job.collab) throw new UserError("Video này không có bước duyệt ảnh.");
     if (action === "approve") {
       this.setStage(job, "animating", "Bạn đã duyệt ảnh.");
     } else if (action === "redo") {
@@ -791,32 +767,11 @@ export class VideoService extends EventEmitter {
     if (action !== "reject") this.enqueue(id);
   }
 
-  /** Slides engine: the review only happens when the text check flagged a picture. */
-  private async decideSlideImages(job: JobWithSource, action: string, redo?: { scene?: unknown; note?: unknown }[]): Promise<void> {
-    if (action === "approve") {
-      job.approvedImages = [...new Set([...(job.approvedImages ?? []), ...(job.imageChecks ?? []).filter((c) => !c.ok).map((c) => job.scenes?.[c.scene - 1]?.image ?? "")])].filter(Boolean);
-      this.setStage(job, "rendering", "Bạn đã duyệt ảnh.");
-    } else if (action === "redo") {
-      const list = (Array.isArray(redo) ? redo : []).map((r) => ({ scene: Number(r?.scene), note: String(r?.note ?? "").trim() }));
-      if (!list.length) throw new UserError("Chọn ít nhất một cảnh cần vẽ lại.");
-      for (const r of list) {
-        if (!job.script?.scenes[r.scene - 1]) throw new UserError(`Không có cảnh ${r.scene}.`);
-        if (!r.note) throw new UserError(`Ghi rõ cần sửa gì ở ảnh cảnh ${r.scene}.`);
-        const old = job.imageRedo?.[r.scene - 1];
-        (job.imageRedo ??= {})[r.scene - 1] = { note: r.note, n: (old?.n ?? 0) + 1 };
-      }
-      this.setStage(job, "producing", `Yêu cầu vẽ lại cảnh ${list.map((r) => r.scene).join(", ")}.`);
-    } else if (action === "reject") {
-      this.setStage(job, "stopped", "Bạn đã bỏ video này.");
-    } else throw new UserError("action phải là approve, redo hoặc reject");
-    await this.save();
-    if (action !== "reject") this.enqueue(job.id);
-  }
-
   async createEpisode(seriesId: string, input: { topic?: string; notes?: string; format?: string; duration?: string }): Promise<VideoJob> {
     const s = this.needSeries(seriesId);
     const episodes = this.jobs.filter((j) => j.seriesId === s.id && j.stage !== "stopped");
     const episode = Math.max(0, ...episodes.map((j) => j.episode ?? 0)) + 1;
+    if (!this.collabReady()) throw new UserError("Phim dài tập chạy bằng AI phối hợp: cần Claude, Gemini và Muse thật (VIDEO_WRITER=real, MUSE_PROVIDER=real).");
     return this.addJob({
       niche: "series",
       seriesId: s.id,
@@ -825,28 +780,12 @@ export class VideoService extends EventEmitter {
       notes: input.notes,
       format: input.format ? parseFormat(input.format) : s.format,
       duration: input.duration ? parseDuration(input.duration, s.format) : (s.duration ?? parseDuration(undefined, s.format)),
-      imageSource: this.pickSource("ai", "series"),
+      engine: "collab",
+      collab: { scenes: [], debate: [] },
     });
   }
 
-  private pickSource(wanted: string | undefined, niche: Niche): ImageSource {
-    const { ai, stock } = this.deps.images;
-    if (niche === "series") {
-      if (!ai) throw new UserError("Phim dài tập cần ảnh AI: đặt VIDEO_IMAGES=mflux (hoặc mock để thử).");
-      return "ai";
-    }
-    if (wanted === "mixed") {
-      if (!ai) throw new UserError("Tự chọn nguồn theo loại cảnh cần ảnh AI (VIDEO_IMAGES=mflux).");
-      return "mixed";
-    }
-    if (wanted === "ai" && ai) return "ai";
-    if (wanted === "stock" && stock) return "stock";
-    if (stock) return "stock";
-    if (ai) return "ai";
-    throw new UserError("Chưa có nguồn ảnh: bật Openverse (mặc định) hoặc đặt VIDEO_IMAGES=mflux.");
-  }
-
-  private async addJob(fields: Pick<JobWithSource, "niche" | "topic" | "format" | "imageSource"> & Partial<JobWithSource>): Promise<VideoJob> {
+  private async addJob(fields: Pick<JobWithSource, "niche" | "topic" | "format" | "engine"> & Partial<JobWithSource>): Promise<VideoJob> {
     const job: JobWithSource = {
       id: `vid-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
       stage: "researching",
@@ -1180,7 +1119,8 @@ export class VideoService extends EventEmitter {
       for (const d of job.sourceDocs) this.log(job, d.text ? `Đã đọc ${d.url} (${d.text.length.toLocaleString("vi-VN")} ký tự).` : `⚠ Không đọc được ${d.url}: ${d.error}. AI sẽ chỉ dùng phần chữ bạn dán.`);
       if (signal.aborted) return;
     }
-    if (job.engine === "collab") {
+    // An episode's outline needs no fact-check debate: Gemini writes it from the bible and the episodes before.
+    if (job.engine === "collab" && !series) {
       const res = await researchDebate(job, this.collabCtx(job, signal));
       if (signal.aborted) return;
       job.research = res.brief;
@@ -1205,10 +1145,15 @@ export class VideoService extends EventEmitter {
     const series = job.seriesId ? this.needSeries(job.seriesId) : undefined;
     if (job.engine === "collab") {
       // A rewrite the owner asked for starts from Claude's last notes, so the new round does not undo them.
-      const res = await scriptDebate(job, job.research ?? "", this.collabCtx(job, signal), job.script, job.feedback.length ? job.collab?.claudeNotes : undefined);
+      const res = await scriptDebate(job, job.research ?? "", this.collabCtx(job, signal), job.script, job.feedback.length ? job.collab?.claudeNotes : undefined, series);
       if (signal.aborted) return;
       job.script = res.script;
       Object.assign(job.collab!, { scriptAgreed: res.agreed, claudeApproved: res.approved, claudeNotes: res.claudeNotes });
+      if (series) {
+        this.setStage(job, "script_review", `Kịch bản tập ${job.episode} xong: ${job.script.scenes.length} cảnh, ${spokenWords(job.script)} từ${res.approved ? ", Claude đã duyệt" : ", Claude CHƯA duyệt"}. Chờ bạn duyệt.`);
+        this.emit("finished", job);
+        return;
+      }
       // Claude's last review was a reject when the round cap ran out: its required changes go to the retention edit as must-fix.
       const before = job.script;
       await this.polishScript(job, signal, undefined, this.deps.collab?.claudeModel, res.approved ? undefined : res.claudeNotes);
@@ -1230,7 +1175,7 @@ export class VideoService extends EventEmitter {
     const script = this.deps.claude
       ? await this.askJson(
           this.deps.claude,
-          scriptPrompt({ job, series, brief: job.research ?? "", imageSource: job.imageSource, previousScript: job.script }),
+          scriptPrompt({ job, series, brief: job.research ?? "", previousScript: job.script }),
           job.topic || `Tập ${job.episode}`,
           (t) => parseScript(t, speakers),
           signal,
@@ -1420,94 +1365,7 @@ export class VideoService extends EventEmitter {
     if (job.engine === "lumreels") return this.produceLumreels(job, signal);
     if (job.engine === "styled") return this.produceStyled(job, signal);
     if (job.engine === "collab") return this.produceCollab(job, signal);
-    const script = job.script!;
-    const series = job.seriesId ? this.needSeries(job.seriesId) : undefined;
-    const dir = this.jobDir(job.id);
-    await mkdir(dir, { recursive: true });
-    const images = job.imageSource === "stock" ? this.deps.images.stock : this.deps.images.ai;
-    if (!images) throw new Error(`Nguồn ảnh "${job.imageSource}" không còn được cấu hình.`);
-    const assets: SceneAsset[] = [];
-    const skip = this.takeRetryScope(job);
-    const errors: { scene: number; error: string }[] = [];
-    job.work = { done: 0, total: script.scenes.length };
-    // A failing scene does not stop the others: the CEO retries just the ones that failed.
-    for (const [i, scene] of script.scenes.entries()) {
-      if (signal.aborted) return;
-      const old = skip(i);
-      if (old) {
-        errors.push(old);
-        continue;
-      }
-      const kind = scene.kind && job.imageSource === "mixed" ? ` (${SCENE_KINDS[scene.kind].toLowerCase()})` : "";
-      this.log(job, `Cảnh ${i + 1}/${script.scenes.length}${kind}: giọng đọc + hình…`);
-      try {
-        const voiced = await this.voiceScene(job, scene, i, dir, series);
-        const media = job.imageSource === "mixed" ? await this.mixedMedia(job, scene, i, voiced.durationSec, dir, signal) : { image: await this.drawStill(job, images, scene, i, dir, series) };
-        if (signal.aborted) return;
-        assets.push({ ...voiced, ...media });
-      } catch (err) {
-        if (signal.aborted) return;
-        errors.push({ scene: i + 1, error: (err as Error).message });
-        this.log(job, `⚠ Cảnh ${i + 1} lỗi: ${(err as Error).message}`);
-      }
-      job.work = { done: i + 1, total: script.scenes.length };
-      this.emit("change");
-    }
-    this.failScenes(job, errors);
-    job.scenes = assets;
-    const flagged = await this.checkImages(job, signal);
-    if (signal.aborted) return;
-    const total = assets.reduce((n, a) => n + a.durationSec, 0);
-    const waiting = flagged.filter((f) => !job.approvedImages?.includes(job.scenes![f.scene - 1].image));
-    if (waiting.length) {
-      this.setStage(job, "image_review", `⚠ Ảnh cảnh ${waiting.map((f) => f.scene).join(", ")} có chữ/số. Chờ bạn xem: vẽ lại cảnh đó hoặc vẫn dùng.`);
-      this.emit("finished", job);
-      return;
-    }
-    this.setStage(job, "rendering", `Xong giọng và hình: tổng ${Math.round(total)} giây.`);
-  }
-
-  /** One picture from an image provider (AI prompt or stock words), named by what produced it so it is never made twice. */
-  private async drawStill(job: JobWithSource, images: ImageProvider, scene: Script["scenes"][number], i: number, dir: string, series?: Series, query?: string): Promise<string> {
-    const stock = images.kind === "openverse";
-    const { prompt, refs } = stock ? { prompt: query ?? scene.visual, refs: [] as string[] } : this.imagePrompt(this.clean(job, scene.visual), scene.lines.map((l) => l.speaker), job, series, job.imageRedo?.[i]);
-    // "photo-" marks a real photo in a mixed video: the text check skips it (a real street has real signs).
-    const image = `${stock && job.imageSource === "mixed" ? "photo" : "img"}-${hash(images.kind, prompt, job.format, ...refs)}.${stock ? "jpg" : "png"}`;
-    if (!(await exists(path.join(dir, image)))) await images.generate(prompt, path.join(dir, image), { format: job.format, refs });
-    return image;
-  }
-
-  /**
-   * Mixed sources: the scene's kind picks where its picture comes from —
-   * a real photo for an example, a LumReels clip (or a diagram Remotion
-   * draws) for compare/process, a Muse clip for motion, FLUX otherwise.
-   * Every route falls back to the FLUX picture when its source is missing.
-   */
-  private async mixedMedia(job: JobWithSource, scene: Script["scenes"][number], i: number, seconds: number, dir: string, signal: AbortSignal): Promise<Omit<SceneAsset, "audio" | "durationSec" | "captions">> {
-    const kind = scene.kind ?? "concept";
-    const { ai, stock } = this.deps.images;
-    const drawAi = () => this.drawStill(job, ai!, scene, i, dir);
-    if (kind === "example" && stock) {
-      try {
-        return { image: await this.drawStill(job, stock, scene, i, dir, undefined, scene.search || scene.visual) };
-      } catch (e) {
-        this.log(job, `Cảnh ${i + 1}: không có ảnh thật phù hợp (${(e as Error).message}) — vẽ ảnh AI.`);
-      }
-    }
-    if ((kind === "compare" || kind === "process") && job.sceneGraphics === "hyperframes" && this.hyperframesReady()) {
-      const hf = await this.hyperframesSceneClip(job, scene, i, seconds, dir, signal, job.imageRedo?.[i]?.note);
-      return { image: hf.image, clip: hf.clip, clipSec: hf.clipSec, clipStart: 0, rate: 1, clipFit: "contain" };
-    }
-    if (kind === "compare" || kind === "process") {
-      const image = await drawAi();
-      if (this.deps.lumreels && job.sceneLumreels) {
-        const { clip, clipSec } = await this.lumreelsSceneClip(job, scene, i, seconds, dir, signal);
-        return { image, clip, clipSec, clipStart: 0, rate: 1, clipFit: "contain" };
-      }
-      return scene.graphic ? { image, graphic: { kind, ...scene.graphic } } : { image };
-    }
-    if (kind === "motion" && this.deps.muse?.media) return this.museSceneClip(job, scene, i, dir, signal);
-    return { image: await drawAi() };
+    throw new Error(`Kiểu dựng "${job.engine}" không còn được hỗ trợ.`);
   }
 
   styledReady(): boolean {
@@ -1583,7 +1441,7 @@ export class VideoService extends EventEmitter {
    */
   private async hyperframesSceneClip(job: JobWithSource, scene: Script["scenes"][number], i: number, seconds: number, dir: string, signal: AbortSignal, note?: string): Promise<{ image: string; clip: string; clipSec: number }> {
     const sec = Math.ceil((seconds + 0.6) * 10) / 10;
-    const key = hash("hf", job.format, String(sec), scene.lines.map((l) => l.text).join(" "), scene.onScreenText ?? "", JSON.stringify(scene.graphic ?? null), note ?? "");
+    const key = hash("hf", job.format, String(sec), scene.lines.map((l) => l.text).join(" "), scene.onScreenText ?? "", "null", note ?? "");
     const media = (job.sceneMedia ??= {});
     const cur = media[i]?.key === key ? media[i] : (media[i] = { key });
     if (!cur.clip || !(await exists(path.join(dir, cur.clip)))) {
@@ -1591,7 +1449,7 @@ export class VideoService extends EventEmitter {
       this.log(job, `Cảnh ${i + 1}: Claude dựng sơ đồ bằng HyperFrames (${sec} giây) — vài phút…`);
       await renderHyperframesScene(
         this.deps.claude!,
-        { scene: i + 1, seconds: sec, format: job.format, kind: scene.kind ?? "process", narration: scene.lines.map((l) => l.text).join(" "), onScreenText: scene.onScreenText, graphic: scene.graphic, visual: scene.visual, videoTitle: job.script?.title ?? job.topic ?? "", note },
+        { scene: i + 1, seconds: sec, format: job.format, kind: scene.kind ?? "process", narration: scene.lines.map((l) => l.text).join(" "), onScreenText: scene.onScreenText, visual: scene.visual, videoTitle: job.script?.title ?? job.topic ?? "", note },
         path.join(dir, `hf-scene-${i + 1}`),
         path.join(dir, clip),
         { ...this.deps.hyperframes!, library: this.library },
@@ -1609,61 +1467,6 @@ export class VideoService extends EventEmitter {
     if (!cur.image) throw new Error("không lấy được khung hình của sơ đồ HyperFrames");
     this.log(job, `Cảnh ${i + 1}: xong sơ đồ HyperFrames (${clipSec.toFixed(1)} giây).`);
     return { image: cur.image, clip: cur.clip, clipSec };
-  }
-
-  /** A compare/process scene as a short LumReels clip; the LumReels job is kept so a retry follows it instead of starting over. */
-  private async lumreelsSceneClip(job: JobWithSource, scene: Script["scenes"][number], i: number, seconds: number, dir: string, signal: AbortSignal): Promise<{ clip: string; clipSec: number }> {
-    const lr = this.deps.lumreels!;
-    const ref = job.sceneLumreels!;
-    const clipSec = Math.max(10, Math.ceil(seconds + 0.5));
-    const content = lumreelsSceneContent(scene, SCENE_KINDS[scene.kind ?? "process"]);
-    const key = hash(content, ref.templateId, ref.model, String(clipSec));
-    const media = (job.sceneMedia ??= {});
-    const cur = media[i]?.key === key ? media[i] : (media[i] = { key });
-    if (cur.clip && (await exists(path.join(dir, cur.clip)))) return { clip: cur.clip, clipSec };
-    if (!cur.lumreelsJobId) {
-      const voices = await lr.voices();
-      // Its voice is muted under ours, but LumReels still needs one it knows.
-      const voice = voices.includes(this.deps.defaultVoice) ? this.deps.defaultVoice : voices[0];
-      cur.lumreelsJobId = (await lr.createJob({ templateId: ref.templateId, content, durationS: clipSec, voice, model: ref.model })).id;
-      await this.save();
-      this.log(job, `Cảnh ${i + 1}: LumReels vẽ sơ đồ (${clipSec} giây, mẫu ${ref.templateId}) — thường 5–10 phút…`);
-    }
-    const lrId = cur.lumreelsJobId;
-    try {
-      if (!(await this.waitLumreels(job, lrId, signal, `cảnh ${i + 1}`))) throw new Error("đã dừng");
-    } catch (e) {
-      if (!signal.aborted) cur.lumreelsJobId = undefined;
-      throw e;
-    }
-    const name = `lr-scene-${i + 1}-${lrId}.mp4`;
-    await lr.download(lrId, path.join(dir, name));
-    cur.clip = name;
-    return { clip: name, clipSec };
-  }
-
-  /** A motion scene: Muse draws the picture, then turns it into a 10-second clip. */
-  private async museSceneClip(job: JobWithSource, scene: Script["scenes"][number], i: number, dir: string, signal: AbortSignal): Promise<Omit<SceneAsset, "audio" | "durationSec" | "captions">> {
-    const redo = job.imageRedo?.[i];
-    const request = `${scene.visual}${redo ? `\nSửa theo yêu cầu: ${redo.note}. (Lần vẽ ${redo.n + 1})` : ""}`;
-    const key = hash(request, job.format);
-    const media = (job.sceneMedia ??= {});
-    const cur = media[i]?.key === key ? media[i] : (media[i] = { key });
-    if (!cur.image || !(await exists(path.join(dir, cur.image)))) {
-      this.log(job, `Cảnh ${i + 1}: Muse vẽ ảnh…`);
-      cur.image = await this.museFile(job, "image", museImagePrompt(this.clean(job, request), REALISM_STYLE_VI, job.format), `muse-img-${key}`, signal);
-      cur.clip = undefined;
-      await this.save();
-    }
-    if (!cur.clip || !(await exists(path.join(dir, cur.clip)))) {
-      this.log(job, `Cảnh ${i + 1}: Muse dựng clip chuyển động — vài phút…`);
-      const motion = "Chuyển động thật của chính những gì trong ảnh, như ngoài đời; máy cầm tay gần như đứng yên.";
-      cur.clip = await this.museFile(job, "video", museClipPrompt(motion, job.format), `muse-clip-${key}`, signal, path.join(dir, cur.image));
-      await this.save();
-    }
-    const sec = (await this.clipTools().duration(path.join(dir, cur.clip))) ?? CLIP_SEC;
-    const bad = await this.checkClip(job, cur.clip, sec, `cảnh ${i + 1}`, signal);
-    return { image: cur.image, clip: cur.clip, clipSec: sec, clips: [{ file: cur.clip, sec, bad: bad.length ? bad : undefined }] };
   }
 
   /**
@@ -1710,11 +1513,11 @@ export class VideoService extends EventEmitter {
   private async checkImages(job: JobWithSource, signal: AbortSignal): Promise<{ scene: number; note: string }[]> {
     const check = this.deps.textCheck;
     const scenes = job.scenes ?? [];
-    if (!check || job.imageSource === "stock") return [];
+    if (!check) return [];
     const dir = this.jobDir(job.id);
     const seen = (job.checkedImages ??= {});
-    // A LumReels clip or a Remotion diagram covers the picture, and a real photo may carry real signs.
-    const todo = scenes.map((a, i) => ({ a, i })).filter(({ a }) => !a.image.startsWith("photo-") && !a.graphic && a.clipFit !== "contain");
+    // A HyperFrames clip covers the picture.
+    const todo = scenes.map((a, i) => ({ a, i })).filter(({ a }) => a.clipFit !== "contain");
     const fresh = todo.filter(({ a }) => !seen[a.image]);
     if (fresh.length) this.log(job, `Gemini kiểm tra chữ/số trong ${fresh.length} ảnh…`);
     for (const { a } of fresh) {
@@ -1791,10 +1594,10 @@ export class VideoService extends EventEmitter {
   private async renderNow(job: JobWithSource, signal: AbortSignal): Promise<boolean> {
     const script = job.script!;
     const dir = this.jobDir(job.id);
-    // Scenes nobody cut (slides engine, old jobs) get the automatic cut; every cut is then checked once more:
+    // Scenes nobody cut get the automatic cut; every cut is then checked once more:
     // no shot too long, cuts on the voice's pauses, no clip window with text in it.
     job.scenes = job.scenes!.map((a) => {
-      if (a.graphic || a.clipFit === "contain") return a.shots?.length ? a : { ...a, shots: autoShots(a, job.format) };
+      if (a.clipFit === "contain") return a.shots?.length ? a : { ...a, shots: autoShots(a, job.format) };
       const shots = a.shots?.length ? a.shots : autoShots(a, job.format);
       return { ...a, shots: normalizeShots(shots, a.durationSec, clipsOf(a), { format: job.format, breaks: speechBreaks(a.captions) }) };
     });
@@ -1851,7 +1654,7 @@ export class VideoService extends EventEmitter {
     const width = { short: 1080, square: 1080, long: 1920 }[job.format] * 1.6;
     const todo: [string, string][] = [];
     for (const a of job.scenes ?? []) {
-      if (a.graphic || a.clipFit === "contain" || !a.image || out.has(a.image)) continue;
+      if (a.clipFit === "contain" || !a.image || out.has(a.image)) continue;
       const hd = `hd-${a.image.replace(/\.[a-z0-9]+$/i, "")}.png`;
       out.set(a.image, hd);
       if (!(await exists(path.join(dir, hd)))) todo.push([path.join(dir, a.image), path.join(dir, hd)]);
@@ -2060,14 +1863,7 @@ export class VideoService extends EventEmitter {
       const series = job.seriesId ? this.series.find((x) => x.id === job.seriesId) : undefined;
       const voicesUsed = series ? [...new Set(script.scenes.flatMap((sc) => sc.lines.map((l) => this.voiceFor(l.speaker, series))))] : [job.voice || this.deps.defaultVoice];
       const cloned = (await this.voices().catch(() => [] as Voice[])).filter((v) => v.label === "Giọng nhái").map((v) => v.name);
-      const clips = (job.scenes ?? []).filter((a) => a.clip);
-      const checks = rightsChecks(job, {
-        music: job.musicUsed ? job.musicCredit : undefined,
-        clonedVoices: cloned,
-        voicesUsed,
-        aiImages: this.deps.images.ai?.kind,
-        sceneClips: { lumreels: clips.some((a) => a.clipFit === "contain"), muse: clips.some((a) => a.clipFit !== "contain"), photos: (job.scenes ?? []).some((a) => a.image.startsWith("photo-")) },
-      });
+      const checks = rightsChecks(job, { music: job.musicUsed ? job.musicCredit : undefined, clonedVoices: cloned, voicesUsed });
       job.seo = { ...merged, thumbnailText: merged.thumbnailText || script.thumbnailText, checks, by: mode === "all" ? by : (job.seo?.by ?? by), at: now() };
     }
     const seo = job.seo!;
@@ -2188,40 +1984,49 @@ export class VideoService extends EventEmitter {
     return Boolean(this.deps.geminiWeb) && Date.now() >= this.geminiWebPausedUntil;
   }
 
+  private outOf(job: JobWithSource): Out {
+    return { dir: this.jobDir(job.id), log: (text) => this.log(job, text) };
+  }
+
   /** An AI-collab picture: gemini.google.com in the strong model, else (or when it fails) Muse. */
-  private async collabImage(job: JobWithSource, prompt: string, signal: AbortSignal, refs: string[]): Promise<string> {
+  private collabImage(job: JobWithSource, prompt: string, signal: AbortSignal, refs: string[]): Promise<string> {
+    return this.drawPicture(this.outOf(job), prompt, signal, refs);
+  }
+
+  private async drawPicture(out: Out, prompt: string, signal: AbortSignal, refs: string[]): Promise<string> {
     const id = hash(prompt, String(Date.now()));
     if (this.geminiWebReady()) {
       const tries = Math.max(1, this.deps.geminiWebAttempts ?? 5);
       for (let n = 1; n <= tries; n++) {
         try {
-          return await this.deps.geminiWeb!.draw(prompt, this.jobDir(job.id), `gw-img-${id}`, refs, signal);
+          return await this.deps.geminiWeb!.draw(prompt, out.dir, `gw-img-${id}`, refs, signal);
         } catch (e) {
           if (signal.aborted) throw e;
           const why = (e as Error).message.slice(0, 200);
           // Another scene already gave up on Gemini web (it draws side by side): stop here too.
           if (n < tries && !this.geminiWebReady()) {
-            this.log(job, `⚠ Gemini web lỗi lần ${n}/${tries}: ${why} — Gemini web đang tạm bỏ qua, Muse vẽ thay.`);
+            out.log(`⚠ Gemini web lỗi lần ${n}/${tries}: ${why} — Gemini web đang tạm bỏ qua, Muse vẽ thay.`);
             break;
           }
           if (n < tries) {
             const wait = (this.deps.geminiWebRetrySec ?? 10) * n;
-            this.log(job, `⚠ Gemini web lỗi lần ${n}/${tries}: ${why} — vẽ lại sau ${wait} giây.`);
+            out.log(`⚠ Gemini web lỗi lần ${n}/${tries}: ${why} — vẽ lại sau ${wait} giây.`);
             await sleep(wait * 1000, signal);
             continue;
           }
           const min = this.deps.geminiWebPauseMin ?? 30;
           this.geminiWebPausedUntil = Date.now() + min * 60_000;
-          this.log(job, `⚠ Gemini web lỗi ${tries} lần liên tiếp (lần cuối: ${why}) — Muse vẽ thay; bỏ qua Gemini web ${min} phút.`);
+          out.log(`⚠ Gemini web lỗi ${tries} lần liên tiếp (lần cuối: ${why}) — Muse vẽ thay; bỏ qua Gemini web ${min} phút.`);
         }
       }
     }
-    return this.museFile(job, "image", prompt, `muse-img-${id}`, signal, refs);
+    return this.museFile(out, "image", prompt, `muse-img-${id}`, signal, refs);
   }
 
   /** Asks Muse for one image or video and moves it into the job folder under a name made from what produced it. */
-  private async museFile(job: JobWithSource, kind: "image" | "video", prompt: string, baseName: string, signal: AbortSignal, attach?: string | string[]): Promise<string> {
-    const dir = this.jobDir(job.id);
+  private async museFile(to: JobWithSource | Out, kind: "image" | "video", prompt: string, baseName: string, signal: AbortSignal, attach?: string | string[]): Promise<string> {
+    const out = "id" in to ? this.outOf(to) : to;
+    const dir = out.dir;
     // One folder per request: requests run side by side on different accounts.
     const tmp = path.join(dir, `muse-tmp-${Math.random().toString(36).slice(2, 10)}`);
     await mkdir(tmp, { recursive: true });
@@ -2230,7 +2035,7 @@ export class VideoService extends EventEmitter {
       let res = await this.deps.muse!.media!(prompt, { dir: tmp, files: files.length ? files : undefined, signal, want: kind });
       // Muse sometimes answers in words (repeating the request) instead of making the file: ask once more.
       if (!res.files.some((f) => f.kind === kind) && !signal.aborted) {
-        this.log(job, `Muse trả lời bằng chữ thay vì ${kind === "image" ? "ảnh" : "video"} — gửi lại một lần.`);
+        out.log(`Muse trả lời bằng chữ thay vì ${kind === "image" ? "ảnh" : "video"} — gửi lại một lần.`);
         res = await this.deps.muse!.media!(`${prompt}\nChỉ cần trả về ${kind === "image" ? "ảnh" : "video"}, không trả lời bằng chữ.`, { dir: tmp, files: files.length ? files : undefined, signal, want: kind });
       }
       const pick = res.files.find((f) => f.kind === kind);
@@ -2296,6 +2101,7 @@ export class VideoService extends EventEmitter {
     const ctx = this.collabCtx(job, signal);
     const state = job.collab!;
     const script = job.script!;
+    const series = job.seriesId ? this.needSeries(job.seriesId) : undefined;
     const dir = this.jobDir(job.id);
     await mkdir(dir, { recursive: true });
     const skip = this.takeRetryScope(job);
@@ -2305,7 +2111,7 @@ export class VideoService extends EventEmitter {
       if (signal.aborted) return;
       this.log(job, `Cảnh ${i + 1}/${script.scenes.length}: giọng đọc…`);
       try {
-        voiced.push(await this.voiceScene(job, scene, i, dir));
+        voiced.push(await this.voiceScene(job, scene, i, dir, series));
       } catch (err) {
         if (signal.aborted) return;
         voiceErrors.push({ scene: i + 1, error: `Giọng đọc: ${(err as Error).message}` });
@@ -2329,9 +2135,15 @@ export class VideoService extends EventEmitter {
       const old = skip(i);
       old ? kept.push(old) : asGraphic(i) ? graphics.push(i) : missing.push(i);
     }
+    // A series keeps its art style, and its characters are the cast from the start (their portraits are the references).
+    if (series) {
+      state.style ||= series.style;
+      const cast = (state.cast ??= []);
+      for (const c of series.characters) if (!cast.some((x) => x.id === castIdOf(c.name))) cast.push({ id: castIdOf(c.name), what: `${c.name}: ${c.look}` });
+    }
     const toWrite = missing.filter((i) => !state.scenes[i].request || state.scenes[i].redo);
     if (toWrite.length) {
-      const res = await imageRequests(job, job.research ?? "", script, toWrite.map((i) => ({ scene: i + 1, previous: state.scenes[i].request, note: state.scenes[i].redo })), ctx, state.style, state.cast ?? []);
+      const res = await imageRequests(job, job.research ?? "", script, toWrite.map((i) => ({ scene: i + 1, previous: state.scenes[i].request, note: state.scenes[i].redo })), ctx, state.style, state.cast ?? [], series);
       if (signal.aborted) return;
       state.style ||= res.style;
       // New recurring subjects are added; those already drawn keep their description.
@@ -2358,18 +2170,25 @@ export class VideoService extends EventEmitter {
       }
     })();
     let drawn = 0;
+    // A series character's reference is its portrait; any other recurring subject's is the scene that first showed it.
+    const portraitOf = (id: string) => {
+      const c = series?.characters.find((x) => x.refImage && castIdOf(x.name) === id);
+      return c ? path.join(this.seriesDir(series!.id), c.refImage!) : undefined;
+    };
     const draw = async (i: number) => {
       const sc = state.scenes[i];
-      const refs = (sc.uses ?? [])
-        .map((id) => ({ id, at: anchorOf(id) }))
-        .filter((r) => r.at >= 0 && r.at !== i && state.scenes[r.at].image)
-        .slice(0, 3);
-      const files: string[] = [];
-      for (const r of refs) if (await exists(path.join(dir, state.scenes[r.at].image!))) files.push(path.join(dir, state.scenes[r.at].image!));
-      const items = refs.filter((_, k) => files[k]).map((r) => state.cast!.find((c) => c.id === r.id)!);
-      this.log(job, `${this.geminiWebReady() ? `Gemini ${this.deps.geminiWeb!.mode}` : "Muse"} vẽ ảnh cảnh ${i + 1}${items.length ? ` (giữ đúng ${items.map((c) => c.id).join(", ")} theo ảnh cảnh ${[...new Set(refs.map((r) => r.at + 1))].join(", ")})` : ""}…`);
-      const prompt = museImagePrompt(this.clean(job, sc.request!), state.style, job.format, items);
-      sc.image = await this.collabImage(job, prompt, signal, files);
+      const refs: { item: CastItem; file: string; from: string }[] = [];
+      for (const id of sc.uses ?? []) {
+        const item = (state.cast ?? []).find((c) => c.id === id);
+        if (!item || refs.length >= 3) continue;
+        const at = anchorOf(id);
+        const portrait = portraitOf(id);
+        const file = portrait ?? (at >= 0 && at !== i && state.scenes[at].image ? path.join(dir, state.scenes[at].image!) : undefined);
+        if (file && (await exists(file))) refs.push({ item, file, from: portrait ? "ảnh nhân vật" : `ảnh cảnh ${at + 1}` });
+      }
+      this.log(job, `${this.geminiWebReady() ? `Gemini ${this.deps.geminiWeb!.mode}` : "Muse"} vẽ ảnh cảnh ${i + 1}${refs.length ? ` (giữ đúng ${refs.map((r) => `${r.item.id} theo ${r.from}`).join(", ")})` : ""}…`);
+      const prompt = museImagePrompt(this.clean(job, sc.request!), state.style, job.format, refs.map((r) => r.item), !series);
+      sc.image = await this.collabImage(job, prompt, signal, refs.map((r) => r.file));
       sc.redo = undefined;
       sc.graphic = undefined;
       sc.clip = sc.clipKey = sc.motion = undefined;
@@ -2517,23 +2336,6 @@ export class VideoService extends EventEmitter {
     return series.characters.find((c) => c.name === speaker)?.voice || this.deps.defaultVoice;
   }
 
-  private imagePrompt(visual: string, speakers: string[], job: JobWithSource, series?: Series, redo?: { note: string; n: number }): { prompt: string; refs: string[] } {
-    if (job.imageSource === "stock") return { prompt: visual, refs: [] };
-    // A redraw changes the prompt, so the picture (named and seeded by its prompt) is new.
-    const fix = redo ? `\nOwner's correction (${redo.n}): ${redo.note}. Absolutely no text, letters, digits or signs with writing anywhere.` : "";
-    if (!series) {
-      return { prompt: `${visual}. Style: ${this.deps.explainerStyle ?? REALISM_STYLE}. No text, letters, captions, signature or watermark in the image.${fix}`, refs: [] };
-    }
-    const lower = visual.toLowerCase();
-    const cast = series.characters.filter((c) => speakers.includes(c.name) || lower.includes(c.name.toLowerCase())).slice(0, 3);
-    const looks = cast.map((c) => `${c.name}: ${c.look}`).join("; ");
-    const refs = cast.filter((c) => c.refImage).map((c) => path.join(this.seriesDir(series.id), c.refImage!));
-    return {
-      prompt: `${visual}${looks ? `\nCharacters in this frame — ${looks}.` : ""}\nArt style: ${series.style}. Cinematic composition. No text, letters, captions, signature or watermark in the image.${fix}`,
-      refs,
-    };
-  }
-
   private previousEpisodes(seriesId: string, before: number): { episode: number; summary: string }[] {
     return this.jobs
       .filter((j) => j.seriesId === seriesId && (j.episode ?? 0) < before && j.script?.summary && ["final_review", "publishing", "published"].includes(j.stage))
@@ -2580,7 +2382,6 @@ export class VideoService extends EventEmitter {
     this.stopQuota?.();
     this.running?.abort.abort();
     this.deps.tts.close?.();
-    this.deps.images.ai?.close?.();
     void this.deps.geminiWeb?.close();
     this.deps.lumreels?.close();
     this.deps.music?.ai?.close?.();

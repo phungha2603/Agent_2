@@ -27,7 +27,6 @@ export interface HyperframesScene {
   kind: SceneKind;
   narration: string;
   onScreenText?: string;
-  graphic?: { title: string; items: string[] };
   visual?: string;
   videoTitle: string;
   /** The CEO's note when this scene is redone. */
@@ -69,13 +68,11 @@ const LAYOUT: Record<VideoFormat, string> = {
 export function hyperframesScenePrompt(s: HyperframesScene, o: HyperframesOpts & { outFile: string }): string {
   const [w, h] = SIZE[s.format];
   const ideas = o.library?.pick(`${s.kind} ${s.kind === "compare" ? "comparison versus side by side chart bars" : "steps process flow diagram sequence pipeline"} ${s.visual ?? ""} explainer`, 4) ?? [];
-  // The scene's takeaway is drawn by our video as a label above the graphic: the graphic must not repeat it.
-  const text = [s.graphic?.title, ...(s.graphic?.items ?? [])].filter((t): t is string => Boolean(t) && t !== s.onScreenText);
   const blocks = o.repo ? path.join(o.repo, "registry", "blocks") : "";
   return `HYPERFRAMES SCENE: Build scene ${s.scene} of a Vietnamese explainer video ("${s.videoTitle}") as a HyperFrames composition and render it to MP4. You work alone in this folder (already a HyperFrames project from \`hyperframes init\`); nobody answers questions.
 What the scene says (Vietnamese narration, recorded separately — your video has NO sound): "${s.narration}"
 Kind: ${s.kind === "compare" ? "a comparison (two or more things side by side, before/after, A vs B)" : s.kind === "process" ? "a process (steps in order, cause → effect)" : s.kind}.
-Text that may appear on screen, exactly as written (full Vietnamese diacritics), and no other words or numbers: ${text.length ? text.map((t) => `"${t}"`).join(", ") : "none — make it a wordless diagram"}.${s.onScreenText ? ` Our video already shows "${s.onScreenText}" as a label above your graphic: do not write it again.` : ""}
+No words or numbers on screen — make it a wordless diagram.${s.onScreenText ? ` Our video already shows "${s.onScreenText}" as a label above your graphic: do not write it again.` : ""}
 ${s.note ? `The owner's note on the previous version (must be done): ${s.note}\n` : ""}
 Frame: ${w}×${h}, exactly ${s.seconds.toFixed(1)} s long (data-duration on the root). ${LAYOUT[s.format]}
 Look: clean editorial motion graphics that sit between real photographs — a dark charcoal (#141518) or warm off-white ground, one accent colour (#f5c451), large legible type in a font with full Vietnamese diacritics (Be Vietnam Pro from Google Fonts, falling back to "Helvetica Neue", Arial). Calm, purposeful motion: the key element arrives in the first second, then builds in step with the narration; nothing flashing, no glossy 3D, no logos, no emoji.

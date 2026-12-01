@@ -117,21 +117,13 @@ export function mergeSeo(old: SeoDraft, fresh: SeoDraft, part: SeoPart): SeoDraf
 
 /** What each part of the video is made from, and whether it is safe to publish as is. */
 export function rightsChecks(
-  job: VideoJob & { imageSource?: string; engine?: string; voice?: string },
-  ctx: { clonedVoices: string[]; voicesUsed: string[]; aiImages?: string; sceneClips?: { lumreels: boolean; muse: boolean; photos?: boolean }; music?: { source: "acestep" | "openverse" | "folder"; title?: string; creator?: string; license: string; url?: string } },
+  job: VideoJob & { engine?: string; voice?: string },
+  ctx: { clonedVoices: string[]; voicesUsed: string[]; music?: { source: "acestep" | "openverse" | "folder"; title?: string; creator?: string; license: string; url?: string } },
 ): { ok: boolean; text: string }[] {
   const checks: { ok: boolean; text: string }[] = [];
   if (job.engine === "lumreels") checks.push({ ok: true, text: "Hình: LumReels tự dựng bằng code (không dùng ảnh của người khác)." });
-  else if (job.engine === "collab") checks.push({ ok: true, text: "Hình: Muse vẽ mới theo yêu cầu, không chữ, không logo." });
-  else if (job.imageSource === "stock") checks.push({ ok: true, text: "Hình: ảnh Openverse chỉ lấy loại CC0 / miền công cộng." });
-  else if (ctx.aiImages === "mflux") checks.push({ ok: true, text: "Hình: ảnh AI vẽ trên máy (FLUX.2-klein-4B, Apache-2.0)." });
-  else if (ctx.aiImages === "gemini") checks.push({ ok: true, text: "Hình: ảnh AI do Gemini vẽ (theo điều khoản Google, có watermark SynthID)." });
-  else checks.push({ ok: false, text: "Hình: ảnh giả lập để chạy thử — không đăng video này." });
-  if (job.imageSource === "mixed") {
-    if (ctx.sceneClips?.photos) checks.push({ ok: true, text: "Ảnh thật (cảnh ví dụ): Openverse, chỉ CC0 / miền công cộng." });
-    if (ctx.sceneClips?.lumreels) checks.push({ ok: true, text: "Sơ đồ: LumReels dựng bằng code, đã tắt tiếng và nhạc của clip." });
-    if (ctx.sceneClips?.muse) checks.push({ ok: true, text: "Cảnh chuyển động: Muse vẽ và dựng mới." });
-  }
+  else if (job.engine === "styled") checks.push({ ok: true, text: "Hình: Claude dựng cả phim bằng code (không dùng ảnh của người khác)." });
+  else checks.push({ ok: true, text: "Hình: Gemini (gói Google AI, có watermark SynthID) hoặc Muse vẽ mới theo yêu cầu, không chữ, không logo." });
   const cloned = ctx.voicesUsed.filter((v) => ctx.clonedVoices.includes(v));
   checks.push(
     cloned.length

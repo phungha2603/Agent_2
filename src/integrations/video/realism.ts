@@ -5,10 +5,7 @@
  * script writer, the explainer image style, Muse's own prompt).
  */
 
-export const REALISM_STYLE =
-  "candid documentary photo, shot at eye level on a phone or 35mm lens, natural available light, neutral slightly muted colours, true skin texture, light sensor grain";
-
-/** Same look in Vietnamese, for prompts whose output is read by Muse and the owner. */
+/** The photographic look in Vietnamese, for prompts whose output is read by Muse and the owner. */
 export const REALISM_STYLE_VI =
   "ảnh chụp đời thường kiểu phóng sự, ngang tầm mắt bằng điện thoại hoặc ống 35mm, ánh sáng tự nhiên tại chỗ, màu trung tính hơi trầm, da thật có kết cấu, nhiễu hạt nhẹ";
 
