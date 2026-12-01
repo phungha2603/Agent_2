@@ -377,8 +377,7 @@ const shutdown = async () => {
   server.close();
   for (const c of clients.keys()) c.end();
   contentSeo?.close();
-  video.close();
-  await company.close();
+  await Promise.all([video.close(), company.close()]);
   process.exit(0);
 };
 process.on("SIGINT", shutdown);

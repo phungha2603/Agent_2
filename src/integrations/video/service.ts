@@ -2322,6 +2322,13 @@ export class VideoService extends EventEmitter {
           if (signal.aborted) throw e;
           onWeb?.(false, (Date.now() - t0) / 1000);
           const why = (e as Error).message.slice(0, 200);
+          if ((e as Error).name === "GeminiWebSignedOut") {
+            // No session in the profile: every further try fails the same way. Say what to do, once, and let Muse draw.
+            const min = this.deps.geminiWebPauseMin ?? 30;
+            if (this.geminiWebReady()) out.log(`⚠ Gemini web chưa đăng nhập (phiên Google trong profile đã mất) — Muse vẽ thay. Tắt dashboard, chạy \`npm run gemini-web:login\`, đăng nhập lại rồi bật lại dashboard. Bỏ qua Gemini web ${min} phút.`);
+            this.geminiWebPausedUntil = Date.now() + min * 60_000;
+            break;
+          }
           // Another scene already gave up on Gemini web (it draws side by side): stop here too.
           if (n < tries && !this.geminiWebReady()) {
             out.log(`⚠ Gemini web lỗi lần ${n}/${tries}: ${why} — Gemini web đang tạm bỏ qua, Muse vẽ thay.`);
@@ -2715,13 +2722,14 @@ export class VideoService extends EventEmitter {
     this.emit("change");
   }
 
-  close(): void {
+  /** Resolves once Chrome (gemini.google.com) has closed: killed mid-close it loses its newest cookies and the next start is signed out. */
+  async close(): Promise<void> {
     this.stopQuota?.();
     this.running?.abort.abort();
     this.deps.tts.close?.();
-    void this.deps.geminiWeb?.close();
     this.deps.lumreels?.close();
     this.deps.music?.ai?.close?.();
+    await this.deps.geminiWeb?.close();
   }
 }
 

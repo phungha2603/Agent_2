@@ -1700,6 +1700,24 @@ describe("collab engine (Claude · Gemini · Muse)", async () => {
     expect(job.webUsage.inputTokens).toBeGreaterThan(calls * 50);
   });
 
+  it("does not retry Gemini web when the profile is signed out: says how to sign in, and Muse draws", async () => {
+    const a = collabAgents();
+    const renderer: Renderer = { async render(jobDir) { return { video: path.join(jobDir, "final.mp4"), thumbnail: path.join(jobDir, "thumbnail.png") }; } };
+    const { GeminiWebSignedOut } = await import("../src/integrations/video/geminiWeb.js");
+    let calls = 0;
+    const geminiWeb = { mode: "Neon Cao", async draw(): Promise<string> { calls++; throw new GeminiWebSignedOut(); }, async close() {} };
+    const { svc } = await service({ claude: a.claude, gemini: a.gemini, muse: a.muse, renderer, geminiWeb, geminiWebRetrySec: 0, collab: { claudeModel: "m", geminiModel: "g", rounds: 1 } });
+    const job: any = await svc.createExplainer({ topic: "Vì sao trời xanh", engine: "collab", format: "short" });
+    await until(() => job.stage === "script_review");
+    await svc.decideScript(job.id, "approve");
+    await until(() => job.stage === "image_review");
+    const log = job.progress.map((l: any) => l.text).join("\n");
+    expect(log).toContain("npm run gemini-web:login");
+    expect(log).not.toContain("lỗi lần 1/5");
+    expect(calls).toBeLessThanOrEqual(2); // the scenes drawn side by side each learn it once, nobody tries again
+    expect(job.scenes.every((sc: any) => sc.image.startsWith("muse-img-"))).toBe(true);
+  });
+
   it("the Muse pool makes media on one account at a time, and only when every account can", async () => {
     const { createMusePoolAgent } = await import("../src/agents/muse.js");
     const send = async () => ({ role: "muse" as const, content: "" });

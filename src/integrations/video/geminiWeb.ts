@@ -11,6 +11,17 @@ export interface GeminiWebImages {
   close(): Promise<void>;
 }
 
+/** The profile has no Google session: retrying cannot help, only `npm run gemini-web:login` does. */
+export class GeminiWebSignedOut extends Error {
+  constructor() {
+    super("Chưa đăng nhập gemini.google.com trong profile — chạy npm run gemini-web:login.");
+    this.name = "GeminiWebSignedOut";
+  }
+}
+
+/** Chrome is closed after this long without a picture, so its cookies are written while nothing can interrupt it. */
+const IDLE_CLOSE_MS = 120_000;
+
 const LEVELS: Record<string, string[]> = { low: ["Thấp", "Low"], medium: ["Trung bình", "Medium"], high: ["Cao", "High"] };
 
 /**
@@ -36,6 +47,15 @@ export function createGeminiWebImages(opts: { chrome: string; profileDir: string
   const want = webModeOf(opts.model);
   let ctx: Promise<BrowserContext> | undefined;
   let queue: Promise<unknown> = Promise.resolve();
+  let pending = 0;
+  let idle: ReturnType<typeof setTimeout> | undefined;
+
+  async function close() {
+    clearTimeout(idle);
+    const c = ctx;
+    ctx = undefined;
+    await (await c?.catch(() => undefined))?.close().catch(() => undefined);
+  }
 
   const browser = () =>
     (ctx ??= (async () => {
@@ -100,9 +120,12 @@ export function createGeminiWebImages(opts: { chrome: string; profileDir: string
     try {
       await page.goto("https://gemini.google.com/app", { waitUntil: "domcontentloaded" });
       await page.locator("[data-test-id=bard-mode-menu-button]").waitFor({ timeout: 30_000 });
-      if (await page.locator("button, a").filter({ hasText: /^\s*(Đăng nhập|Sign in)\s*$/ }).count()) {
-        throw new Error("Chưa đăng nhập gemini.google.com trong profile — chạy npm run gemini-web:login.");
-      }
+      // The signed-out page has the mode picker too, and its "Sign in" link can render a moment after it:
+      // wait for the link or for the account button, whichever shows who this is.
+      const signIn = page.locator("button, a").filter({ hasText: /^\s*(Đăng nhập|Sign in)\s*$/ });
+      const account = page.locator("a[href*='accounts.google.com/SignOutOptions'], [aria-label*='Tài khoản Google'], [aria-label*='Google Account']");
+      for (let i = 0; i < 8 && !(await signIn.count()) && !(await account.count()); i++) await page.waitForTimeout(750);
+      if (await signIn.count()) throw new GeminiWebSignedOut();
       const temporary = page.locator("button[aria-label*='tạm thời'], button[aria-label*='emporary']").first();
       if (await temporary.count()) {
         await temporary.click();
@@ -159,14 +182,18 @@ export function createGeminiWebImages(opts: { chrome: string; profileDir: string
   return {
     mode: `${want.family} ${want.level[0]}`,
     draw(prompt, dir, baseName, refs, signal) {
+      clearTimeout(idle);
+      pending++;
       const run = queue.then(() => drawOne(prompt, dir, baseName, refs, signal));
-      queue = run.catch(() => undefined);
+      queue = run
+        .catch(() => undefined)
+        .then(() => {
+          // A Chrome killed with the dashboard loses the session cookies Google rotated last, and the
+          // next start is signed out: closed properly once idle, it has nothing unwritten to lose.
+          if (--pending === 0) (idle = setTimeout(() => void close(), IDLE_CLOSE_MS)).unref?.();
+        });
       return run;
     },
-    async close() {
-      const c = ctx;
-      ctx = undefined;
-      await (await c?.catch(() => undefined))?.close().catch(() => undefined);
-    },
+    close,
   };
 }
