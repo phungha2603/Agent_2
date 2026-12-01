@@ -28,6 +28,7 @@ describe("videoModelMap", () => {
   it("names who draws the AI-collab pictures", () => {
     expect(row(videoModelMap(base), "Vẽ ảnh")).toMatchObject({ who: "Gemini web", model: "gemini-4-neon-high", env: "GEMINI_WEB_MODEL" });
     expect(row(videoModelMap({ ...base, geminiWeb: undefined }), "Ảnh tham chiếu nhân vật")).toMatchObject({ who: "Muse", env: "VIDEO_COLLAB_IMAGES" });
+    expect(row(videoModelMap({ ...base, imageDrawer: "Gemini iPhone" }), "Vẽ ảnh")).toMatchObject({ who: "Gemini iPhone", model: "gemini-4-neon-high", via: expect.stringContaining("iPhone") });
   });
 
   it("marks steps that are not connected", () => {

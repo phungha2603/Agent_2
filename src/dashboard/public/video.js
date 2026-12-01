@@ -780,22 +780,22 @@ function agyUsageDetails(job) {
   return `<details class="small"><summary>Token Antigravity theo bước</summary><table class="vid-usage-table"><thead><tr><th>Bước</th><th>Vào mới</th><th>Cache</th><th>Ra</th><th>Suy nghĩ</th><th>Lượt</th></tr></thead><tbody>${rows}</tbody></table></details>`;
 }
 
-// ---- gemini.google.com pictures (no token report: estimated) and the video's total ----
+// ---- Gemini pictures (iPhone app or gemini.google.com: no token report, estimated) and the video's total ----
 const WEB_HOW =
-  "gemini.google.com không báo token. Ước lượng: đầu vào = độ dài prompt ÷ 4 + 258 token mỗi ảnh tham chiếu (cả lần lỗi); đầu ra = 1.290 token mỗi ảnh vẽ được (mức Google công bố cho ảnh Gemini 1024×1024, ảnh lớn hơn có thể tốn hơn; đổi bằng GEMINI_WEB_IMAGE_TOKENS). Hạn mức vẽ ảnh của gói Gemini không đọc được.";
+  "App Gemini trên iPhone và gemini.google.com đều không báo token. Ước lượng: đầu vào = độ dài prompt ÷ 4 + 258 token mỗi ảnh tham chiếu (cả lần lỗi); đầu ra = 1.290 token mỗi ảnh vẽ được (mức Google công bố cho ảnh Gemini 1024×1024, ảnh lớn hơn có thể tốn hơn; đổi bằng GEMINI_WEB_IMAGE_TOKENS). Hạn mức vẽ ảnh của gói Gemini không đọc được.";
 function webUsageLine(job) {
   const u = job.webUsage;
   if (!u || !(u.images + u.failed)) return "";
-  return `<div class="small vid-usage" title="${esc(WEB_HOW)}">Gemini web: <b>${u.images}</b> ảnh${u.failed ? ` · ${u.failed} lần lỗi` : ""} · ~<b>${fmtTok(u.inputTokens + u.outputTokens)}</b> token <span class="muted">(ước lượng: ~${fmtTok(u.inputTokens)} vào · ~${fmtTok(u.outputTokens)} ra · ${Math.round(u.seconds / 60)} phút vẽ)</span></div>`;
+  return `<div class="small vid-usage" title="${esc(WEB_HOW)}">${esc(u.via || "Gemini web")}: <b>${u.images}</b> ảnh${u.failed ? ` · ${u.failed} lần lỗi` : ""} · ~<b>${fmtTok(u.inputTokens + u.outputTokens)}</b> token <span class="muted">(ước lượng: ~${fmtTok(u.inputTokens)} vào · ~${fmtTok(u.outputTokens)} ra · ${Math.round(u.seconds / 60)} phút vẽ)</span></div>`;
 }
-/** Every token the video used that we can count: Claude and Antigravity exactly, gemini.google.com estimated. */
+/** Every token the video used that we can count: Claude and Antigravity exactly, Gemini pictures estimated. */
 function totalUsageLine(job) {
   const c = job.claudeUsage?.calls ? job.claudeUsage.inputTokens + job.claudeUsage.outputTokens : 0;
   const a = job.agyUsage?.calls ? agyTok(job.agyUsage) : 0;
   const w = job.webUsage ? job.webUsage.inputTokens + job.webUsage.outputTokens : 0;
-  const parts = [c && `Claude ${fmtTok(c)}`, a && `Antigravity ${fmtTok(a)}`, w && `Gemini web ~${fmtTok(w)}`].filter(Boolean);
+  const parts = [c && `Claude ${fmtTok(c)}`, a && `Antigravity ${fmtTok(a)}`, w && `${job.webUsage.via || "Gemini web"} ~${fmtTok(w)}`].filter(Boolean);
   if (parts.length < 2) return "";
-  return `<div class="small vid-usage" title="Gồm Claude và Antigravity (đếm chính xác), Gemini web (ước lượng). Chưa gồm Gemini nhẹ (flash-lite: dò chữ, SEO) và Muse.">Tổng token video: <b>${w ? "~" : ""}${fmtTok(c + a + w)}</b> <span class="muted">(${esc(parts.join(" + "))})</span></div>`;
+  return `<div class="small vid-usage" title="Gồm Claude và Antigravity (đếm chính xác), ảnh Gemini (ước lượng). Chưa gồm Gemini nhẹ (flash-lite: dò chữ, SEO) và Muse.">Tổng token video: <b>${w ? "~" : ""}${fmtTok(c + a + w)}</b> <span class="muted">(${esc(parts.join(" + "))})</span></div>`;
 }
 
 /** Where to post, privacy and an optional time to go public; only for platforms the video is not on yet. */

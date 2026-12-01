@@ -4,6 +4,8 @@ import type { BrowserContext, Page } from "playwright";
 
 /** Draws pictures on gemini.google.com, in a Chrome profile signed in to the plan (`npm run gemini-web:login`). */
 export interface GeminiWebImages {
+  /** Who draws, for logs and the model table: "Gemini web" or "Gemini iPhone". */
+  readonly name: string;
   /** The mode it must run in, as the picker shows it, e.g. "Neon Trung bình". */
   readonly mode: string;
   /** Draws one picture into `dir` and returns its file name (`baseName` + the downloaded extension). */
@@ -180,6 +182,7 @@ export function createGeminiWebImages(opts: { chrome: string; profileDir: string
   }
 
   return {
+    name: "Gemini web",
     mode: `${want.family} ${want.level[0]}`,
     draw(prompt, dir, baseName, refs, signal) {
       clearTimeout(idle);

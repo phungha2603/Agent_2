@@ -1666,6 +1666,7 @@ describe("collab engine (Claude · Gemini · Muse)", async () => {
     let calls = 0;
     // Scene pictures: the first fails twice then works; from the 4th call on every try fails.
     const geminiWeb = {
+      name: "Gemini web",
       mode: "Neon Trung bình",
       async draw(_prompt: string, dir: string, baseName: string) {
         calls++;
@@ -1705,7 +1706,7 @@ describe("collab engine (Claude · Gemini · Muse)", async () => {
     const renderer: Renderer = { async render(jobDir) { return { video: path.join(jobDir, "final.mp4"), thumbnail: path.join(jobDir, "thumbnail.png") }; } };
     const { GeminiWebSignedOut } = await import("../src/integrations/video/geminiWeb.js");
     let calls = 0;
-    const geminiWeb = { mode: "Neon Cao", async draw(): Promise<string> { calls++; throw new GeminiWebSignedOut(); }, async close() {} };
+    const geminiWeb = { name: "Gemini web", mode: "Neon Cao", async draw(): Promise<string> { calls++; throw new GeminiWebSignedOut(); }, async close() {} };
     const { svc } = await service({ claude: a.claude, gemini: a.gemini, muse: a.muse, renderer, geminiWeb, geminiWebRetrySec: 0, collab: { claudeModel: "m", geminiModel: "g", rounds: 1 } });
     const job: any = await svc.createExplainer({ topic: "Vì sao trời xanh", engine: "collab", format: "short" });
     await until(() => job.stage === "script_review");
@@ -1716,6 +1717,25 @@ describe("collab engine (Claude · Gemini · Muse)", async () => {
     expect(log).not.toContain("lỗi lần 1/5");
     expect(calls).toBeLessThanOrEqual(2); // the scenes drawn side by side each learn it once, nobody tries again
     expect(job.scenes.every((sc: any) => sc.image.startsWith("muse-img-"))).toBe(true);
+  });
+
+  it("does not retry the iPhone when the device itself can't draw: says why, and Muse draws", async () => {
+    const a = collabAgents();
+    const renderer: Renderer = { async render(jobDir) { return { video: path.join(jobDir, "final.mp4"), thumbnail: path.join(jobDir, "thumbnail.png") }; } };
+    const { DrawerUnavailable } = await import("../src/integrations/video/iphoneGemini.js");
+    let calls = 0;
+    const geminiWeb = { name: "Gemini iPhone", mode: "Neon Cao", async draw(): Promise<string> { calls++; throw new DrawerUnavailable("Không thấy iPhone qua cáp USB"); }, async close() {} };
+    const { svc } = await service({ claude: a.claude, gemini: a.gemini, muse: a.muse, renderer, geminiWeb, geminiWebRetrySec: 0, collab: { claudeModel: "m", geminiModel: "g", rounds: 1 } });
+    const job: any = await svc.createExplainer({ topic: "Vì sao trời xanh", engine: "collab", format: "short" });
+    await until(() => job.stage === "script_review");
+    await svc.decideScript(job.id, "approve");
+    await until(() => job.stage === "image_review");
+    const log = job.progress.map((l: any) => l.text).join("\n");
+    expect(log).toContain("Gemini iPhone không dùng được: Không thấy iPhone qua cáp USB");
+    expect(log).not.toContain("lỗi lần 1/5");
+    expect(calls).toBeLessThanOrEqual(2);
+    expect(job.scenes.every((sc: any) => sc.image.startsWith("muse-img-"))).toBe(true);
+    expect(job.webUsage.via).toBe("Gemini iPhone");
   });
 
   it("the Muse pool makes media on one account at a time, and only when every account can", async () => {

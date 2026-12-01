@@ -11,6 +11,7 @@ import { createMockAgent } from "./agents/mock.js";
 import { createAntigravityRunner, type StrongGemini } from "./agents/antigravity.js";
 import { createGeminiAgent } from "./agents/gemini.js";
 import { createGeminiWebImages, type GeminiWebImages } from "./integrations/video/geminiWeb.js";
+import { createIphoneGeminiImages } from "./integrations/video/iphoneGemini.js";
 import { createSfxLibrary } from "./integrations/video/sfx.js";
 import { videoModelMap } from "./integrations/video/modelMap.js";
 import { createGeminiImageGenerator } from "./agents/geminiImage.js";
@@ -52,13 +53,30 @@ function geminiApiKeys(): string[] {
 }
 
 /**
- * VIDEO_COLLAB_IMAGES=gemini-web: AI-collab pictures drawn on gemini.google.com in
- * GEMINI_MODEL_STRONG (mode + thinking level), in the profile signed in with
- * `npm run gemini-web:login`. Unset (or the profile missing) = Muse draws, as before.
+ * Who draws the AI-collab pictures in GEMINI_WEB_MODEL (mode + thinking level):
+ * VIDEO_COLLAB_IMAGES=iphone — the Gemini app on a USB iPhone (WebDriverAgent);
+ * =gemini-web — gemini.google.com in the profile signed in with `npm run gemini-web:login`.
+ * Unset (or what it needs missing) = Muse draws.
  */
 function geminiWebImages(): GeminiWebImages | undefined {
   // Pictures may run a different thinking level than the text turns (measured: high draws more believable pictures).
   const model = (process.env.GEMINI_WEB_MODEL || process.env.GEMINI_MODEL_STRONG)?.trim();
+  if (process.env.VIDEO_COLLAB_IMAGES === "iphone" && model) {
+    const home = process.env.HOME ?? "";
+    const wdaDir = process.env.IPHONE_WDA_DIR || path.join(home, "WebDriverAgent");
+    if (!existsSync(path.join(wdaDir, "WebDriverAgent.xcodeproj"))) return undefined;
+    const localPmd = path.join(home, ".local/bin/pymobiledevice3");
+    return createIphoneGeminiImages({
+      model,
+      timeoutSec: num("IPHONE_TIMEOUT_SEC", 300),
+      wdaDir,
+      wdaBundleId: process.env.IPHONE_WDA_BUNDLE_ID || "com.agent2.wda.runner",
+      teamId: process.env.IPHONE_TEAM_ID || undefined,
+      udid: process.env.IPHONE_UDID || undefined,
+      port: num("IPHONE_WDA_PORT", 8100),
+      pmd: process.env.PYMOBILEDEVICE3 || (existsSync(localPmd) ? localPmd : "pymobiledevice3"),
+    });
+  }
   const profileDir = path.resolve(process.env.GEMINI_WEB_PROFILE_DIR || "data/gemini-web/profile");
   if (process.env.VIDEO_COLLAB_IMAGES !== "gemini-web" || !model || !existsSync(path.join(profileDir, "Default"))) return undefined;
   return createGeminiWebImages({
@@ -408,6 +426,7 @@ export function buildVideoDeps(muse?: MuseAgent): VideoDeps {
     geminiLight: gemini ? process.env.VIDEO_GEMINI_MODEL || process.env.GEMINI_MODEL || "gemini-2.5-pro" : undefined,
     geminiStrong: gemini ? geminiStrong()?.model : undefined,
     geminiWeb: geminiWebModel,
+    imageDrawer: deps.geminiWeb?.name,
     collab: gemini && claude && deps.muse ? { claude: deps.collab!.claudeModel, gemini: deps.collab!.geminiModel } : undefined,
     claude: claude ? process.env.VIDEO_CLAUDE_MODEL || process.env.CLAUDE_MODEL || "" : undefined,
     claudeVia: claudeProvider() === "api" ? "api" : "cli",

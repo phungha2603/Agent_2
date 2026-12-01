@@ -276,8 +276,9 @@ export function addAgyUsage(job: VideoJob, stage: VideoStage, u: Usage): void {
  * attached picture (Gemini's count for an image input), and `imageTokens`
  * out for a picture drawn. A refused or failed try still sent its prompt.
  */
-export function addWebImage(job: VideoJob, t: { ok: boolean; sec: number; promptChars: number; refs: number; imageTokens: number }): void {
+export function addWebImage(job: VideoJob, t: { ok: boolean; sec: number; promptChars: number; refs: number; imageTokens: number; via?: string }): void {
   const u = (job.webUsage ??= { images: 0, failed: 0, seconds: 0, inputTokens: 0, outputTokens: 0, estimated: true });
+  if (t.via) u.via = t.via;
   if (t.ok) u.images += 1;
   else u.failed += 1;
   u.seconds = Math.round((u.seconds + t.sec) * 10) / 10;
@@ -853,7 +854,7 @@ export class VideoService extends EventEmitter {
    */
   async makePortraits(id: string): Promise<Series> {
     const s = this.needSeries(id);
-    if (!this.geminiWebReady() && !this.deps.muse?.media) throw new UserError("Vẽ ảnh nhân vật cần Gemini web (VIDEO_COLLAB_IMAGES=gemini-web) hoặc Muse thật (MUSE_PROVIDER=real).");
+    if (!this.geminiWebReady() && !this.deps.muse?.media) throw new UserError("Vẽ ảnh nhân vật cần Gemini (VIDEO_COLLAB_IMAGES=iphone hoặc gemini-web) hoặc Muse thật (MUSE_PROVIDER=real).");
     if (this.busySeries.has(id)) throw new UserError("Đang tạo ảnh nhân vật cho phim này.");
     this.busySeries.add(id);
     this.emit("change");
@@ -2300,17 +2301,18 @@ export class VideoService extends EventEmitter {
     return { dir: this.jobDir(job.id), log: (text) => this.log(job, text) };
   }
 
-  /** An AI-collab picture: gemini.google.com in the strong model, else (or when it fails) Muse. */
+  /** An AI-collab picture: Gemini (iPhone app or gemini.google.com) in the strong model, else (or when it fails) Muse. */
   private collabImage(job: JobWithSource, prompt: string, signal: AbortSignal, refs: string[]): Promise<string> {
     return this.drawPicture(this.outOf(job), prompt, signal, refs, (ok, sec) =>
-      addWebImage(job, { ok, sec, promptChars: prompt.length, refs: refs.length, imageTokens: this.deps.geminiWebImageTokens ?? 1290 }),
+      addWebImage(job, { ok, sec, promptChars: prompt.length, refs: refs.length, imageTokens: this.deps.geminiWebImageTokens ?? 1290, via: this.deps.geminiWeb?.name }),
     );
   }
 
-  /** `onWeb`: each try on gemini.google.com, drawn or not, and how long it took. */
+  /** `onWeb`: each try on the Gemini drawer (web or iPhone), drawn or not, and how long it took. */
   private async drawPicture(out: Out, prompt: string, signal: AbortSignal, refs: string[], onWeb?: (ok: boolean, sec: number) => void): Promise<string> {
     const id = hash(prompt, String(Date.now()));
     if (this.geminiWebReady()) {
+      const who = this.deps.geminiWeb!.name;
       const tries = Math.max(1, this.deps.geminiWebAttempts ?? 5);
       for (let n = 1; n <= tries; n++) {
         const t0 = Date.now();
@@ -2322,27 +2324,34 @@ export class VideoService extends EventEmitter {
           if (signal.aborted) throw e;
           onWeb?.(false, (Date.now() - t0) / 1000);
           const why = (e as Error).message.slice(0, 200);
-          if ((e as Error).name === "GeminiWebSignedOut") {
-            // No session in the profile: every further try fails the same way. Say what to do, once, and let Muse draw.
+          const name = (e as Error).name;
+          if (name === "GeminiWebSignedOut" || name === "DrawerUnavailable") {
+            // Signed out / the iPhone can't run: every further try fails the same way. Say what to do, once, and let Muse draw.
             const min = this.deps.geminiWebPauseMin ?? 30;
-            if (this.geminiWebReady()) out.log(`⚠ Gemini web chưa đăng nhập (phiên Google trong profile đã mất) — Muse vẽ thay. Tắt dashboard, chạy \`npm run gemini-web:login\`, đăng nhập lại rồi bật lại dashboard. Bỏ qua Gemini web ${min} phút.`);
+            if (this.geminiWebReady()) {
+              out.log(
+                name === "GeminiWebSignedOut"
+                  ? `⚠ Gemini web chưa đăng nhập (phiên Google trong profile đã mất) — Muse vẽ thay. Tắt dashboard, chạy \`npm run gemini-web:login\`, đăng nhập lại rồi bật lại dashboard. Bỏ qua Gemini web ${min} phút.`
+                  : `⚠ ${who} không dùng được: ${why} — Muse vẽ thay; bỏ qua ${who} ${min} phút.`,
+              );
+            }
             this.geminiWebPausedUntil = Date.now() + min * 60_000;
             break;
           }
-          // Another scene already gave up on Gemini web (it draws side by side): stop here too.
+          // Another scene already gave up on the drawer (scenes draw side by side): stop here too.
           if (n < tries && !this.geminiWebReady()) {
-            out.log(`⚠ Gemini web lỗi lần ${n}/${tries}: ${why} — Gemini web đang tạm bỏ qua, Muse vẽ thay.`);
+            out.log(`⚠ ${who} lỗi lần ${n}/${tries}: ${why} — ${who} đang tạm bỏ qua, Muse vẽ thay.`);
             break;
           }
           if (n < tries) {
             const wait = (this.deps.geminiWebRetrySec ?? 10) * n;
-            out.log(`⚠ Gemini web lỗi lần ${n}/${tries}: ${why} — vẽ lại sau ${wait} giây.`);
+            out.log(`⚠ ${who} lỗi lần ${n}/${tries}: ${why} — vẽ lại sau ${wait} giây.`);
             await sleep(wait * 1000, signal);
             continue;
           }
           const min = this.deps.geminiWebPauseMin ?? 30;
           this.geminiWebPausedUntil = Date.now() + min * 60_000;
-          out.log(`⚠ Gemini web lỗi ${tries} lần liên tiếp (lần cuối: ${why}) — Muse vẽ thay; bỏ qua Gemini web ${min} phút.`);
+          out.log(`⚠ ${who} lỗi ${tries} lần liên tiếp (lần cuối: ${why}) — Muse vẽ thay; bỏ qua ${who} ${min} phút.`);
         }
       }
     }

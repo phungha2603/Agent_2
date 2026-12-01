@@ -289,7 +289,7 @@ export interface VideoJob {
   /** Strong-Gemini (Antigravity) tokens and plan-limit share of this video, all runs and retries included. */
   agyUsage?: AgyUsage;
   /** Pictures drawn on gemini.google.com for this video; it reports no tokens, so these are estimates. */
-  webUsage?: { images: number; failed: number; seconds: number; inputTokens: number; outputTokens: number; estimated: true };
+  webUsage?: { images: number; failed: number; seconds: number; inputTokens: number; outputTokens: number; estimated: true; /** "Gemini web" or "Gemini iPhone" (last one used). */ via?: string };
   /** Scenes that failed in the last run (1-based), each retryable on its own. */
   sceneErrors?: { scene: number; error: string }[];
   pausedStage?: VideoStage;

@@ -25,6 +25,8 @@ export interface ModelInputs {
   geminiStrong?: string;
   /** Model the AI-collab pictures are drawn with on gemini.google.com; undefined = Muse draws. */
   geminiWeb?: string;
+  /** Who draws them in that model: "Gemini iPhone" or "Gemini web" (the default). */
+  imageDrawer?: string;
   collab?: { claude: string; gemini: string };
   /** Claude model of the LumReels and styled-film scripts; "" = the CLI's default; undefined = no real Claude. */
   claude?: string;
@@ -60,9 +62,11 @@ export function videoModelMap(m: ModelInputs): ModelRow[] {
   const collabClaude = { who: "Claude", model: m.collab?.claude ?? "—", via: claudeVia, env: "VIDEO_COLLAB_CLAUDE_MODEL", on: Boolean(m.collab) };
   const soloClaude = { who: "Claude", model: claudeModel, via: claudeVia, env: "VIDEO_CLAUDE_MODEL", on: m.claude !== undefined };
   const muse = { model: "Model của Muse", via: "Muse (MCP, bể tài khoản)" };
-  const drawer = m.geminiWeb
-    ? { who: "Gemini web", model: m.geminiWeb, via: "gemini.google.com (Chrome + Playwright)", fallback: "Vẽ lại tối đa 5 lần → Muse vẽ", env: "GEMINI_WEB_MODEL" }
-    : { who: "Muse", ...muse, env: "VIDEO_COLLAB_IMAGES" };
+  const drawer = !m.geminiWeb
+    ? { who: "Muse", ...muse, env: "VIDEO_COLLAB_IMAGES" }
+    : m.imageDrawer === "Gemini iPhone"
+      ? { who: "Gemini iPhone", model: m.geminiWeb, via: "App Gemini trên iPhone (USB + WebDriverAgent)", fallback: "Vẽ lại tối đa 5 lần (iPhone mất kết nối: bỏ qua ngay) → Muse vẽ", env: "GEMINI_WEB_MODEL" }
+      : { who: "Gemini web", model: m.geminiWeb, via: "gemini.google.com (Chrome + Playwright)", fallback: "Vẽ lại tối đa 5 lần → Muse vẽ", env: "GEMINI_WEB_MODEL" };
 
   return [
     { stage: "Nghiên cứu", step: "Nghiên cứu chủ đề", styles: SOLO, who: "Gemini", ...strong, env: "GEMINI_MODEL_STRONG", on: Boolean(m.geminiLight) },

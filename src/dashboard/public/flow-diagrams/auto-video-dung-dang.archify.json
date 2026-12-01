@@ -11,7 +11,7 @@
       "url": "https://github.com/phungha2603/Agent_2.git",
       "provider": "github",
       "link_mode": "local-only",
-      "revision": "5eb55657ba148c3ebb22d5a66ebc23a3bc5c875f"
+      "revision": "f52a3f2b3ef85c017dbfff9520e8883009478c1b"
     },
     "translations": {
       "page.title": "{title}",
@@ -156,11 +156,11 @@
       "col": 2,
       "type": "cloud",
       "label": "Vẽ ảnh",
-      "sublabel": "Neon high, gemini.google.com",
+      "sublabel": "Neon high, app Gemini trên iPhone",
       "sources": [
         {
           "path": "src/integrations/video/service.ts",
-          "line": 1996,
+          "line": 2311,
           "label": "drawPicture"
         }
       ]
@@ -171,7 +171,7 @@
       "col": 2,
       "type": "messagebus",
       "label": "Muse vẽ thay",
-      "sublabel": "khi Gemini web lỗi 5 lần"
+      "sublabel": "khi iPhone lỗi 5 lần hoặc mất kết nối"
     },
     {
       "id": "textFix",
