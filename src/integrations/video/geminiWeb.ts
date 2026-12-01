@@ -126,12 +126,18 @@ export function createGeminiWebImages(opts: { chrome: string; profileDir: string
       const response = page.locator("model-response").last();
       const image = response.locator("generated-image img.loaded");
       const deadline = Date.now() + opts.timeoutSec * 1000;
+      const said = async () => (await response.innerText().catch(() => "")).replace(/\s+/g, " ").trim().slice(0, 300);
+      // A finished reply gets its action bar (copy button); finished with no picture at all = Gemini answered in words (a refusal).
+      const finished = response.locator("button[aria-label='Sao chép'], button[aria-label='Copy']");
+      let wordsOnly = 0;
       while (!(await image.count())) {
         if (signal?.aborted) throw new Error("stopped by the CEO");
         if (Date.now() > deadline) {
-          const said = (await response.innerText().catch(() => "")).replace(/\s+/g, " ").trim();
-          throw new Error(`gemini.google.com không trả ảnh sau ${opts.timeoutSec} giây${said ? `. Gemini nói: ${said.slice(0, 300)}` : ""}`);
+          const text = await said();
+          throw new Error(`gemini.google.com không trả ảnh sau ${opts.timeoutSec} giây${text ? `. Gemini nói: ${text}` : ""}`);
         }
+        wordsOnly = (await finished.count()) && !(await response.locator("generated-image").count()) ? wordsOnly + 1 : 0;
+        if (wordsOnly >= 3) throw new Error(`Gemini trả lời bằng chữ, không vẽ: ${(await said()) || "không rõ"}`);
         await page.waitForTimeout(2000);
       }
       await page.waitForTimeout(1500);

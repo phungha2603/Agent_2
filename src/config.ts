@@ -55,14 +55,15 @@ function geminiApiKeys(): string[] {
  * `npm run gemini-web:login`. Unset (or the profile missing) = Muse draws, as before.
  */
 function geminiWebImages(): GeminiWebImages | undefined {
-  const model = process.env.GEMINI_MODEL_STRONG?.trim();
+  // Pictures may run a different thinking level than the text turns (measured: high draws more believable pictures).
+  const model = (process.env.GEMINI_WEB_MODEL || process.env.GEMINI_MODEL_STRONG)?.trim();
   const profileDir = path.resolve(process.env.GEMINI_WEB_PROFILE_DIR || "data/gemini-web/profile");
   if (process.env.VIDEO_COLLAB_IMAGES !== "gemini-web" || !model || !existsSync(path.join(profileDir, "Default"))) return undefined;
   return createGeminiWebImages({
     chrome: process.env.GEMINI_WEB_CHROME || "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome",
     profileDir,
     model,
-    timeoutSec: num("GEMINI_WEB_TIMEOUT_SEC", 240),
+    timeoutSec: num("GEMINI_WEB_TIMEOUT_SEC", 360),
   });
 }
 
