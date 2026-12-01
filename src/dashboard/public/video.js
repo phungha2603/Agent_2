@@ -149,8 +149,8 @@ function renderVideo() {
               <label class="panel-sub">Tỷ lệ khung hình ${vidAspectSelect("vid-series-format", "short")}</label>
               <label class="panel-sub">Thời lượng mỗi tập ${vidDurationSelect("vid-series-duration", "60s")}</label>
             </div>
-            <label class="panel-sub" for="vid-style">Phong cách hình (tuỳ chọn, tiếng Anh)</label>
-            <input class="feedback-input" id="vid-style" placeholder="vd: 2D anime, soft cel shading, warm muted palette" />
+            <label class="panel-sub" for="vid-series-style">Phong cách hình (tuỳ chọn, tiếng Anh)</label>
+            <input class="feedback-input" id="vid-series-style" placeholder="vd: 2D anime, soft cel shading, warm muted palette" />
             <div class="muted small">Mỗi tập chạy bằng AI phối hợp: Gemini viết dàn ý và kịch bản, Muse góp ý, Claude duyệt → bạn duyệt kịch bản → Gemini (Neon) vẽ theo phong cách phim và ảnh nhân vật → bạn duyệt ảnh → Muse dựng clip, Claude dựng phim.</div>
             <div class="decision-row"><button class="btn btn-primary" data-action="vid-series-create">Tạo phim (Claude dựng nhân vật)</button></div>
           </form>
@@ -1395,7 +1395,7 @@ async function videoAction(action, ds) {
   }
   if (action === "vid-series-create") {
     toast("Claude đang dựng nhân vật: mất khoảng một phút.");
-    const body = { premise: $("#vid-premise").value, genre: $("#vid-genre").value, style: $("#vid-style").value, format: $("#vid-series-format").value, duration: $("#vid-series-duration").value };
+    const body = { premise: $("#vid-premise").value, genre: $("#vid-genre").value, style: $("#vid-series-style").value, format: $("#vid-series-format").value, duration: $("#vid-series-duration").value };
     if (await post("/api/video/series", body)) {
       $("#vid-premise").value = "";
       toast("Đã tạo phim. Mở \"Nhân vật, giọng và phong cách\" để xem lại, rồi bấm Tạo ảnh nhân vật.");
