@@ -1735,6 +1735,49 @@ describe("collab engine (Claude · Gemini · Muse)", async () => {
     expect(job.collab.debate.map((e: any) => e.who)).toContain("muse");
   });
 
+  it("draws AI-collab pictures on Gemini web, retries a failure, and hands a picture to Muse after 5 failures in a row", async () => {
+    const a = collabAgents();
+    const renderer: Renderer = {
+      async render(jobDir) {
+        await writeFile(path.join(jobDir, "final.mp4"), "mp4");
+        await writeFile(path.join(jobDir, "thumbnail.png"), "png");
+        return { video: path.join(jobDir, "final.mp4"), thumbnail: path.join(jobDir, "thumbnail.png") };
+      },
+    };
+    let calls = 0;
+    // Scene pictures: the first fails twice then works; from the 4th call on every try fails.
+    const geminiWeb = {
+      mode: "Neon Trung bình",
+      async draw(_prompt: string, dir: string, baseName: string) {
+        calls++;
+        if (calls <= 2 || calls >= 4) throw new Error(`hết lượt (${calls})`);
+        await writeFile(path.join(dir, `${baseName}.png`), "png");
+        return `${baseName}.png`;
+      },
+      async close() {},
+    };
+    const { svc } = await service({
+      claude: a.claude,
+      gemini: a.gemini,
+      muse: a.muse,
+      renderer,
+      geminiWeb,
+      geminiWebRetrySec: 0,
+      collab: { claudeModel: "m", geminiModel: "g", rounds: 1 },
+    });
+    const job: any = await svc.createExplainer({ topic: "Vì sao trời xanh", engine: "collab", format: "short" });
+    await until(() => job.stage === "script_review");
+    await svc.decideScript(job.id, "approve");
+    await until(() => job.stage === "image_review");
+    const log = job.progress.map((l: any) => l.text).join("\n");
+    expect(log).toContain("Gemini web lỗi lần 1/5: hết lượt (1)");
+    expect(log).toContain("Gemini web lỗi 5 lần liên tiếp");
+    // One picture from Gemini web after its retries; the rest by Muse once a picture failed 5 times in a row.
+    expect(job.scenes.filter((sc: any) => sc.image.startsWith("gw-img-"))).toHaveLength(1);
+    expect(job.scenes.filter((sc: any) => sc.image.startsWith("muse-img-"))).toHaveLength(2);
+    expect(calls).toBeLessThanOrEqual(3 + 5 + 4); // nobody tries again once Gemini web is set aside
+  });
+
   it("the Muse pool makes media on one account at a time, and only when every account can", async () => {
     const { createMusePoolAgent } = await import("../src/agents/muse.js");
     const send = async () => ({ role: "muse" as const, content: "" });

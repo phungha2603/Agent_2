@@ -1,0 +1,166 @@
+import { mkdir } from "node:fs/promises";
+import path from "node:path";
+import type { BrowserContext, Page } from "playwright";
+
+/** Draws pictures on gemini.google.com, in a Chrome profile signed in to the plan (`npm run gemini-web:login`). */
+export interface GeminiWebImages {
+  /** The mode it must run in, as the picker shows it, e.g. "Neon Trung bình". */
+  readonly mode: string;
+  /** Draws one picture into `dir` and returns its file name (`baseName` + the downloaded extension). */
+  draw(prompt: string, dir: string, baseName: string, refs: string[], signal?: AbortSignal): Promise<string>;
+  close(): Promise<void>;
+}
+
+const LEVELS: Record<string, string[]> = { low: ["Thấp", "Low"], medium: ["Trung bình", "Medium"], high: ["Cao", "High"] };
+
+/**
+ * "gemini-4-neon-medium" → the picker's mode ("4 Neon") and thinking level
+ * ("Trung bình"/"Medium", by UI language). Anything else is not a model the web picker offers.
+ */
+export function webModeOf(model: string): { mode: string; family: string; level: string[] } {
+  const m = /^gemini-(\d+)-([a-z]+)-(low|medium|high)$/.exec(model);
+  if (!m) throw new Error(`${model} không phải model chọn được trên gemini.google.com (dạng gemini-<số>-<tên>-low|medium|high).`);
+  const family = m[2][0].toUpperCase() + m[2].slice(1);
+  return { mode: `${m[1]} ${family}`, family, level: LEVELS[m[3]] };
+}
+
+/**
+ * One Chrome (Playwright, real Chrome binary, the signed-in profile) kept
+ * open between pictures, one picture at a time. Each picture is a fresh
+ * temporary chat, so nothing piles up in the account's history. Before
+ * sending, the mode picker must read the requested model and thinking level,
+ * or the picture is not drawn. Not the real keychain = Chrome can't decrypt
+ * the profile's Google cookies, hence the default args dropped below.
+ */
+export function createGeminiWebImages(opts: { chrome: string; profileDir: string; model: string; timeoutSec: number; headless?: boolean }): GeminiWebImages {
+  const want = webModeOf(opts.model);
+  let ctx: Promise<BrowserContext> | undefined;
+  let queue: Promise<unknown> = Promise.resolve();
+
+  const browser = () =>
+    (ctx ??= (async () => {
+      const { chromium } = await import("playwright");
+      const c = await chromium.launchPersistentContext(opts.profileDir, {
+        executablePath: opts.chrome,
+        headless: opts.headless ?? false,
+        ignoreDefaultArgs: ["--enable-automation", "--use-mock-keychain", "--password-store=basic"],
+        args: ["--disable-blink-features=AutomationControlled"],
+        viewport: { width: 1280, height: 900 },
+        acceptDownloads: true,
+      });
+      c.on("close", () => (ctx = undefined));
+      return c;
+    })().catch((err) => {
+      ctx = undefined;
+      throw new Error(`Không mở được Chrome cho gemini.google.com (${(err as Error).message.split("\n")[0]}). Chrome của profile này có đang mở (npm run gemini-web:login)?`);
+    }));
+
+  async function selectMode(page: Page) {
+    const picker = page.locator("[data-test-id=bard-mode-menu-button]");
+    const items = page.locator("gem-menu-item");
+    const open = async () => {
+      if (!(await page.locator("gem-menu-item:visible").count())) {
+        await picker.click();
+        await page.waitForTimeout(800);
+      }
+    };
+    await open();
+    const mode = items.filter({ hasText: want.mode }).first();
+    if ((await mode.getAttribute("aria-checked")) !== "true") {
+      await mode.click();
+      await page.waitForTimeout(800);
+      await open();
+    }
+    const level = items.filter({ hasText: new RegExp(`^\\s*(${want.level.join("|")})\\b`) }).first();
+    if ((await level.getAttribute("aria-checked")) !== "true") {
+      await items.filter({ hasText: /Cấp độ tư duy|Thinking level/ }).first().click();
+      await page.waitForTimeout(600);
+      await level.click();
+      await page.waitForTimeout(800);
+    }
+    if (await page.locator("gem-menu-item:visible").count()) await page.keyboard.press("Escape");
+    const label = (await picker.getAttribute("aria-label")) ?? "";
+    if (!label.includes(want.family) || !want.level.some((l) => label.includes(l))) {
+      throw new Error(`gemini.google.com không chọn được ${opts.model} (đang là: ${label || "không rõ"}) — không vẽ.`);
+    }
+  }
+
+  async function openTool(page: Page, name: RegExp) {
+    await page.locator("button[aria-label='Nội dung tải lên và công cụ'], button[aria-label='Upload & tools']").first().click();
+    await page.waitForTimeout(700);
+    // Each entry exists twice: a hidden button and the visible gem-menu-item that works.
+    return page.locator("gem-menu-item:visible, [role=menuitem]:visible, [role=menuitemcheckbox]:visible").filter({ hasText: name }).first();
+  }
+
+  async function drawOne(prompt: string, dir: string, baseName: string, refs: string[], signal?: AbortSignal): Promise<string> {
+    const c = await browser();
+    const page = await c.newPage();
+    const onAbort = () => void page.close().catch(() => undefined);
+    signal?.addEventListener("abort", onAbort, { once: true });
+    try {
+      await page.goto("https://gemini.google.com/app", { waitUntil: "domcontentloaded" });
+      await page.locator("[data-test-id=bard-mode-menu-button]").waitFor({ timeout: 30_000 });
+      if (await page.locator("button, a").filter({ hasText: /^\s*(Đăng nhập|Sign in)\s*$/ }).count()) {
+        throw new Error("Chưa đăng nhập gemini.google.com trong profile — chạy npm run gemini-web:login.");
+      }
+      const temporary = page.locator("button[aria-label*='tạm thời'], button[aria-label*='emporary']").first();
+      if (await temporary.count()) {
+        await temporary.click();
+        await page.waitForTimeout(800);
+      }
+      await selectMode(page);
+      if (refs.length) {
+        const upload = await openTool(page, /Tải tệp lên|Upload files?/);
+        const [chooser] = await Promise.all([page.waitForEvent("filechooser", { timeout: 15_000 }), upload.click()]);
+        await chooser.setFiles(refs);
+        // Uploads finish before the send button takes the prompt; give the previews time to settle.
+        await page.waitForTimeout(3000 + 1500 * refs.length);
+      }
+      await (await openTool(page, /^\s*(Tạo hình ảnh|Create image)\s*$/)).click();
+      await page.waitForTimeout(700);
+      const box = page.locator("[aria-label='Nhập câu lệnh cho Gemini'], [aria-label='Enter a prompt for Gemini']").first();
+      await box.click();
+      await box.fill(prompt);
+      await page.keyboard.press("Enter");
+
+      const response = page.locator("model-response").last();
+      const image = response.locator("generated-image img.loaded");
+      const deadline = Date.now() + opts.timeoutSec * 1000;
+      while (!(await image.count())) {
+        if (signal?.aborted) throw new Error("stopped by the CEO");
+        if (Date.now() > deadline) {
+          const said = (await response.innerText().catch(() => "")).replace(/\s+/g, " ").trim();
+          throw new Error(`gemini.google.com không trả ảnh sau ${opts.timeoutSec} giây${said ? `. Gemini nói: ${said.slice(0, 300)}` : ""}`);
+        }
+        await page.waitForTimeout(2000);
+      }
+      await page.waitForTimeout(1500);
+      const [download] = await Promise.all([
+        page.waitForEvent("download", { timeout: 120_000 }),
+        response.locator("download-generated-image-button button, button[aria-label*='kích thước đầy đủ'], button[aria-label*='full size']").first().click(),
+      ]);
+      const ext = path.extname(download.suggestedFilename()).toLowerCase() || ".png";
+      await mkdir(dir, { recursive: true });
+      const name = `${baseName}${ext}`;
+      await download.saveAs(path.join(dir, name));
+      return name;
+    } finally {
+      signal?.removeEventListener("abort", onAbort);
+      await page.close().catch(() => undefined);
+    }
+  }
+
+  return {
+    mode: `${want.family} ${want.level[0]}`,
+    draw(prompt, dir, baseName, refs, signal) {
+      const run = queue.then(() => drawOne(prompt, dir, baseName, refs, signal));
+      queue = run.catch(() => undefined);
+      return run;
+    },
+    async close() {
+      const c = ctx;
+      ctx = undefined;
+      await (await c?.catch(() => undefined))?.close().catch(() => undefined);
+    },
+  };
+}

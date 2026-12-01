@@ -473,7 +473,7 @@ export async function draftAndReviewPlan(
     let verdict: "approve" | "reject" | undefined;
     let reviewText = "";
     try {
-      const review = await sendReview(agents.gemini, PLAN_REVIEW_PROMPT, { title: goal, ideaBrief: renderPlan(last.plan) }, opts.send);
+      const review = await sendReview(agents.gemini, PLAN_REVIEW_PROMPT, { title: goal, ideaBrief: renderPlan(last.plan) }, { ...opts.send, tier: "strong" });
       verdict = review.verdict;
       reviewText = review.content;
     } catch (err) {

@@ -1,4 +1,5 @@
 import type { Agent, AgentResponse, SendOptions, TaskContext, Usage } from "../types.js";
+import type { StrongGemini } from "./antigravity.js";
 import { formatContext } from "./context.js";
 import { readImageParts } from "./imageParts.js";
 import { HttpStatusError, createKeyPool, withKeyRotation, withRetry } from "./retry.js";
@@ -26,19 +27,20 @@ export function parseGoogleRetryDelayMs(errorBodyText: string): number | undefin
  * Calls the Gemini API directly over REST. With an onChunk callback it uses
  * streamGenerateContent (SSE) so the dashboard can show the reply as it's
  * written; without one it uses plain generateContent.
+ *
+ * `strong`: the strong model, reached through Antigravity (it is not on the
+ * free API keys). A call with `tier: "strong"`, or asking for that model by
+ * name, goes there; if it fails (agy missing, quota, wrong model) the call is
+ * answered by the light model here. Text only: images a REVIEW: call carries
+ * reach the light model alone.
  */
-export function createGeminiAgent(opts: { apiKeys: string[]; model?: string }): Agent {
+export function createGeminiAgent(opts: { apiKeys: string[]; model?: string; strong?: StrongGemini }): Agent {
   const model = opts.model ?? DEFAULT_MODEL;
   const keyPool = createKeyPool(opts.apiKeys);
+  const strong = opts.strong;
   return {
     role: "gemini",
     async send(prompt: string, context: TaskContext, sendOpts?: SendOptions): Promise<AgentResponse> {
-      // Round-robin dispatch: each call starts on the next key in the pool,
-      // not whichever one the last call happened to end on — so concurrent
-      // calls spread across accounts instead of piling onto a single key
-      // until it 429s. withKeyRotation still fails over through the rest of
-      // the pool from there if this call's starting key is rate-limited.
-      keyPool.rotate();
       const parts: unknown[] = [{ text: `${prompt}\n\n${formatContext(context)}` }];
       if (prompt.startsWith("REVIEW:")) {
         parts.push(...(await readImageParts("Reference style image (target look):", context.referenceImagePath)));
@@ -47,9 +49,9 @@ export function createGeminiAgent(opts: { apiKeys: string[]; model?: string }): 
       const body = JSON.stringify({ contents: [{ role: "user", parts }] });
       const onChunk = sendOpts?.onChunk;
 
-      async function requestWithKey(apiKey: string): Promise<{ text: string; usage?: Usage }> {
+      const requestWith = (callModel: string) => async (apiKey: string): Promise<{ text: string; usage?: Usage }> => {
         const headers = { "Content-Type": "application/json", "x-goog-api-key": apiKey };
-        const base = `https://generativelanguage.googleapis.com/v1beta/models/${sendOpts?.model ?? model}`;
+        const base = `https://generativelanguage.googleapis.com/v1beta/models/${callModel}`;
         const url = onChunk ? `${base}:streamGenerateContent?alt=sse` : `${base}:generateContent`;
         const res = await fetch(url, { method: "POST", headers, body, signal: sendOpts?.signal });
         if (!res.ok) {
@@ -78,12 +80,32 @@ export function createGeminiAgent(opts: { apiKeys: string[]; model?: string }): 
         }
         decoder.flush().forEach(consume);
         return { text: full, usage: lastUsage };
+      };
+
+      if (strong && (sendOpts?.tier === "strong" || sendOpts?.model === strong.model)) {
+        try {
+          const { text, usage } = await strong.ask(`${prompt}\n\n${formatContext(context)}`, sendOpts?.signal, sendOpts?.session);
+          onChunk?.(text);
+          return { role: "gemini", content: text, verdict: verdictFor(prompt, text), usage };
+        } catch (err) {
+          if (sendOpts?.signal?.aborted) throw err;
+          console.warn(`Gemini ${strong.model} unavailable (${(err as Error).message}); answering with ${model}.`);
+          onChunk?.(`\n…(${strong.model} unavailable, switching to ${model})…\n`);
+        }
       }
+      // The free keys do not cover the strong model, so a call that fell back from it uses the light model.
+      const lightModel = sendOpts?.model && sendOpts.model !== strong?.model ? sendOpts.model : model;
+      // Round-robin dispatch: each call starts on the next key in the pool,
+      // not whichever one the last call happened to end on — so concurrent
+      // calls spread across accounts instead of piling onto a single key
+      // until it 429s. withKeyRotation still fails over through the rest of
+      // the pool from there if this call's starting key is rate-limited.
+      keyPool.rotate();
 
       let attempt = 0;
       const { text, usage } = await withRetry(async () => {
         if (attempt++ > 0) onChunk?.("\n…(retrying)…\n");
-        return withKeyRotation(keyPool, requestWithKey);
+        return withKeyRotation(keyPool, requestWith(lightModel));
       });
 
       const verdict = verdictFor(prompt, text);

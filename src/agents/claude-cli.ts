@@ -28,7 +28,7 @@ function abortError(): Error {
   return err;
 }
 
-function runCli(
+export function runCli(
   bin: string,
   args: string[],
   input: string,
@@ -36,6 +36,8 @@ function runCli(
   timeoutMs: number,
   onStdout?: (chunk: string) => void,
   signal?: AbortSignal,
+  name = "claude CLI",
+  startHint = " — set CLAUDE_CLI_COMMAND to the absolute path from `which claude`",
 ): Promise<ProcessResult> {
   return new Promise((resolve, reject) => {
     if (signal?.aborted) return reject(abortError());
@@ -68,13 +70,13 @@ function runCli(
     });
     child.on("error", (err) => {
       clearTimeout(timer);
-      reject(new Error(`could not start "${bin}" (${err.message}) — set CLAUDE_CLI_COMMAND to the absolute path from \`which claude\``));
+      reject(new Error(`could not start "${bin}" (${err.message})${startHint}`));
     });
     child.on("close", (code) => {
       clearTimeout(timer);
       signal?.removeEventListener("abort", onAbort);
       if (aborted) reject(abortError());
-      else if (timedOut) reject(new Error(`claude CLI timed out after ${Math.round(timeoutMs / 1000)}s`));
+      else if (timedOut) reject(new Error(`${name} timed out after ${Math.round(timeoutMs / 1000)}s`));
       else resolve({ code, stdout, stderr });
     });
     child.stdin.on("error", () => {

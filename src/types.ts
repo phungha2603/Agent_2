@@ -73,6 +73,10 @@ export interface SendOptions {
   timeoutSec?: number;
   /** Model for this call only (Claude, Gemini); unset = the agent's configured model. */
   model?: string;
+  /** Gemini: "strong" sends this call to GEMINI_MODEL_STRONG through Antigravity instead of the API keys. */
+  tier?: "strong";
+  /** Gemini strong calls: calls with the same key continue one Antigravity conversation (e.g. "video-<id>"). */
+  session?: string;
 }
 
 export interface Agent {

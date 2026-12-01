@@ -699,7 +699,7 @@ export async function advance(task: TaskRecord, agents: Agents, config: Pipeline
     }
 
     case "architecture_review": {
-      const res = await sendReview(agents.gemini, withRole(PROMPTS.architectureReview, await roleGuidance(task, config, "architecture_review")), ctx("architecture_review"), opts);
+      const res = await sendReview(agents.gemini, withRole(PROMPTS.architectureReview, await roleGuidance(task, config, "architecture_review")), ctx("architecture_review"), { ...opts, tier: "strong" });
       log(task, task.stage, "gemini", `Verdict: ${res.verdict}.`);
       if (res.verdict === "approve") {
         task.context.reviewFeedback = [];

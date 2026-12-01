@@ -9,6 +9,7 @@ import type { MuseAgent } from "../../agents/muse.js";
 import { MORE_MOTION, REALISM_STYLE, REALISM_STYLE_VI, sanitizePrompt } from "./realism.js";
 import { autoShots, clipsOf, normalizeShots, speechBreaks } from "./shots.js";
 import type { MusicProvider } from "./music.js";
+import type { GeminiWebImages } from "./geminiWeb.js";
 import { CLIP_SEC, editPlan, imageRequests, motionRequests, museClipPrompt, museImagePrompt, researchDebate, reviewScript, reviewEdit, scriptDebate, type CollabCtx, type CollabState, type EditPlan, type EditScene } from "./collab.js";
 import { STILL_SCORE, createClipTools, type ClipTools } from "./clipTools.js";
 import { UserError } from "../../orchestrator/scheduler.js";
@@ -48,10 +49,22 @@ import type { Character, ClaudeUsage, ClipFlag, Niche, RenderInput, SceneAsset, 
 /** mixed = the picture source follows each scene's kind (FLUX, Openverse, LumReels, Muse). */
 export type ImageSource = "ai" | "stock" | "mixed";
 
+const geminiSessionOf = (jobId: string) => `video-${jobId}`;
+
 export interface VideoDeps {
   dataDir?: string;
   /** null = the mock writer (no Gemini/Claude configured). */
   gemini: Agent | null;
+  /** AI collab pictures from gemini.google.com (the strong model's plan); Muse draws when it fails. */
+  geminiWeb?: GeminiWebImages;
+  /** Tries per picture on gemini.google.com before Muse draws it (default 5). */
+  geminiWebAttempts?: number;
+  /** Minutes gemini.google.com is skipped once a picture failed every try, so the other scenes don't each go through them. */
+  geminiWebPauseMin?: number;
+  /** Seconds before the next try; grows with each failure (default 10, 20, 30…). */
+  geminiWebRetrySec?: number;
+  /** Deletes the Antigravity conversation Gemini kept for a video (AI collab), once the video needs it no more. */
+  endGeminiSession?: (session: string) => Promise<void>;
   claude: Agent | null;
   tts: TtsProvider;
   images: { ai?: ImageProvider; stock?: ImageProvider };
@@ -995,6 +1008,7 @@ export class VideoService extends EventEmitter {
     if (!["stopped", "failed", "paused"].includes(job.stage)) throw new UserError("Chỉ xoá được video đã dừng, tạm dừng hoặc lỗi.");
     this.jobs = this.jobs.filter((j) => j !== job);
     await this.save();
+    await this.deps.endGeminiSession?.(geminiSessionOf(id)).catch(() => undefined);
   }
 
   /** The script as plain text, for download: what is said in each scene and what is shown. */
@@ -1179,7 +1193,7 @@ export class VideoService extends EventEmitter {
       job.research = series ? mockWriter.outline(job) : mockWriter.research(job);
     } else {
       const prompt = series ? outlinePrompt(job, series, this.previousEpisodes(series.id, job.episode ?? 1)) : researchPrompt(job);
-      const res = await this.deps.gemini.send(prompt, { title: job.topic || `Tập ${job.episode}` }, { signal });
+      const res = await this.deps.gemini.send(prompt, { title: job.topic || `Tập ${job.episode}` }, { signal, tier: "strong" });
       if (!res.content.trim()) throw new Error("Gemini trả lời rỗng.");
       job.research = res.content.trim();
     }
@@ -2144,6 +2158,7 @@ export class VideoService extends EventEmitter {
     delete (job as any).pendingPublish;
     this.setStage(job, "published", "Đã đăng.");
     this.emit("finished", job);
+    await this.deps.endGeminiSession?.(geminiSessionOf(job.id)).catch(() => undefined);
   }
 
   // ---------------- collab engine ----------------
@@ -2157,6 +2172,7 @@ export class VideoService extends EventEmitter {
       gemini,
       muse,
       ...collab,
+      geminiSession: geminiSessionOf(job.id),
       signal,
       log: (text) => this.log(job, text),
       record: (e) => {
@@ -2165,6 +2181,42 @@ export class VideoService extends EventEmitter {
         this.emit("change");
       },
     };
+  }
+
+  private geminiWebPausedUntil = 0;
+  private geminiWebReady(): boolean {
+    return Boolean(this.deps.geminiWeb) && Date.now() >= this.geminiWebPausedUntil;
+  }
+
+  /** An AI-collab picture: gemini.google.com in the strong model, else (or when it fails) Muse. */
+  private async collabImage(job: JobWithSource, prompt: string, signal: AbortSignal, refs: string[]): Promise<string> {
+    const id = hash(prompt, String(Date.now()));
+    if (this.geminiWebReady()) {
+      const tries = Math.max(1, this.deps.geminiWebAttempts ?? 5);
+      for (let n = 1; n <= tries; n++) {
+        try {
+          return await this.deps.geminiWeb!.draw(prompt, this.jobDir(job.id), `gw-img-${id}`, refs, signal);
+        } catch (e) {
+          if (signal.aborted) throw e;
+          const why = (e as Error).message.slice(0, 200);
+          // Another scene already gave up on Gemini web (it draws side by side): stop here too.
+          if (n < tries && !this.geminiWebReady()) {
+            this.log(job, `⚠ Gemini web lỗi lần ${n}/${tries}: ${why} — Gemini web đang tạm bỏ qua, Muse vẽ thay.`);
+            break;
+          }
+          if (n < tries) {
+            const wait = (this.deps.geminiWebRetrySec ?? 10) * n;
+            this.log(job, `⚠ Gemini web lỗi lần ${n}/${tries}: ${why} — vẽ lại sau ${wait} giây.`);
+            await sleep(wait * 1000, signal);
+            continue;
+          }
+          const min = this.deps.geminiWebPauseMin ?? 30;
+          this.geminiWebPausedUntil = Date.now() + min * 60_000;
+          this.log(job, `⚠ Gemini web lỗi ${tries} lần liên tiếp (lần cuối: ${why}) — Muse vẽ thay; bỏ qua Gemini web ${min} phút.`);
+        }
+      }
+    }
+    return this.museFile(job, "image", prompt, `muse-img-${id}`, signal, refs);
   }
 
   /** Asks Muse for one image or video and moves it into the job folder under a name made from what produced it. */
@@ -2315,9 +2367,9 @@ export class VideoService extends EventEmitter {
       const files: string[] = [];
       for (const r of refs) if (await exists(path.join(dir, state.scenes[r.at].image!))) files.push(path.join(dir, state.scenes[r.at].image!));
       const items = refs.filter((_, k) => files[k]).map((r) => state.cast!.find((c) => c.id === r.id)!);
-      this.log(job, `Muse vẽ ảnh cảnh ${i + 1}${items.length ? ` (giữ đúng ${items.map((c) => c.id).join(", ")} theo ảnh cảnh ${[...new Set(refs.map((r) => r.at + 1))].join(", ")})` : ""}…`);
+      this.log(job, `${this.geminiWebReady() ? `Gemini ${this.deps.geminiWeb!.mode}` : "Muse"} vẽ ảnh cảnh ${i + 1}${items.length ? ` (giữ đúng ${items.map((c) => c.id).join(", ")} theo ảnh cảnh ${[...new Set(refs.map((r) => r.at + 1))].join(", ")})` : ""}…`);
       const prompt = museImagePrompt(this.clean(job, sc.request!), state.style, job.format, items);
-      sc.image = await this.museFile(job, "image", prompt, `muse-img-${hash(prompt, String(Date.now()))}`, signal, files);
+      sc.image = await this.collabImage(job, prompt, signal, files);
       sc.redo = undefined;
       sc.graphic = undefined;
       sc.clip = sc.clipKey = sc.motion = undefined;
@@ -2336,7 +2388,7 @@ export class VideoService extends EventEmitter {
     });
     await this.checkImages(job, signal);
     if (signal.aborted) return;
-    this.setStage(job, "image_review", `Muse đã vẽ xong ${script.scenes.length} ảnh${missing.length < script.scenes.length ? ` (vẽ mới ${missing.length})` : ""}. Chờ bạn duyệt ảnh.`);
+    this.setStage(job, "image_review", `Đã vẽ xong ${script.scenes.length} ảnh${missing.length < script.scenes.length ? ` (vẽ mới ${missing.length})` : ""}. Chờ bạn duyệt ảnh.`);
     this.emit("finished", job);
   }
 
@@ -2529,6 +2581,7 @@ export class VideoService extends EventEmitter {
     this.running?.abort.abort();
     this.deps.tts.close?.();
     this.deps.images.ai?.close?.();
+    void this.deps.geminiWeb?.close();
     this.deps.lumreels?.close();
     this.deps.music?.ai?.close?.();
   }

@@ -8,7 +8,9 @@ import type { ProjectConfig } from "./types.js";
 import type { Agents } from "./orchestrator/pipeline.js";
 import type { PipelineConfig, VisualConfig } from "./orchestrator/pipeline.js";
 import { createMockAgent } from "./agents/mock.js";
+import { createAntigravityRunner, type StrongGemini } from "./agents/antigravity.js";
 import { createGeminiAgent } from "./agents/gemini.js";
+import { createGeminiWebImages, type GeminiWebImages } from "./integrations/video/geminiWeb.js";
 import { createGeminiImageGenerator } from "./agents/geminiImage.js";
 import { createClaudeAgent } from "./agents/claude.js";
 import { createClaudeCliAgent } from "./agents/claude-cli.js";
@@ -38,13 +40,53 @@ function claudeProvider(): "api" | "cli" | "mock" {
   return v === "api" || v === "cli" ? v : "mock";
 }
 
-/** GEMINI_API_KEYS="k1,k2,k3" for a key pool that auto-rotates on 429; falls back to a single GEMINI_API_KEY. */
+/** GEMINI_API_KEYS="k1,k2,k3" for a key pool that auto-rotates on 429; falls back to a single GEMINI_API_KEY. These keys serve the light model (GEMINI_MODEL). */
 function geminiApiKeys(): string[] {
   const pool = (process.env.GEMINI_API_KEYS ?? "")
     .split(",")
     .map((s) => s.trim())
     .filter(Boolean);
   return pool.length ? pool : [requireEnv("GEMINI_API_KEY")];
+}
+
+/**
+ * VIDEO_COLLAB_IMAGES=gemini-web: AI-collab pictures drawn on gemini.google.com in
+ * GEMINI_MODEL_STRONG (mode + thinking level), in the profile signed in with
+ * `npm run gemini-web:login`. Unset (or the profile missing) = Muse draws, as before.
+ */
+function geminiWebImages(): GeminiWebImages | undefined {
+  const model = process.env.GEMINI_MODEL_STRONG?.trim();
+  const profileDir = path.resolve(process.env.GEMINI_WEB_PROFILE_DIR || "data/gemini-web/profile");
+  if (process.env.VIDEO_COLLAB_IMAGES !== "gemini-web" || !model || !existsSync(path.join(profileDir, "Default"))) return undefined;
+  return createGeminiWebImages({
+    chrome: process.env.GEMINI_WEB_CHROME || "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome",
+    profileDir,
+    model,
+    timeoutSec: num("GEMINI_WEB_TIMEOUT_SEC", 240),
+  });
+}
+
+let strongGemini: StrongGemini | undefined;
+/**
+ * GEMINI_MODEL_STRONG (e.g. gemini-4-neon-medium) runs through the
+ * Antigravity CLI the CEO is signed into, not the API keys. One runner for
+ * the whole process, so ANTIGRAVITY_CONCURRENCY caps company and video together.
+ * Unset, or agy not installed = every call runs on GEMINI_MODEL.
+ */
+function geminiStrong(): StrongGemini | undefined {
+  const model = process.env.GEMINI_MODEL_STRONG?.trim();
+  const bin = process.env.ANTIGRAVITY_CLI || path.join(os.homedir(), ".local/bin/agy");
+  if (!model || !existsSync(bin)) return undefined;
+  strongGemini ??= createAntigravityRunner({
+    bin,
+    model,
+    workDir: path.resolve(process.cwd(), "data/antigravity"),
+    timeoutSec: num("ANTIGRAVITY_TIMEOUT_SEC", 600),
+    concurrency: Math.max(1, num("ANTIGRAVITY_CONCURRENCY", 1)),
+    compactTokens: num("ANTIGRAVITY_COMPACT_TOKENS", 40_000),
+    sessionIdleHours: num("ANTIGRAVITY_SESSION_IDLE_HOURS", 48),
+  });
+  return strongGemini;
 }
 
 /**
@@ -98,7 +140,7 @@ export function buildProjectConfigSnapshot(): ProjectConfig {
 export function buildAgents(): Agents {
   const gemini =
     provider("GEMINI_PROVIDER") === "real"
-      ? createGeminiAgent({ apiKeys: geminiApiKeys(), model: process.env.GEMINI_MODEL })
+      ? createGeminiAgent({ apiKeys: geminiApiKeys(), model: process.env.GEMINI_MODEL, strong: geminiStrong() })
       : createMockAgent("gemini");
 
   const claudeMode = claudeProvider();
@@ -256,7 +298,7 @@ export function buildVideoDeps(muse?: MuseAgent): VideoDeps {
   let gemini: Agent | null = null;
   let claude: Agent | null = null;
   if (writer === "real") {
-    gemini = createGeminiAgent({ apiKeys: geminiApiKeys(), model: process.env.VIDEO_GEMINI_MODEL || process.env.GEMINI_MODEL });
+    gemini = createGeminiAgent({ apiKeys: geminiApiKeys(), model: process.env.VIDEO_GEMINI_MODEL || process.env.GEMINI_MODEL, strong: geminiStrong() });
     claude =
       claudeProvider() === "api"
         ? createClaudeAgent({ apiKey: requireEnv("ANTHROPIC_API_KEY"), model: process.env.VIDEO_CLAUDE_MODEL || process.env.CLAUDE_MODEL })
@@ -307,6 +349,10 @@ export function buildVideoDeps(muse?: MuseAgent): VideoDeps {
   return {
     dataDir,
     gemini,
+    endGeminiSession: gemini && geminiStrong() ? (session) => geminiStrong()!.end(session) : undefined,
+    geminiWeb: geminiWebImages(),
+    geminiWebAttempts: num("GEMINI_WEB_ATTEMPTS", 5),
+    geminiWebPauseMin: num("GEMINI_WEB_PAUSE_MIN", 30),
     claude,
     tts,
     images: { ai, stock },
@@ -338,7 +384,7 @@ export function buildVideoDeps(muse?: MuseAgent): VideoDeps {
     // Gemini reads every AI picture for stray text before the render; VIDEO_IMAGE_CHECK=off skips it.
     textCheck:
       provider("GEMINI_PROVIDER") === "real" && process.env.VIDEO_IMAGE_CHECK !== "off"
-        ? createGeminiTextCheck({ apiKeys: geminiApiKeys(), model: process.env.VIDEO_IMAGE_CHECK_MODEL || process.env.VIDEO_COLLAB_GEMINI_MODEL || "gemini-3.5-flash-lite" })
+        ? createGeminiTextCheck({ apiKeys: geminiApiKeys(), model: process.env.VIDEO_IMAGE_CHECK_MODEL || process.env.GEMINI_MODEL || "gemini-3.5-flash-lite" })
         : undefined,
     // LaMa paints out the text the check found; Real-ESRGAN sharpens small pictures (uv runs both). VIDEO_IMAGE_FIX=off skips.
     imageFix: process.env.VIDEO_IMAGE_FIX === "off" ? undefined : createImageFix(),
@@ -359,7 +405,7 @@ export function buildVideoDeps(muse?: MuseAgent): VideoDeps {
     promptLibraryDir: firstDir(process.env.AWESOME_OPUS_DIR, path.join(os.homedir(), "awesome-opus5-5-videos"), "data/videos.json"),
     collab: {
       claudeModel: process.env.VIDEO_COLLAB_CLAUDE_MODEL || "claude-opus-5-5",
-      geminiModel: process.env.VIDEO_COLLAB_GEMINI_MODEL || "gemini-3.5-flash-lite",
+      geminiModel: process.env.VIDEO_COLLAB_GEMINI_MODEL || geminiStrong()?.model || process.env.GEMINI_MODEL || "gemini-3.5-flash-lite",
       rounds: Math.max(1, num("VIDEO_COLLAB_ROUNDS", 4)),
       // Claude opens the frames with the Read tool, which only the CLI has.
       reviewRounds: Math.max(0, num("VIDEO_EDIT_REVIEW_ROUNDS", 2)),

@@ -11,6 +11,7 @@
     "start": "tsx src/dashboard/server.ts",
     "muse:login": "tsx src/scripts/museLogin.ts",
     "muse:accounts": "tsx src/scripts/museAccounts.ts",
+    "gemini-web:login": "tsx src/scripts/geminiWebLogin.ts",
     "usage": "tsx src/scripts/usage.ts",
     "test": "vitest run",
     "video:youtube-auth": "tsx src/scripts/youtubeAuth.ts"

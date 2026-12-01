@@ -108,6 +108,8 @@ export interface CollabCtx {
   muse: Agent;
   claudeModel: string;
   geminiModel: string;
+  /** Antigravity conversation Gemini's turns of this video continue (one per video). */
+  geminiSession?: string;
   /** Cap on critique ↔ revision rounds of one debate. */
   rounds: number;
   /** Rounds of Claude looking at frames of the render and fixing the cut; 0 = off. */
@@ -145,7 +147,7 @@ async function ask(ctx: CollabCtx, who: CollabWho, prompt: string, title: string
   const model = who === "claude" ? ctx.claudeModel : who === "gemini" ? ctx.geminiModel : undefined;
   let res;
   try {
-    res = await agent.send(prompt, { title }, { signal: ctx.signal, model, ...extra });
+    res = await agent.send(prompt, { title }, { signal: ctx.signal, model, ...(who === "gemini" && ctx.geminiSession ? { session: ctx.geminiSession } : {}), ...extra });
   } catch (err) {
     // One more try for Muse: the pool moves to another account after a failure.
     if (who !== "muse" || ctx.signal?.aborted) throw err;
