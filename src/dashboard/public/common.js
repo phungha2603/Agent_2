@@ -119,6 +119,7 @@ const PAGES = [
   { href: "/", label: "Công ty AI", key: "company" },
   { href: "/seo", label: "Auto Content SEO", key: "seo" },
   { href: "/video", label: "Auto Video", key: "video" },
+  { href: "/flows", label: "Luồng nghiệp vụ", key: "flows" },
 ];
 function renderAppNav() {
   const nav = $("#app-nav");

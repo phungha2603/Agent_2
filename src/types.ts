@@ -27,9 +27,27 @@ export interface ClaudeQuota {
   at: string;
 }
 
+/** The Antigravity plan's Gemini limits as `agy /usage` reports them: the fraction left (0–1) and when each window resets (ISO). */
+export interface AgyQuota {
+  weekly: { remaining: number; resetsAt: string };
+  fiveHour: { remaining: number; resetsAt: string };
+  at: string;
+}
+
+/** What one `agy` turn adds to Usage (inputTokens there is the new input only; the cached part is here; outputTokens includes thinking). */
+export interface AgyTurn {
+  cachedTokens: number;
+  thinkingTokens: number;
+  /** The plan limits just before and just after the turn; absent when they could not be read. */
+  quotaBefore?: AgyQuota;
+  quota?: AgyQuota;
+}
+
 export interface Usage {
   /** Claude CLI only: the subscription limits read at this call. */
   quota?: ClaudeQuota;
+  /** Strong Gemini through Antigravity only. */
+  antigravity?: AgyTurn;
   inputTokens: number;
   outputTokens: number;
   /** Set when the provider reports it (the Claude CLI does) or a price is configured. */

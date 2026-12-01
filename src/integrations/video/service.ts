@@ -3,7 +3,7 @@ import { createHash } from "node:crypto";
 import { EventEmitter } from "node:events";
 import { access, copyFile, mkdir, readFile, readdir, rename, rm, writeFile } from "node:fs/promises";
 import path from "node:path";
-import type { Agent, ClaudeQuota, Usage } from "../../types.js";
+import type { Agent, AgyQuota, ClaudeQuota, Usage } from "../../types.js";
 import { onQuota } from "../../agents/claudeQuota.js";
 import type { MuseAgent } from "../../agents/muse.js";
 import { MORE_MOTION, sanitizePrompt } from "./realism.js";
@@ -32,7 +32,7 @@ import type { ModelRow } from "./modelMap.js";
 import { renderHyperframesScene } from "./hyperframes.js";
 import { loadPromptLibrary, type PromptLibrary } from "./promptLibrary.js";
 import { buildStyledFilm, listStyles, type FilmStyle } from "./styledFilm.js";
-import type { Character, ClaudeUsage, ClipFlag, RenderInput, SceneAsset, Script, Series, VideoDuration, VideoFormat, VideoJob, VideoStage } from "./types.js";
+import type { AgyTotals, AgyWindow, Character, ClaudeUsage, ClipFlag, RenderInput, SceneAsset, Script, Series, VideoDuration, VideoFormat, VideoJob, VideoStage } from "./types.js";
 
 /**
  * The Auto Video tab. One job at a time moves through
@@ -63,6 +63,8 @@ export interface VideoDeps {
   geminiWebPauseMin?: number;
   /** Seconds before the next try; grows with each failure (default 10, 20, 30…). */
   geminiWebRetrySec?: number;
+  /** Estimated output tokens of one picture drawn on gemini.google.com, which reports none (default 1290: Google's figure for a Gemini image). */
+  geminiWebImageTokens?: number;
   /** Deletes the Antigravity conversation Gemini kept for a video (AI collab), once the video needs it no more. */
   endGeminiSession?: (session: string) => Promise<void>;
   claude: Agent | null;
@@ -226,6 +228,52 @@ export function addClaudeUsage(job: VideoJob, stage: VideoStage, u: Usage): void
   } else Object.assign(total.week, { last: Math.max(total.week.last, w.utilization), resetsAt: w.resetsAt });
 }
 
+/** Adds one Antigravity turn to the video's totals, overall and for the stage it ran in, and moves the video's limit windows on. */
+export function addAgyUsage(job: VideoJob, stage: VideoStage, u: Usage): void {
+  const t = u.antigravity;
+  if (!t) return;
+  const zero = (): AgyTotals => ({ calls: 0, inputTokens: 0, outputTokens: 0, costUsd: 0, cachedTokens: 0, thinkingTokens: 0 });
+  const add = (x: AgyTotals) => {
+    x.calls += 1;
+    x.inputTokens += u.inputTokens || 0;
+    x.outputTokens += u.outputTokens || 0;
+    x.cachedTokens += t.cachedTokens || 0;
+    x.thinkingTokens += t.thinkingTokens || 0;
+  };
+  const total = (job.agyUsage ??= { ...zero(), byStage: {} });
+  add(total);
+  add((total.byStage[stage] ??= zero()));
+  if (!t.quotaBefore || !t.quota) return;
+  const move = (w: AgyWindow | undefined, before: AgyQuota["weekly"], after: AgyQuota["weekly"]): AgyWindow => {
+    const win = w ?? { start: 1 - before.remaining, last: 1 - before.remaining, resetsAt: before.resetsAt, carried: 0 };
+    if (after.resetsAt > win.resetsAt) {
+      // The window reset during the video: keep what it had used of the old one.
+      return { carried: win.carried + win.last - win.start, start: 0, last: 1 - after.remaining, resetsAt: after.resetsAt };
+    }
+    return { ...win, last: Math.max(win.last, 1 - after.remaining) };
+  };
+  total.week = move(total.week, t.quotaBefore.weekly, t.quota.weekly);
+  total.fiveHour = move(total.fiveHour, t.quotaBefore.fiveHour, t.quota.fiveHour);
+}
+
+/**
+ * One try at a picture on gemini.google.com. The site reports no tokens, so
+ * they are estimated: the prompt at ~4 characters a token plus 258 per
+ * attached picture (Gemini's count for an image input), and `imageTokens`
+ * out for a picture drawn. A refused or failed try still sent its prompt.
+ */
+export function addWebImage(job: VideoJob, t: { ok: boolean; sec: number; promptChars: number; refs: number; imageTokens: number }): void {
+  const u = (job.webUsage ??= { images: 0, failed: 0, seconds: 0, inputTokens: 0, outputTokens: 0, estimated: true });
+  if (t.ok) u.images += 1;
+  else u.failed += 1;
+  u.seconds = Math.round((u.seconds + t.sec) * 10) / 10;
+  u.inputTokens += Math.ceil(t.promptChars / 4) + 258 * t.refs;
+  if (t.ok) u.outputTokens += t.imageTokens;
+}
+
+/** Share (0–1) of an Antigravity limit a video used, or undefined before any reading. */
+export const agyShare = (w?: AgyWindow) => (w ? Math.max(0, w.carried + w.last - w.start) : undefined);
+
 /** Share of the weekly Claude limit a video used (0–1), or undefined before any reading. */
 export const weekShare = (u?: ClaudeUsage) => (u?.week ? Math.max(0, u.week.carried + u.week.last - u.week.start) : undefined);
 
@@ -250,18 +298,29 @@ export class VideoService extends EventEmitter {
   constructor(private readonly deps: VideoDeps) {
     super();
     this.dataDir = deps.dataDir ?? path.resolve(process.cwd(), "data", "video");
-    if (deps.claude) this.deps = { ...deps, claude: this.metered(deps.claude) };
+    if (deps.claude) this.deps = { ...this.deps, claude: this.metered(deps.claude, addClaudeUsage) };
+    if (deps.gemini) this.deps = { ...this.deps, gemini: this.metered(deps.gemini, (job, stage, u) => this.addAgy(job, stage, u)) };
   }
 
-  /** Claude, counting each answer's tokens on the video being made (calls outside a video's stages are not counted). */
-  private metered(agent: Agent): Agent {
+  /** An agent counting each answer's tokens on the video being made (calls outside a video's stages are not counted). */
+  private metered(agent: Agent, count: (job: VideoJob, stage: VideoStage, u: Usage) => void): Agent {
     const send: Agent["send"] = async (...args) => {
       const res = await agent.send(...args);
       const job = this.usageScope.getStore();
-      if (job && res.usage) addClaudeUsage(job, job.stage, res.usage);
+      if (job && res.usage) count(job, job.stage, res.usage);
       return res;
     };
     return Object.assign(Object.create(agent), { send });
+  }
+
+  /** Strong-Gemini turns only (they carry `antigravity`); also keeps the plan limits last read. */
+  private addAgy(job: VideoJob, stage: VideoStage, u: Usage): void {
+    if (!u.antigravity) return;
+    addAgyUsage(job, stage, u);
+    const q = u.antigravity.quota;
+    if (!q) return;
+    this.agyQuota = q;
+    this.quotaWrite = this.quotaWrite.then(() => writeFileAtomic(path.join(this.dataDir, "agy-quota.json"), JSON.stringify(q, null, 2))).catch(() => {});
   }
 
   // ---------------- storage ----------------
@@ -271,6 +330,7 @@ export class VideoService extends EventEmitter {
     this.series = await this.readJson("series.json", []);
     this.voiceFx = await this.readJson("voice-settings.json", {});
     this.claudeQuota = await this.readJson<ClaudeQuota | undefined>("claude-quota.json", undefined);
+    this.agyQuota = await this.readJson<AgyQuota | undefined>("agy-quota.json", undefined);
     if (this.deps.promptLibraryDir) this.library = await loadPromptLibrary(this.deps.promptLibraryDir, this.dataDir).catch(() => undefined);
     this.stopQuota = onQuota((q) => {
       this.claudeQuota = q;
@@ -300,6 +360,8 @@ export class VideoService extends EventEmitter {
   private library?: PromptLibrary;
   /** The account's Claude limits as last read on any call (company or video); kept across restarts. */
   private claudeQuota: ClaudeQuota | undefined;
+  /** The Antigravity plan's Gemini limits as read after the latest video turn; kept across restarts. */
+  private agyQuota: AgyQuota | undefined;
   private stopQuota?: () => void;
   private quotaWrite: Promise<void> = Promise.resolve();
 
@@ -440,6 +502,7 @@ export class VideoService extends EventEmitter {
       eta: estimates(this.jobs, this.running?.id ?? null, this.queue, { parallel: this.deps.muse?.parallel, seo: this.publishReady() }),
       voiceFx: this.voiceFx,
       claudeQuota: this.claudeQuota ?? null,
+      agyQuota: this.agyQuota ?? null,
       series: this.series,
       busySeries: [...this.busySeries],
       jobs: this.jobs.slice(0, 100).map((j) => ({
@@ -1990,18 +2053,25 @@ export class VideoService extends EventEmitter {
 
   /** An AI-collab picture: gemini.google.com in the strong model, else (or when it fails) Muse. */
   private collabImage(job: JobWithSource, prompt: string, signal: AbortSignal, refs: string[]): Promise<string> {
-    return this.drawPicture(this.outOf(job), prompt, signal, refs);
+    return this.drawPicture(this.outOf(job), prompt, signal, refs, (ok, sec) =>
+      addWebImage(job, { ok, sec, promptChars: prompt.length, refs: refs.length, imageTokens: this.deps.geminiWebImageTokens ?? 1290 }),
+    );
   }
 
-  private async drawPicture(out: Out, prompt: string, signal: AbortSignal, refs: string[]): Promise<string> {
+  /** `onWeb`: each try on gemini.google.com, drawn or not, and how long it took. */
+  private async drawPicture(out: Out, prompt: string, signal: AbortSignal, refs: string[], onWeb?: (ok: boolean, sec: number) => void): Promise<string> {
     const id = hash(prompt, String(Date.now()));
     if (this.geminiWebReady()) {
       const tries = Math.max(1, this.deps.geminiWebAttempts ?? 5);
       for (let n = 1; n <= tries; n++) {
+        const t0 = Date.now();
         try {
-          return await this.deps.geminiWeb!.draw(prompt, out.dir, `gw-img-${id}`, refs, signal);
+          const file = await this.deps.geminiWeb!.draw(prompt, out.dir, `gw-img-${id}`, refs, signal);
+          onWeb?.(true, (Date.now() - t0) / 1000);
+          return file;
         } catch (e) {
           if (signal.aborted) throw e;
+          onWeb?.(false, (Date.now() - t0) / 1000);
           const why = (e as Error).message.slice(0, 200);
           // Another scene already gave up on Gemini web (it draws side by side): stop here too.
           if (n < tries && !this.geminiWebReady()) {

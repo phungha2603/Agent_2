@@ -2,7 +2,7 @@ import { randomUUID } from "node:crypto";
 import { mkdir, readFile, rm } from "node:fs/promises";
 import path from "node:path";
 import { writeFileAtomic } from "../store/atomicWrite.js";
-import type { Usage } from "../types.js";
+import type { AgyQuota, AgyTurn, Usage } from "../types.js";
 import { runCli } from "./claude-cli.js";
 
 /** The strong Gemini model, reached some other way than the API key pool. */
@@ -18,14 +18,15 @@ interface PrintResult {
   conversation_id?: string;
   status?: string;
   response?: string;
-  /** For a continued conversation these are totals over all its turns, not this turn's. */
-  usage?: { input_tokens?: number; output_tokens?: number; cache_read_tokens?: number };
+  /** For a continued conversation these are totals over all its turns, not this turn's. Input is the new part (the cached part is separate); output includes the thinking. */
+  usage?: { input_tokens?: number; output_tokens?: number; cache_read_tokens?: number; thinking_tokens?: number };
 }
 
 interface Totals {
   input: number;
   output: number;
   cache: number;
+  thinking?: number;
 }
 
 export interface SessionState extends Totals {
@@ -36,10 +37,49 @@ export interface SessionState extends Totals {
   compactions: number;
 }
 
-const ZERO: Totals = { input: 0, output: 0, cache: 0 };
+const ZERO: Totals = { input: 0, output: 0, cache: 0, thinking: 0 };
 
 function totalsOf(r: PrintResult): Totals {
-  return { input: r.usage?.input_tokens ?? 0, output: r.usage?.output_tokens ?? 0, cache: r.usage?.cache_read_tokens ?? 0 };
+  return { input: r.usage?.input_tokens ?? 0, output: r.usage?.output_tokens ?? 0, cache: r.usage?.cache_read_tokens ?? 0, thinking: r.usage?.thinking_tokens ?? 0 };
+}
+
+/** One turn's tokens: the totals after it minus those before it. */
+function turnUsage(now: Totals, before: Totals): Usage {
+  return {
+    inputTokens: now.input - before.input,
+    outputTokens: now.output - before.output,
+    antigravity: { cachedTokens: now.cache - before.cache, thinkingTokens: (now.thinking ?? 0) - (before.thinking ?? 0) },
+  };
+}
+
+type Bucket = AgyQuota["weekly"];
+
+/** The Gemini group's limits from `agy -p /usage --output-format json`. */
+export function parseQuota(stdout: string, at = new Date().toISOString()): AgyQuota | undefined {
+  const groups: any[] = (parsePrintResult(stdout) as any)?.command?.data?.groups ?? [];
+  const buckets: any[] = groups.find((g) => (g?.buckets ?? []).some((b: any) => String(b?.id).startsWith("gemini")))?.buckets ?? [];
+  const pick = (w: string): Bucket | undefined => {
+    const b = buckets.find((x) => x?.window === w && typeof x?.remaining_fraction === "number");
+    return b ? { remaining: b.remaining_fraction, resetsAt: String(b.reset_time ?? "") } : undefined;
+  };
+  const weekly = pick("weekly");
+  const fiveHour = pick("5h");
+  return weekly && fiveHour ? { weekly, fiveHour, at } : undefined;
+}
+
+/**
+ * One reading out of several: `/usage` answers from copies that lag each
+ * other (seen: three values within seconds, up to ~1 % apart), and a limit
+ * only goes down until its window resets — so the newest is the lowest in
+ * the latest window.
+ */
+export function newestQuota(readings: AgyQuota[]): AgyQuota | undefined {
+  if (!readings.length) return undefined;
+  const newest = (key: "weekly" | "fiveHour"): Bucket => {
+    const latest = readings.map((r) => r[key].resetsAt).sort().at(-1)!;
+    return readings.filter((r) => r[key].resetsAt === latest).map((r) => r[key]).reduce((a, b) => (b.remaining < a.remaining ? b : a));
+  };
+  return { weekly: newest("weekly"), fiveHour: newest("fiveHour"), at: readings[readings.length - 1].at };
 }
 
 /**
@@ -63,6 +103,8 @@ export function createAntigravityRunner(opts: {
   concurrency: number;
   compactTokens?: number;
   sessionIdleHours?: number;
+  /** Read `/usage` around each turn, for the share of the plan limits a video used (default on; ~2–5 s per turn). */
+  trackQuota?: boolean;
   log?: (text: string) => void;
 }): StrongGemini {
   const compactTokens = opts.compactTokens ?? 40_000;
@@ -140,8 +182,33 @@ export function createAntigravityRunner(opts: {
   async function oneShot(prompt: string, signal?: AbortSignal) {
     const r = await call(prompt, undefined, signal);
     if (r.conversation_id) await clean(r.conversation_id);
-    const t = totalsOf(r);
-    return { text: r.response, usage: { inputTokens: t.input, outputTokens: t.output } };
+    return { text: r.response, usage: turnUsage(totalsOf(r), ZERO) };
+  }
+
+  // ---- plan limits around each turn: account-wide, so other Antigravity use at the same time shows up too ----
+  let last: { quota: AgyQuota; t: number } | undefined;
+  const readOnce = async () => {
+    await mkdir(opts.workDir, { recursive: true });
+    return parseQuota((await run(["-p", "/usage", "--output-format", "json"], 30)).stdout);
+  };
+  async function readQuota(): Promise<AgyQuota | undefined> {
+    if (opts.trackQuota === false) return undefined;
+    try {
+      // Five at once: answers come from copies that lag each other, sometimes several in a row from the same one.
+      const rs = (await Promise.all([readOnce(), readOnce(), readOnce(), readOnce(), readOnce()])).filter((q): q is AgyQuota => Boolean(q));
+      const q = newestQuota(rs);
+      if (q) last = { quota: q, t: Date.now() };
+      return q;
+    } catch {
+      return undefined;
+    }
+  }
+  /** Runs one turn between two readings of the limits (the reading after the last turn serves as this one's start when it is recent). */
+  async function measured(turn: () => Promise<{ text: string; usage: Usage }>) {
+    const quotaBefore = last && Date.now() - last.t < 60_000 ? last.quota : await readQuota();
+    const res = await turn();
+    const quota = await readQuota();
+    return { text: res.text, usage: { ...res.usage, antigravity: { ...res.usage.antigravity!, ...(quotaBefore && quota ? { quotaBefore, quota } : {}) } } };
   }
 
   async function forget(key: string) {
@@ -195,7 +262,7 @@ export function createAntigravityRunner(opts: {
       compactions: s?.compactions ?? 0,
     };
     await save();
-    return { text: r.response, usage: { inputTokens: now.input - before.input, outputTokens: now.output - before.output } };
+    return { text: r.response, usage: turnUsage(now, before) };
   }
 
   return {
@@ -204,7 +271,7 @@ export function createAntigravityRunner(opts: {
       if (!session) {
         await acquire();
         try {
-          return await oneShot(prompt, signal);
+          return await measured(() => oneShot(prompt, signal));
         } finally {
           release();
         }
@@ -213,7 +280,7 @@ export function createAntigravityRunner(opts: {
         await acquire();
         try {
           await pruneIdle(session);
-          return await inSession(session, prompt, signal);
+          return await measured(() => inSession(session, prompt, signal));
         } finally {
           release();
         }

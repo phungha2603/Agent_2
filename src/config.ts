@@ -87,6 +87,7 @@ function geminiStrong(): StrongGemini | undefined {
     concurrency: Math.max(1, num("ANTIGRAVITY_CONCURRENCY", 1)),
     compactTokens: num("ANTIGRAVITY_COMPACT_TOKENS", 40_000),
     sessionIdleHours: num("ANTIGRAVITY_SESSION_IDLE_HOURS", 48),
+    trackQuota: process.env.ANTIGRAVITY_QUOTA !== "off",
   });
   return strongGemini;
 }
@@ -338,6 +339,7 @@ export function buildVideoDeps(muse?: MuseAgent): VideoDeps {
     geminiWeb: geminiWebImages(),
     geminiWebAttempts: num("GEMINI_WEB_ATTEMPTS", 5),
     geminiWebPauseMin: num("GEMINI_WEB_PAUSE_MIN", 30),
+    geminiWebImageTokens: num("GEMINI_WEB_IMAGE_TOKENS", 1290),
     claude,
     tts,
     renderer: createRemotionRenderer(),

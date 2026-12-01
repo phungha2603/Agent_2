@@ -1,0 +1,437 @@
+{
+  "schema_version": 2,
+  "diagram_type": "workflow",
+  "meta": {
+    "title": "Auto Video (2/2): từ kịch bản đến lúc đăng",
+    "locale": "vi",
+    "quality_profile": "showcase",
+    "feedback_links": false,
+    "output": ".archify/workflow-auto-video-dung-dang-20261201-150056/auto-video-dung-dang.html",
+    "repository": {
+      "url": "https://github.com/phungha2603/Agent_2.git",
+      "provider": "github",
+      "link_mode": "local-only",
+      "revision": "5eb55657ba148c3ebb22d5a66ebc23a3bc5c875f"
+    },
+    "translations": {
+      "page.title": "{title}",
+      "legend.title": "Chú thích",
+      "viewer.outline.title": "Danh sách bước",
+      "viewer.motion.live": "Chạy",
+      "viewer.motion.still": "Dừng",
+      "viewer.motion.pause": "Dừng chuyển động",
+      "viewer.motion.resume": "Chạy chuyển động",
+      "viewer.export.button": "Xuất",
+      "viewer.export.menu": "Xuất",
+      "viewer.export.diagram": "Xuất sơ đồ",
+      "viewer.preset.classic": "Cổ điển",
+      "viewer.preset.classic.short": "Cổ điển",
+      "viewer.nav.zoomIn": "Phóng to",
+      "viewer.nav.zoomOut": "Thu nhỏ",
+      "viewer.theme.dark": "Tối",
+      "viewer.theme.light": "Sáng",
+      "diagram.description.workflow": "Sơ đồ luồng nghiệp vụ."
+    },
+    "legend": {
+      "entries": {
+        "external": {
+          "label": "CEO (bạn duyệt)"
+        },
+        "backend": {
+          "label": "Claude"
+        },
+        "cloud": {
+          "label": "Gemini"
+        },
+        "messagebus": {
+          "label": "Muse"
+        },
+        "security": {
+          "label": "Kiểm tra tự động"
+        },
+        "database": {
+          "label": "Chạy trên máy"
+        }
+      }
+    }
+  },
+  "lanes": [
+    {
+      "id": "ceo",
+      "label": "CEO"
+    },
+    {
+      "id": "gemini",
+      "label": "Gemini"
+    },
+    {
+      "id": "muse",
+      "label": "Muse"
+    },
+    {
+      "id": "claude",
+      "label": "Claude (Opus)"
+    },
+    {
+      "id": "local",
+      "label": "Trên máy"
+    }
+  ],
+  "phases": [
+    {
+      "id": "voice",
+      "label": "Giọng + yêu cầu hình",
+      "fromCol": 0,
+      "toCol": 1
+    },
+    {
+      "id": "pictures",
+      "label": "Vẽ + duyệt ảnh",
+      "fromCol": 2,
+      "toCol": 3,
+      "variant": "emphasis"
+    },
+    {
+      "id": "edit",
+      "label": "Clip + dựng",
+      "fromCol": 4,
+      "toCol": 4,
+      "variant": "dashed"
+    },
+    {
+      "id": "publish",
+      "label": "Xem + đăng",
+      "fromCol": 5,
+      "toCol": 5
+    }
+  ],
+  "mainPath": [
+    "approved",
+    "requests",
+    "draw",
+    "textFix",
+    "imagesOk",
+    "motion",
+    "clip",
+    "editPlan",
+    "render",
+    "editReview",
+    "seo",
+    "final"
+  ],
+  "nodes": [
+    {
+      "id": "approved",
+      "lane": "ceo",
+      "col": 0,
+      "type": "external",
+      "label": "Kịch bản đã duyệt"
+    },
+    {
+      "id": "voice",
+      "lane": "local",
+      "col": 0,
+      "type": "database",
+      "label": "Giọng đọc VieNeu",
+      "sublabel": "giọng riêng từng nhân vật"
+    },
+    {
+      "id": "requests",
+      "lane": "gemini",
+      "col": 1,
+      "type": "cloud",
+      "label": "Viết yêu cầu vẽ ảnh",
+      "sublabel": "Neon; nhân vật/đồ vật giữ nguyên",
+      "sources": [
+        {
+          "path": "src/integrations/video/collab.ts",
+          "line": 496,
+          "label": "imageRequests"
+        }
+      ]
+    },
+    {
+      "id": "draw",
+      "lane": "gemini",
+      "col": 2,
+      "type": "cloud",
+      "label": "Vẽ ảnh",
+      "sublabel": "Neon high, gemini.google.com",
+      "sources": [
+        {
+          "path": "src/integrations/video/service.ts",
+          "line": 1996,
+          "label": "drawPicture"
+        }
+      ]
+    },
+    {
+      "id": "museDraw",
+      "lane": "muse",
+      "col": 2,
+      "type": "messagebus",
+      "label": "Muse vẽ thay",
+      "sublabel": "khi Gemini web lỗi 5 lần"
+    },
+    {
+      "id": "textFix",
+      "lane": "local",
+      "col": 2,
+      "type": "security",
+      "label": "Dò chữ/logo, LaMa xoá",
+      "sublabel": "Gemini flash-lite dò, LaMa xoá",
+      "sources": [
+        {
+          "path": "src/integrations/video/service.ts",
+          "line": 1513,
+          "label": "checkImages"
+        },
+        {
+          "path": "src/integrations/video/service.ts",
+          "line": 1546,
+          "label": "paintOutText"
+        }
+      ]
+    },
+    {
+      "id": "imagesOk",
+      "lane": "ceo",
+      "col": 3,
+      "type": "external",
+      "label": "Duyệt ảnh",
+      "sublabel": "duyệt · vẽ lại cảnh · bỏ",
+      "sources": [
+        {
+          "path": "src/integrations/video/service.ts",
+          "line": 747,
+          "label": "decideImages"
+        }
+      ]
+    },
+    {
+      "id": "motion",
+      "lane": "gemini",
+      "col": 3,
+      "type": "cloud",
+      "label": "Viết yêu cầu chuyển động",
+      "sublabel": "cảnh dài: 2–3 góc máy",
+      "sources": [
+        {
+          "path": "src/integrations/video/collab.ts",
+          "line": 503,
+          "label": "motionRequests"
+        }
+      ]
+    },
+    {
+      "id": "clip",
+      "lane": "muse",
+      "col": 4,
+      "type": "messagebus",
+      "label": "Làm clip 10 giây",
+      "sublabel": "ít chuyển động: làm lại 1 lần",
+      "sources": [
+        {
+          "path": "src/integrations/video/service.ts",
+          "line": 2220,
+          "label": "animate"
+        }
+      ]
+    },
+    {
+      "id": "editPlan",
+      "lane": "claude",
+      "col": 4,
+      "type": "backend",
+      "label": "Kế hoạch dựng",
+      "sublabel": "chia đoạn quay 2–4 giây",
+      "sources": [
+        {
+          "path": "src/integrations/video/collab.ts",
+          "line": 629,
+          "label": "editPlan"
+        }
+      ]
+    },
+    {
+      "id": "render",
+      "lane": "local",
+      "col": 4,
+      "type": "database",
+      "label": "Dựng Remotion",
+      "sublabel": "giọng + nhạc ACE-Step, -14 LUFS",
+      "sources": [
+        {
+          "path": "src/integrations/video/service.ts",
+          "line": 1594,
+          "label": "renderNow"
+        }
+      ]
+    },
+    {
+      "id": "editReview",
+      "lane": "claude",
+      "col": 5,
+      "type": "backend",
+      "label": "Xem bản dựng",
+      "sublabel": "mở khung hình, sửa tối đa 2 vòng",
+      "sources": [
+        {
+          "path": "src/integrations/video/collab.ts",
+          "line": 664,
+          "label": "reviewEdit"
+        }
+      ]
+    },
+    {
+      "id": "seo",
+      "lane": "gemini",
+      "col": 5,
+      "type": "cloud",
+      "label": "Gói đăng (SEO)",
+      "sublabel": "flash-lite: tiêu đề, mô tả, hashtag",
+      "sources": [
+        {
+          "path": "src/integrations/video/service.ts",
+          "line": 1839,
+          "label": "seoJob"
+        }
+      ]
+    },
+    {
+      "id": "final",
+      "lane": "ceo",
+      "col": 5,
+      "type": "external",
+      "label": "Xem video, đăng",
+      "sublabel": "YouTube · Facebook, hẹn giờ",
+      "sources": [
+        {
+          "path": "src/integrations/video/service.ts",
+          "line": 852,
+          "label": "decideFinal"
+        },
+        {
+          "path": "src/integrations/video/service.ts",
+          "line": 1926,
+          "label": "publishJob"
+        }
+      ]
+    }
+  ],
+  "edges": [
+    {
+      "from": "approved",
+      "to": "voice",
+      "label": "lời đọc",
+      "variant": "default",
+      "role": "branch"
+    },
+    {
+      "from": "approved",
+      "to": "requests",
+      "variant": "emphasis"
+    },
+    {
+      "from": "requests",
+      "to": "draw",
+      "variant": "emphasis"
+    },
+    {
+      "from": "draw",
+      "to": "museDraw",
+      "label": "lỗi 5 lần",
+      "variant": "security",
+      "role": "error"
+    },
+    {
+      "from": "draw",
+      "to": "textFix",
+      "label": "ảnh",
+      "variant": "emphasis"
+    },
+    {
+      "from": "museDraw",
+      "to": "textFix",
+      "variant": "default"
+    },
+    {
+      "from": "textFix",
+      "to": "imagesOk",
+      "variant": "emphasis"
+    },
+    {
+      "from": "imagesOk",
+      "to": "requests",
+      "label": "vẽ lại cảnh",
+      "variant": "security",
+      "role": "return"
+    },
+    {
+      "from": "imagesOk",
+      "to": "motion",
+      "label": "duyệt",
+      "variant": "emphasis"
+    },
+    {
+      "from": "motion",
+      "to": "clip",
+      "variant": "emphasis"
+    },
+    {
+      "from": "clip",
+      "to": "editPlan",
+      "label": "clip",
+      "variant": "emphasis"
+    },
+    {
+      "from": "editPlan",
+      "to": "render",
+      "variant": "emphasis"
+    },
+    {
+      "from": "render",
+      "to": "editReview",
+      "label": "khung hình",
+      "variant": "emphasis"
+    },
+    {
+      "from": "editReview",
+      "to": "editPlan",
+      "label": "sửa kế hoạch",
+      "variant": "security",
+      "role": "return"
+    },
+    {
+      "from": "editReview",
+      "to": "seo",
+      "label": "ổn",
+      "variant": "emphasis"
+    },
+    {
+      "from": "seo",
+      "to": "final",
+      "variant": "emphasis"
+    }
+  ],
+  "cards": [
+    {
+      "dot": "amber",
+      "title": "Bạn quyết định",
+      "items": [
+        "Duyệt ảnh trước khi Muse làm clip",
+        "Xem video: đăng ngay hoặc hẹn giờ; yêu cầu sửa thì quay lại viết kịch bản",
+        "rea-video dò \"mùi AI\" của bản dựng chạy bên cạnh, kết quả ở màn duyệt"
+      ]
+    },
+    {
+      "dot": "cyan",
+      "title": "Kiểu dựng khác",
+      "items": [
+        "LumReels: LumReels tự dựng cả video từ kịch bản, rồi SEO",
+        "Phim phong cách: Claude dựng cả phim bằng code từ giọng đọc",
+        "Cảnh so sánh/quy trình có thể thành sơ đồ HyperFrames (Claude Sonnet)"
+      ]
+    }
+  ]
+}

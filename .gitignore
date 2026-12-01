@@ -15,3 +15,6 @@ data/video/
 .impeccable/
 data/antigravity/
 data/gemini-web/
+
+# Archify work folders (candidates and receipts); the published diagrams live in src/dashboard/public/flow-diagrams/
+.archify/

@@ -679,6 +679,32 @@ describe("Auto Video: less AI-looking, more gripping", () => {
     expect(u.costUsd).toBeCloseTo(u.calls * 0.01);
   });
 
+  it("counts the Antigravity turns of each video, per stage, with the plan limits they used; light Gemini is not counted", async () => {
+    const { addAgyUsage, agyShare } = await import("../src/integrations/video/service.js");
+    const q = (w: number, f: number, reset = "w1") => ({ weekly: { remaining: w, resetsAt: reset }, fiveHour: { remaining: f, resetsAt: "f1" }, at: "t" });
+    const gemini: Agent = {
+      role: "gemini",
+      send: async (_p, _c, o) =>
+        o?.tier === "strong"
+          ? { role: "gemini", content: "nghiên cứu", usage: { inputTokens: 3_000, outputTokens: 400, antigravity: { cachedTokens: 9_000, thinkingTokens: 300, quotaBefore: q(0.995, 0.98), quota: q(0.99, 0.96) } } }
+          : { role: "gemini", content: "brief", usage: { inputTokens: 500, outputTokens: 50 } },
+    };
+    const claude: Agent = { role: "claude", send: async () => ({ role: "claude", content: JSON.stringify(goodScript) }) };
+    const { svc } = await service({ claude, gemini, lumreels: fakeLumreels().client });
+    const job: any = await lumreelsExplainer(svc, { topic: "Trời xanh" });
+    await until(() => job.stage === "script_review");
+    expect(job.agyUsage).toMatchObject({ calls: 1, inputTokens: 3_000, cachedTokens: 9_000, outputTokens: 400, thinkingTokens: 300 });
+    expect(agyShare(job.agyUsage.week)).toBeCloseTo(0.005, 6);
+    expect(agyShare(job.agyUsage.fiveHour)).toBeCloseTo(0.02, 6);
+    expect(Object.keys(job.agyUsage.byStage)).toEqual(["researching"]);
+    expect(svc.snapshot().agyQuota).toEqual(q(0.99, 0.96));
+    // Later turns move the end of the window; a weekly reset keeps what the old week had used.
+    addAgyUsage(job, "writing", { inputTokens: 1, outputTokens: 1, antigravity: { cachedTokens: 0, thinkingTokens: 0, quotaBefore: q(0.99, 0.96), quota: q(0.98, 0.95) } });
+    expect(agyShare(job.agyUsage.week)).toBeCloseTo(0.015, 6);
+    addAgyUsage(job, "writing", { inputTokens: 1, outputTokens: 1, antigravity: { cachedTokens: 0, thinkingTokens: 0, quotaBefore: q(0.98, 0.95), quota: q(0.997, 0.94, "w2") } });
+    expect(agyShare(job.agyUsage.week)).toBeCloseTo(0.018, 6);
+  });
+
   it("reads the weekly limit from the Claude CLI and works out each video's share of it, across a weekly reset", async () => {
     const { parseClaudeCliLine } = await import("../src/agents/streamParsers.js");
     const { addClaudeUsage, weekShare } = await import("../src/integrations/video/service.js");
@@ -1658,6 +1684,9 @@ describe("collab engine (Claude · Gemini · Muse)", async () => {
     expect(job.scenes.filter((sc: any) => sc.image.startsWith("gw-img-"))).toHaveLength(1);
     expect(job.scenes.filter((sc: any) => sc.image.startsWith("muse-img-"))).toHaveLength(2);
     expect(calls).toBeLessThanOrEqual(3 + 5 + 4); // nobody tries again once Gemini web is set aside
+    // Every try counts toward the video's (estimated) Gemini web tokens; only drawn pictures add output.
+    expect(job.webUsage).toMatchObject({ images: 1, failed: calls - 1, outputTokens: 1290, estimated: true });
+    expect(job.webUsage.inputTokens).toBeGreaterThan(calls * 50);
   });
 
   it("the Muse pool makes media on one account at a time, and only when every account can", async () => {

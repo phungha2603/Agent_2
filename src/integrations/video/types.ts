@@ -202,6 +202,29 @@ export interface ClaudeUsage extends UsageTotals {
   week?: { start: number; last: number; resetsAt: number; carried: number };
 }
 
+/** Strong-Gemini turns through Antigravity (`agy`) of one video. */
+export interface AgyTotals extends UsageTotals {
+  /** Read from the prompt cache, on top of inputTokens (which is the new input only); cheaper on the limits. */
+  cachedTokens: number;
+  /** Inside outputTokens: the model's thinking. */
+  thinkingTokens: number;
+}
+
+/** A plan limit's use (0–1) before this video's first Antigravity turn and after its latest; `carried` keeps what was used before a reset. */
+export interface AgyWindow {
+  start: number;
+  last: number;
+  resetsAt: string;
+  carried: number;
+}
+
+export interface AgyUsage extends AgyTotals {
+  byStage: Partial<Record<VideoStage, AgyTotals>>;
+  /** Account-wide: other Antigravity use in the same hours (the app, the company's reviews) is included. */
+  week?: AgyWindow;
+  fiveHour?: AgyWindow;
+}
+
 export interface VideoJob {
   id: string;
   niche: Niche;
@@ -258,6 +281,10 @@ export interface VideoJob {
   referenceBrief?: string;
   /** Claude tokens spent on this video, all runs and retries included (Gemini and Muse are not counted). */
   claudeUsage?: ClaudeUsage;
+  /** Strong-Gemini (Antigravity) tokens and plan-limit share of this video, all runs and retries included. */
+  agyUsage?: AgyUsage;
+  /** Pictures drawn on gemini.google.com for this video; it reports no tokens, so these are estimates. */
+  webUsage?: { images: number; failed: number; seconds: number; inputTokens: number; outputTokens: number; estimated: true };
   /** Scenes that failed in the last run (1-based), each retryable on its own. */
   sceneErrors?: { scene: number; error: string }[];
   pausedStage?: VideoStage;

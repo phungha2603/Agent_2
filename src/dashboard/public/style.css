@@ -1884,3 +1884,15 @@ h2.panel-title, .vid-rv-head h2 { font-size: 16px; font-weight: 500; }
 .vid-models-table code { font-family: var(--mono); font-size: 12px; color: var(--text-soft); }
 .vid-models-table tr.off td { opacity: 0.55; }
 .vid-models-off { font-family: inherit; color: var(--text-dim); }
+/* The Antigravity limits strip stays out until there is something to show */
+.vid-quota[hidden] { display: none; }
+/* Business-flow page: a tab strip over one Archify diagram filling the rest of the window */
+.flows-view { display: flex; flex-direction: column; gap: 10px; }
+.flows-tabs { display: flex; align-items: center; gap: 4px; border-bottom: 1px solid var(--card-border); }
+.flows-tab { font: inherit; font-size: 13px; color: var(--text-dim); background: none; border: 0; border-bottom: 2px solid transparent; padding: 8px 12px; margin-bottom: -1px; cursor: pointer; }
+.flows-tab:hover { color: var(--text); }
+.flows-tab[aria-selected="true"] { color: var(--accent-ink); border-bottom-color: var(--accent); }
+.flows-tab:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
+.flows-open { margin-left: auto; font-size: 12px; color: var(--text-dim); }
+.flows-frame { width: 100%; height: calc(100vh - 240px); min-height: 520px; border: 1px solid var(--card-border); border-radius: var(--radius-sm); background: var(--card-bg); }
+.flows-note { margin: 0; }
