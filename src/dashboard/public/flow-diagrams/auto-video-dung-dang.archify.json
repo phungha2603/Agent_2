@@ -11,7 +11,7 @@
       "url": "https://github.com/phungha2603/Agent_2.git",
       "provider": "github",
       "link_mode": "local-only",
-      "revision": "f52a3f2b3ef85c017dbfff9520e8883009478c1b"
+      "revision": "a241dbd420a3371790ab35f164a2796318db36e0"
     },
     "translations": {
       "page.title": "{title}",
@@ -160,8 +160,13 @@
       "sources": [
         {
           "path": "src/integrations/video/service.ts",
-          "line": 2311,
+          "line": 2312,
           "label": "drawPicture"
+        },
+        {
+          "path": "src/integrations/video/iphoneGemini.ts",
+          "line": 47,
+          "label": "createIphoneGeminiImages"
         }
       ]
     },
