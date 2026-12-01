@@ -40,6 +40,12 @@ export interface CollabScene {
   image?: string;
   /** CEO's note for redrawing this picture. */
   redo?: string;
+  /** With `redo`: edit the current picture (attached) instead of drawing from a new request. */
+  redoEdit?: boolean;
+  /** What the next Muse clips of this scene must do or avoid (an AI-look fix). */
+  clipNote?: string;
+  /** The AI-look fix last applied to this scene, shown at the picture review. */
+  fixNote?: string;
   /** Recurring subjects (cast ids) this picture shows. */
   uses?: string[];
   motion?: string;
@@ -94,6 +100,8 @@ export interface CollabState {
   reviewRound?: number;
   /** What each frame review changed and why, so a later round never undoes it. */
   reviewLog?: string[];
+  /** The owner's notes on the cut (AI-look fixes): every later plan keeps them. */
+  editNotes?: string[];
   debate: DebateEntry[];
 }
 
@@ -461,7 +469,7 @@ export interface MotionPlan {
   motions: string[];
 }
 
-export function motionRequestsPrompt(job: VideoJob, brief: string, script: Script, scenes: { scene: number; image: string; seconds: number }[]): string {
+export function motionRequestsPrompt(job: VideoJob, brief: string, script: Script, scenes: { scene: number; image: string; seconds: number; note?: string }[]): string {
   return `MOTION REQUESTS: The owner approved Muse's pictures for a Vietnamese video. Muse turns a picture into a clip of exactly ${CLIP_SEC} seconds (image → video; the length cannot be changed). The editor never plays a clip whole: it cuts each scene into shots of 2–4 seconds, using the most natural moments of the clips between crops of the picture. A long scene gets several clips of the same picture, each a different camera move, so the editor can cut between angles.
 Topic: ${job.topic}
 --- Claude's research brief ---
@@ -471,7 +479,7 @@ ${scenes
   .map((s) => {
     const min = clipsNeeded(s.seconds);
     const max = Math.min(MAX_CLIPS, min + 1);
-    return `${sceneBlock(script, s.scene)}\n  picture request: ${s.image}\n  narration length: ${s.seconds.toFixed(1)} s → ${min === max ? `${min} clip${min > 1 ? "s" : ""}` : `${min} or ${max} clips (one more only when the narration has a clear turn worth its own angle)`}`;
+    return `${sceneBlock(script, s.scene)}\n  picture request: ${s.image}${s.note ? `\n  the previous clips gave the AI away; the owner's note (must be done): ${s.note}` : ""}\n  narration length: ${s.seconds.toFixed(1)} s → ${min === max ? `${min} clip${min > 1 ? "s" : ""}` : `${min} or ${max} clips (one more only when the narration has a clear turn worth its own angle)`}`;
   })
   .join("\n")}
 
@@ -500,7 +508,7 @@ export async function imageRequests(job: VideoJob, brief: string, script: Script
   return value;
 }
 
-export async function motionRequests(job: VideoJob, brief: string, script: Script, scenes: { scene: number; image: string; seconds: number }[], ctx: CollabCtx): Promise<MotionPlan[]> {
+export async function motionRequests(job: VideoJob, brief: string, script: Script, scenes: { scene: number; image: string; seconds: number; note?: string }[], ctx: CollabCtx): Promise<MotionPlan[]> {
   ctx.log(`Gemini viết yêu cầu chuyển động cho ${scenes.length} cảnh (cảnh dài được nhiều clip nối tiếp)…`);
   const { value, text } = await askJson(ctx, "gemini", motionRequestsPrompt(job, brief, script, scenes), job.topic, (t) => parseMotions(t, scenes));
   ctx.record({ stage: "motion", who: "gemini", text });
@@ -548,14 +556,14 @@ export interface EditScene {
 const sceneLine = (script: Script, s: EditScene, i: number) =>
   `Scene ${i + 1}: narration ${s.seconds.toFixed(2)} s — "${script.scenes[i].lines.map((l) => l.text).join(" ")}"${s.breaks?.length ? `\n  voice pauses (cut here): ${s.breaks.map((b) => b.toFixed(1)).join(", ")} s` : ""}${s.clips.map((c, k) => `\n  clip #${k}: ${c.sec.toFixed(1)} s${c.motion ? ` — ${c.motion}` : ""}${c.still ? "\n    ALMOST NO MOTION: use at most one short window of it; build the rest from crops of the picture at clearly different framings" : ""}${(c.bad ?? []).map((b) => `\n    NEVER USE ${b.from.toFixed(1)}–${b.to.toFixed(1)} s: ${b.note}`).join("")}`).join("")}${script.scenes[i].onScreenText ? `\n  writer's on-screen text: ${script.scenes[i].onScreenText}` : ""}`;
 
-export function editPlanPrompt(job: VideoJob, script: Script, scenes: EditScene[]): string {
+export function editPlanPrompt(job: VideoJob, script: Script, scenes: EditScene[], notes: string[] = []): string {
   return `EDIT PLAN: You are the editor who finishes a Vietnamese explainer video. You have, per scene: the narration (already recorded, its length fixed), the approved picture, and the clips Muse made from it (measured lengths and camera moves below). You cut each scene into short shots of clip windows and picture crops.
 Title: ${script.title}
 Format: ${ASPECT[job.format]}
 ${job.referenceBrief ? `${referenceBlock(job.referenceBrief, "edit")}\n` : ""}
 --- Scenes ---
 ${scenes.map((s, i) => sceneLine(script, s, i)).join("\n")}
-
+${notes.length ? `\n--- The owner's notes on the cut (every one must be done) ---\n${notes.map((n) => `- ${n}`).join("\n")}\n` : ""}
 ${PLAN_FIELDS}`;
 }
 
@@ -628,7 +636,7 @@ const planInput = (script: Script, scenes: EditScene[]) =>
 
 export async function editPlan(job: VideoJob, script: Script, scenes: EditScene[], ctx: CollabCtx): Promise<EditPlan> {
   ctx.log("Claude đang lên kế hoạch dựng (chia đoạn quay, khung cắt, chuyển cảnh, chữ nhấn)…");
-  const { value, text } = await askJson(ctx, "claude", editPlanPrompt(job, script, scenes), job.topic, (t) => parseEditPlan(t, planInput(script, scenes), script.thumbnailText, job.format));
+  const { value, text } = await askJson(ctx, "claude", editPlanPrompt(job, script, scenes, (job as { collab?: CollabState }).collab?.editNotes), job.topic, (t) => parseEditPlan(t, planInput(script, scenes), script.thumbnailText, job.format));
   ctx.record({ stage: "edit", who: "claude", text });
   return value;
 }

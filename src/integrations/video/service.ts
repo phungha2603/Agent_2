@@ -29,6 +29,8 @@ import type { TextCheck, TextVerdict } from "./textCheck.js";
 import type { ImageFix } from "./imageFix.js";
 import { parseBreakdown, referenceBrief, type ReaVideo } from "./aiLook.js";
 import type { ModelRow } from "./modelMap.js";
+import type { StrongGemini } from "../../agents/antigravity.js";
+import { cutFlags, FIX_KINDS, fixedScenes, parseProposal, parseReview, proposePrompt, reviewPrompt, shotFrames, type AiFixState, type FixItem, type ShotReview } from "./aiFix.js";
 import { renderHyperframesScene } from "./hyperframes.js";
 import { loadPromptLibrary, type PromptLibrary } from "./promptLibrary.js";
 import { buildStyledFilm, listStyles, type FilmStyle } from "./styledFilm.js";
@@ -65,6 +67,10 @@ export interface VideoDeps {
   geminiWebRetrySec?: number;
   /** Estimated output tokens of one picture drawn on gemini.google.com, which reports none (default 1290: Google's figure for a Gemini image). */
   geminiWebImageTokens?: number;
+  /** The plan's Gemini through Antigravity, called directly for the AI-look review (other models of the plan, frames attached). */
+  strong?: StrongGemini;
+  /** Models of the AI-look fix: the one that looks at the frames, the one that plans the fixes. */
+  aiFixModels?: { review: string; propose: string };
   /** Deletes the Antigravity conversation Gemini kept for a video (AI collab), once the video needs it no more. */
   endGeminiSession?: (session: string) => Promise<void>;
   claude: Agent | null;
@@ -140,6 +146,8 @@ export type JobWithSource = VideoJob & {
   thumbFrame?: string;
   /** Compare/process scenes as HyperFrames motion graphics (collab engine). */
   sceneGraphics?: "hyperframes";
+  /** Gemini's look at the AI-look report and the fixes chosen from it (final review of a collab video). */
+  aiFix?: AiFixState;
   /** Per scene index, the HyperFrames clip made for it, by a key of what made it. */
   sceneMedia?: Record<string, { key: string; image?: string; clip?: string }>;
   /** Text-check verdicts by image file name, so a picture is checked once. */
@@ -341,6 +349,10 @@ export class VideoService extends EventEmitter {
     await mkdir(this.musicDir(), { recursive: true }).catch(() => {});
     this.musicCache = await this.musicTracks();
     for (const j of this.jobs) {
+      // Work beside the queue died with the process: say so instead of showing it running forever.
+      j.aiLookRunning = false;
+      if (j.aiFix?.status === "analyzing") Object.assign(j.aiFix, { status: "failed", error: "Dashboard đã dừng giữa lúc phân tích." });
+      if (j.aiFix?.status === "rechecking") Object.assign(j.aiFix, { status: "done", error: "Dashboard đã dừng giữa lúc kiểm tra lại." });
       if (AUTO_STAGES.includes(j.stage)) Object.assign(j, { failedStage: j.stage, stage: "failed", error: "Dashboard đã dừng khi video này đang xử lý. Bấm Chạy lại để tiếp tục từ bước đó." });
     }
   }
@@ -437,7 +449,10 @@ export class VideoService extends EventEmitter {
    */
   private async aiLookCheck(job: JobWithSource): Promise<void> {
     const rea = this.deps.reaVideo;
-    if (!rea || !job.output || job.aiLookRunning) return;
+    if (!rea || !job.output || job.aiLookRunning) {
+      if (job.aiFix?.status === "rechecking") Object.assign(job.aiFix, { status: "done", error: "Không kiểm tra lại được: rea-video không chạy được lúc này." });
+      return;
+    }
     const dir = this.jobDir(job.id);
     const out = path.join(dir, "ai-look");
     job.aiLookRunning = true;
@@ -456,13 +471,186 @@ export class VideoService extends EventEmitter {
       job.aiLook = { ...parseBreakdown(b, starts), at: now(), report: (await exists(path.join(out, "report.html"))) ? "ai-look/report.html" : undefined };
       const worst = job.aiLook.shots.filter((s) => s.ai >= 0.75).length;
       this.log(job, `rea-video xem bản dựng: ${worst ? `${worst} đoạn lộ AI rõ (≥ 75 %)` : "không đoạn nào lộ AI rõ"}${job.aiLook.common.length ? `; dấu hiệu chung: ${job.aiLook.common[0]}` : ""}.`);
+      if (job.aiFix?.status === "rechecking") void this.aiFixRecheck(job).catch((e) => console.error("AI-look recheck:", e));
     } catch (e) {
       job.aiLookError = (e as Error).message;
       this.log(job, `⚠ rea-video không xem được bản dựng: ${job.aiLookError}`);
+      if (job.aiFix?.status === "rechecking") Object.assign(job.aiFix, { status: "done", error: `Không kiểm tra lại được: rea-video lỗi (${job.aiLookError}).` });
     } finally {
       job.aiLookRunning = false;
       await this.save();
     }
+  }
+
+  // ---------------- AI-look fix (Gemini reads rea-video's report and proposes; the CEO picks) ----------------
+
+  aiFixReady(): boolean {
+    return Boolean(this.deps.strong && this.deps.aiFixModels && this.collabReady());
+  }
+
+  /** The light model looks at each shot's frames, in groups of four (fewer images per turn keep its attention). */
+  private async reviewShots(job: JobWithSource, numbers: number[]): Promise<ShotReview[]> {
+    const strong = this.deps.strong!;
+    const look = path.join(this.jobDir(job.id), "ai-look", "shots");
+    const all = job.aiLook!.shots.map((s, k) => ({ n: k + 1, s })).filter((x) => numbers.includes(x.n));
+    // A shot whose frames are missing is left unreviewed: the model must never be asked to look at files it does not have.
+    const seen: typeof all = [];
+    for (const g of all) if ((await Promise.all(shotFrames(g.n).map((f) => exists(path.join(look, f))))).every(Boolean)) seen.push(g);
+    if (!seen.length) throw new Error("rea-video không để lại khung hình của đoạn nào để xem.");
+    const out: ShotReview[] = [];
+    for (let k = 0; k < seen.length; k += 4) {
+      const group = seen.slice(k, k + 4);
+      const files = group.flatMap((g) => shotFrames(g.n).map((f) => path.join(look, f)));
+      const prompt = reviewPrompt(job, group);
+      let res = await strong.ask(prompt, undefined, undefined, { model: this.deps.aiFixModels!.review, files });
+      this.addAgy(job, job.stage, res.usage ?? { inputTokens: 0, outputTokens: 0 });
+      let review: ShotReview[];
+      try {
+        review = parseReview(res.text, group);
+      } catch (err) {
+        res = await strong.ask(`${prompt}\n\nYour previous answer could not be used: ${(err as Error).message}. Answer again with only the corrected \`\`\`json block.`, undefined, undefined, { model: this.deps.aiFixModels!.review, files });
+        this.addAgy(job, job.stage, res.usage ?? { inputTokens: 0, outputTokens: 0 });
+        review = parseReview(res.text, group);
+      }
+      out.push(...review);
+      this.log(job, `Gemini ${this.deps.aiFixModels!.review} xem xong đoạn ${group.map((g) => g.n).join(", ")}.`);
+    }
+    return out;
+  }
+
+  /**
+   * Beside the queue: the light model reviews every shot's frames, then the
+   * strong model plans one fix per real problem. Nothing changes until the
+   * CEO applies some of them.
+   */
+  async analyzeAiLook(id: string): Promise<void> {
+    const job = this.needJob(id);
+    if (!this.aiFixReady()) throw new UserError("Cần Gemini model mạnh qua Antigravity (GEMINI_MODEL_STRONG + agy) và kiểu AI phối hợp.");
+    if (job.engine !== "collab" || job.stage !== "final_review") throw new UserError("Chỉ phân tích được video AI phối hợp đang chờ bạn xem.");
+    if (!job.aiLook?.shots.length) throw new UserError("Chưa có báo cáo rea-video của bản dựng này.");
+    if (job.aiFix && ["analyzing", "applying", "rechecking"].includes(job.aiFix.status)) throw new UserError("Đang phân tích hoặc đang sửa video này.");
+    job.aiFix = { status: "analyzing", at: now() };
+    const lookAt = job.aiLook.at;
+    this.emit("change");
+    await this.save();
+    void (async () => {
+      const models = this.deps.aiFixModels!;
+      try {
+        this.log(job, `Gemini ${models.review} xem khung hình ${job.aiLook!.shots.length} đoạn quay…`);
+        const review = await this.reviewShots(job, job.aiLook!.shots.map((_, k) => k + 1));
+        this.log(job, `Gemini ${models.propose} lên đề xuất sửa…`);
+        const prompt = proposePrompt(job, review, job.aiLook!.common);
+        const res = await this.deps.strong!.ask(prompt, undefined, undefined, { model: models.propose });
+        this.addAgy(job, job.stage, res.usage ?? { inputTokens: 0, outputTokens: 0 });
+        const parsed = parseProposal(res.text, job.script!.scenes.length);
+        // A HyperFrames scene has no picture or Muse clip to fix: only a new diagram (redraw, with the note) or a change to the cut applies.
+        const items = parsed.items.filter((i) => !job.collab?.scenes[i.scene - 1]?.graphic || i.kind === "image_redraw" || i.kind === "edit");
+        const summary = parsed.summary;
+        // The video moved on meanwhile (a revise, a new render): this analysis no longer fits it.
+        if (job.stage !== "final_review" || job.aiLook?.at !== lookAt) {
+          job.aiFix = undefined;
+          this.log(job, "Bỏ kết quả phân tích lộ AI: video đã đổi trong lúc phân tích.");
+        } else job.aiFix = { status: "ready", at: now(), review, summary, items };
+        if (job.aiFix) this.log(job, `Đề xuất sửa lộ AI: ${items.length ? items.map((i) => `cảnh ${i.scene} ${FIX_KINDS[i.kind].toLowerCase()}`).join(", ") : "không có gì cần sửa"}.`);
+      } catch (e) {
+        job.aiFix = { status: "failed", at: now(), error: (e as Error).message };
+        this.log(job, `⚠ Gemini không phân tích được: ${(e as Error).message}`);
+      }
+      await this.save();
+      this.emit("change");
+    })().catch((e) => console.error("AI-look analysis:", e));
+  }
+
+  /**
+   * The CEO's chosen fixes: cuts and notes go on the scenes, then the video
+   * goes back to the earliest stage they need — pictures (then the picture
+   * review), clips, or the cut — and through the render again; the changed
+   * scenes are checked once more when rea-video has looked at the new render.
+   */
+  async applyAiFix(id: string, ids: unknown): Promise<void> {
+    const job = this.needJob(id);
+    const fix = job.aiFix;
+    if (job.stage !== "final_review" || fix?.status !== "ready" || !fix.items) throw new UserError("Chưa có đề xuất để áp dụng.");
+    const chosen = fix.items.filter((i) => Array.isArray(ids) && ids.includes(i.id));
+    if (!chosen.length) throw new UserError("Chọn ít nhất một đề xuất.");
+    const state = job.collab!;
+    const starts: number[] = [];
+    let t = 0;
+    for (const a of job.scenes ?? []) (starts.push(t), (t += a.durationSec));
+    // Before: per scene, its picture, rea-video's worst shot and the light model's worst verdict.
+    const rank = { ok: 0, minor: 1, major: 2 } as const;
+    fix.before = {};
+    for (const n of fixedScenes(chosen)) {
+      const shots = job.aiLook?.shots.filter((s) => s.scene === n) ?? [];
+      const reviews = fix.review?.filter((r) => r.scene === n) ?? [];
+      const worst = reviews.reduce<ShotReview | undefined>((a, b) => (!a || rank[b.verdict] > rank[a.verdict] ? b : a), undefined);
+      fix.before[n] = { image: state.scenes[n - 1]?.image, ai: shots.length ? Math.max(...shots.map((s) => s.ai)) : undefined, verdict: worst?.verdict, tells: reviews.flatMap((r) => r.tells).slice(0, 4) };
+    }
+    const order = { image_edit: 0, image_redraw: 0, clip: 1, cut: 2, edit: 2 } as const;
+    let earliest = 2;
+    const skipped: string[] = [];
+    for (const sc of state.scenes) sc.fixNote = undefined;
+    for (const it of chosen) {
+      const sc = state.scenes[it.scene - 1];
+      if (!sc) continue;
+      sc.fixNote = `${FIX_KINDS[it.kind]}: ${it.fix}`;
+      if (it.kind === "image_edit" || it.kind === "image_redraw") Object.assign(sc, { redo: it.fix, redoEdit: it.kind === "image_edit" || undefined });
+      else if (it.kind === "clip") Object.assign(sc, { clipNote: it.fix, clipKey: undefined, motions: undefined, motion: undefined, parts: [], clip: undefined });
+      else if (it.kind === "edit") {
+        const note = `Cảnh ${it.scene}: ${it.fix}`;
+        if (!(state.editNotes ??= []).includes(note)) state.editNotes.push(note);
+      }
+      else if (it.kind === "cut") {
+        const a = job.scenes?.[it.scene - 1];
+        const lo = starts[it.scene - 1];
+        const hi = lo + (a?.durationSec ?? 0);
+        const clamp = (x: number | undefined, d: number) => Math.min(hi, Math.max(lo, x ?? d));
+        const [from, to] = [clamp(it.from, lo), clamp(it.to, hi)].sort((x, y) => x - y);
+        const flags = cutFlags(lo, a?.shots ?? [], from, to === from ? hi : to, `Lộ AI: ${it.problem || it.fix}`);
+        if (!flags.length) {
+          skipped.push(it.id);
+          this.log(job, `⚠ Cảnh ${it.scene}: không có đoạn clip nào trong khoảng cần cắt — bỏ qua đề xuất này.`);
+          continue;
+        }
+        for (const { clip, flag } of flags) ((sc.clipFlags ??= [])[clip] ??= []).push(flag);
+      }
+      earliest = Math.min(earliest, order[it.kind]);
+    }
+    const applied = chosen.filter((i) => !skipped.includes(i.id));
+    if (!applied.length) {
+      await this.save();
+      throw new UserError("Không đề xuất nào áp dụng được (đoạn cần cắt không nằm trong clip nào).");
+    }
+    Object.assign(fix, { status: "applying", applied: applied.map((i) => i.id), after: undefined, error: undefined, at: now() });
+    const stage = (["producing", "animating", "editing"] as const)[earliest];
+    this.setStage(job, stage, `Áp dụng ${chosen.length} đề xuất sửa lộ AI (${chosen.map((i) => `cảnh ${i.scene}: ${FIX_KINDS[i.kind].toLowerCase()}`).join("; ")}).`);
+    await this.save();
+    this.enqueue(job.id);
+  }
+
+  /** One recheck of the changed scenes on the new render; its result is only shown, never applied. */
+  private async aiFixRecheck(job: JobWithSource): Promise<void> {
+    const fix = job.aiFix!;
+    const scenes = Object.keys(fix.before ?? {}).map(Number);
+    try {
+      const numbers = job.aiLook!.shots.map((s, k) => (s.scene && scenes.includes(s.scene) ? k + 1 : 0)).filter(Boolean);
+      this.log(job, `Kiểm tra lại cảnh đã sửa (${scenes.join(", ")}) bằng Gemini ${this.deps.aiFixModels!.review}…`);
+      const review = numbers.length ? await this.reviewShots(job, numbers) : [];
+      const rank = { ok: 0, minor: 1, major: 2 } as const;
+      fix.after = {};
+      for (const n of scenes) {
+        const shots = job.aiLook!.shots.filter((s) => s.scene === n);
+        const reviews = review.filter((r) => r.scene === n);
+        const worst = reviews.reduce<ShotReview | undefined>((a, b) => (!a || rank[b.verdict] > rank[a.verdict] ? b : a), undefined);
+        fix.after[n] = { image: job.collab?.scenes[n - 1]?.image, ai: shots.length ? Math.max(...shots.map((s) => s.ai)) : undefined, verdict: worst?.verdict, tells: reviews.flatMap((r) => r.tells).slice(0, 4) };
+      }
+      fix.status = "done";
+      this.log(job, `Kiểm tra lại xong: ${scenes.map((n) => `cảnh ${n} ${fix.before?.[n]?.verdict ?? "?"} → ${fix.after?.[n]?.verdict ?? "?"}`).join(", ")}.`);
+    } catch (e) {
+      Object.assign(fix, { status: "done", error: `Không kiểm tra lại được: ${(e as Error).message}` });
+    }
+    await this.save();
+    this.emit("change");
   }
 
   /** A file of the AI-look report (report.html and its pictures), never outside that folder. */
@@ -489,6 +677,7 @@ export class VideoService extends EventEmitter {
         hyperframes: this.hyperframesReady(),
         styled: this.styledReady(),
         reaVideo: Boolean(this.deps.reaVideo),
+        aiFix: this.aiFixReady() ? this.deps.aiFixModels : null,
         imageFix: Boolean(this.deps.imageFix),
         promptLibrary: this.library?.count ?? 0,
         models: this.deps.models ?? [],
@@ -1207,6 +1396,8 @@ export class VideoService extends EventEmitter {
   private async write(job: JobWithSource, signal: AbortSignal): Promise<void> {
     const series = job.seriesId ? this.needSeries(job.seriesId) : undefined;
     if (job.engine === "collab") {
+      // Notes on the cut name scenes of the old script.
+      if (job.collab) job.collab.editNotes = undefined;
       // A rewrite the owner asked for starts from Claude's last notes, so the new round does not undo them.
       const res = await scriptDebate(job, job.research ?? "", this.collabCtx(job, signal), job.script, job.feedback.length ? job.collab?.claudeNotes : undefined, series);
       if (signal.aborted) return;
@@ -1366,6 +1557,10 @@ export class VideoService extends EventEmitter {
   private afterRender(job: JobWithSource, note: string): void {
     job.seoMode = undefined;
     job.aiLook = undefined;
+    if (job.aiFix?.status === "applying") {
+      if (this.deps.reaVideo) job.aiFix.status = "rechecking";
+      else Object.assign(job.aiFix, { status: "done", error: "Không kiểm tra lại được: rea-video đang tắt." });
+    } else job.aiFix = undefined; // an analysis of an earlier render does not fit this one
     void this.aiLookCheck(job);
     if (this.publishReady()) return this.setStage(job, "seo", `${note} AI viết tiêu đề, mô tả, hashtag và ảnh bìa…`);
     this.setStage(job, "final_review", `${note} Chờ bạn xem và quyết định đăng.`);
@@ -2211,7 +2406,8 @@ export class VideoService extends EventEmitter {
       const cast = (state.cast ??= []);
       for (const c of series.characters) if (!cast.some((x) => x.id === castIdOf(c.name))) cast.push({ id: castIdOf(c.name), what: `${c.name}: ${c.look}` });
     }
-    const toWrite = missing.filter((i) => !state.scenes[i].request || state.scenes[i].redo);
+    // A picture being edited keeps its request: the note goes with the old picture instead.
+    const toWrite = missing.filter((i) => !state.scenes[i].request || (state.scenes[i].redo && !state.scenes[i].redoEdit));
     if (toWrite.length) {
       const res = await imageRequests(job, job.research ?? "", script, toWrite.map((i) => ({ scene: i + 1, previous: state.scenes[i].request, note: state.scenes[i].redo })), ctx, state.style, state.cast ?? [], series);
       if (signal.aborted) return;
@@ -2257,9 +2453,13 @@ export class VideoService extends EventEmitter {
         if (file && (await exists(file))) refs.push({ item, file, from: portrait ? "ảnh nhân vật" : `ảnh cảnh ${at + 1}` });
       }
       this.log(job, `${this.geminiWebReady() ? `Gemini ${this.deps.geminiWeb!.mode}` : "Muse"} vẽ ảnh cảnh ${i + 1}${refs.length ? ` (giữ đúng ${refs.map((r) => `${r.item.id} theo ${r.from}`).join(", ")})` : ""}…`);
-      const prompt = museImagePrompt(this.clean(job, sc.request!), state.style, job.format, refs.map((r) => r.item), !series);
-      sc.image = await this.collabImage(job, prompt, signal, refs.map((r) => r.file));
+      // An edit sends the current picture first, with the note; everything else in it stays.
+      const old = sc.redoEdit && sc.redo && sc.image && (await exists(path.join(dir, sc.image))) ? path.join(dir, sc.image) : undefined;
+      const request = old ? `${sc.request}\nĐây là bản sửa ảnh đính kèm thứ nhất: ${sc.redo}. Giữ nguyên bố cục, góc máy, ánh sáng, nhân vật, đồ vật và mọi chi tiết khác; chỉ đổi đúng chỗ được yêu cầu.` : sc.request!;
+      const prompt = museImagePrompt(this.clean(job, request), state.style, job.format, refs.map((r) => r.item), !series);
+      sc.image = await this.collabImage(job, prompt, signal, [...(old ? [old] : []), ...refs.map((r) => r.file)]);
       sc.redo = undefined;
+      sc.redoEdit = undefined;
       sc.graphic = undefined;
       sc.clip = sc.clipKey = sc.motion = undefined;
       this.log(job, `Xong ảnh cảnh ${i + 1} (${++drawn}/${missing.length}).`);
@@ -2303,7 +2503,7 @@ export class VideoService extends EventEmitter {
     // Motions are written once per picture; a retry keeps them and the clips already made.
     const toPlan = need.filter((i) => !state.scenes[i].motions?.length || state.scenes[i].clipKey !== state.scenes[i].image);
     if (toPlan.length) {
-      const plans = await motionRequests(job, job.research ?? "", job.script!, toPlan.map((i) => ({ scene: i + 1, image: state.scenes[i].request ?? "", seconds: job.scenes![i].durationSec })), ctx);
+      const plans = await motionRequests(job, job.research ?? "", job.script!, toPlan.map((i) => ({ scene: i + 1, image: state.scenes[i].request ?? "", seconds: job.scenes![i].durationSec, note: state.scenes[i].clipNote })), ctx);
       if (signal.aborted) return;
       for (const p of plans) Object.assign(state.scenes[p.scene - 1], { motions: p.motions, motion: p.motions[0], parts: [], clipLens: [], clip: undefined, clipSec: undefined });
       await this.save();
@@ -2343,6 +2543,7 @@ export class VideoService extends EventEmitter {
       sc.clip = parts[0];
       sc.clipSec = lens[0];
       sc.clipKey = sc.image;
+      sc.clipNote = undefined;
       this.log(job, `Xong clip cảnh ${i + 1}: ${parts.length} góc, ${lens.map((l) => `${l.toFixed(1)} s`).join(" + ")} (${++made}/${need.length}).`);
       await this.save();
     });

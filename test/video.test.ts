@@ -1764,6 +1764,110 @@ describe("collab engine (Claude · Gemini · Muse)", async () => {
     expect(svc.aiLookFile(job.id, "../jobs.json")).toBeUndefined();
   });
 
+  it("reads rea-video's report with Gemini, applies the fixes the CEO picks, shows edited pictures again and rechecks the fixed scenes once", async () => {
+    let video: any;
+    const reaVideo = {
+      async decompose(_v: string, out: string) {
+        await mkdir(path.join(out, "shots"), { recursive: true });
+        let t = 0;
+        const shots = (video?.scenes ?? []).map((a: any) => ((t += a.durationSec), { start: t - a.durationSec, end: t, base: { label: "ai_video", probs: { ai_video: 0.8 } } }));
+        for (const k of shots.keys()) for (const end of ["first", "last"]) await writeFile(path.join(out, "shots", `shot_${String(k + 1).padStart(3, "0")}_${end}.jpg`), "jpg");
+        await writeFile(path.join(out, "breakdown.json"), JSON.stringify({ summary: { verdict: "AI" }, shots }));
+      },
+    };
+    const calls: { kind: string; model?: string; files?: string[]; prompt: string }[] = [];
+    const usage = { inputTokens: 100, outputTokens: 10, antigravity: { cachedTokens: 0, thinkingTokens: 0 } };
+    const strong = {
+      model: "neon-medium",
+      async ask(prompt: string, _s?: AbortSignal, _session?: string, extra?: { model?: string; files?: string[] }) {
+        if (prompt.startsWith("AI-LOOK REVIEW:")) {
+          calls.push({ kind: "review", model: extra?.model, files: extra?.files, prompt });
+          const nums = [...prompt.matchAll(/^Shot (\d+)/gm)].map((m) => Number(m[1]));
+          // After the fix, scene 1 looks right.
+          const fixed = calls.filter((c) => c.kind === "review").length > 1;
+          return { text: JSON.stringify({ shots: nums.map((n) => ({ shot: n, verdict: n === 1 && !fixed ? "major" : "ok", tells: n === 1 && !fixed ? ["ngón tay méo"] : [] })) }), usage };
+        }
+        if (prompt.startsWith("AI-LOOK FIX PLAN:")) {
+          calls.push({ kind: "propose", model: extra?.model, prompt });
+          const items = [
+            { scene: 1, kind: "image_edit", severity: "major", problem: "ngón tay méo", fix: "Sửa bàn tay cầm phanh cho đủ năm ngón" },
+            { scene: 2, kind: "clip", severity: "major", problem: "clip méo", fix: "Bàn tay giữ nguyên hình dạng, chỉ xe chạy" },
+            { scene: 3, kind: "cut", severity: "minor", problem: "nháy hình", fix: "Bỏ đoạn nháy" },
+            { scene: 3, kind: "edit", severity: "minor", problem: "chữ dày", fix: "Bớt nhãn chữ trên màn hình" },
+          ];
+          return { text: "```json\n" + JSON.stringify({ summary: "Cảnh 1 lộ rõ.", items }) + "\n```", usage };
+        }
+        throw new Error("unexpected strong prompt");
+      },
+      async end() {},
+    };
+    const { svc, a } = await collabService({ reaVideo, strong, aiFixModels: { review: "hydrogen", propose: "neon-high" } });
+    expect(svc.snapshot().config.aiFix).toEqual({ review: "hydrogen", propose: "neon-high" });
+    video = await svc.createExplainer({ topic: "Vì sao trời xanh", engine: "collab" });
+    await approveToFinal(svc, video);
+    await until(() => Boolean(video.aiLook));
+    await svc.analyzeAiLook(video.id);
+    await until(() => video.aiFix?.status === "ready");
+    // The light model looked at every shot's frames; the strong one planned from its findings.
+    expect(calls[0]).toMatchObject({ kind: "review", model: "hydrogen" });
+    expect(calls[0].files!.map((f) => path.basename(f))).toEqual(["shot_001_first.jpg", "shot_001_last.jpg", "shot_002_first.jpg", "shot_002_last.jpg", "shot_003_first.jpg", "shot_003_last.jpg"]);
+    expect(calls[1]).toMatchObject({ kind: "propose", model: "neon-high" });
+    expect(calls[1].prompt).toContain("shot 1 major: ngón tay méo");
+    expect(video.aiFix.items.map((i: any) => i.id)).toEqual(["1-image_edit", "2-clip", "3-cut", "3-edit"]);
+    expect(video.agyUsage.calls).toBe(2);
+    const oldPicture = video.collab.scenes[0].image;
+    const media = a.mediaCalls.length;
+
+    await expect(svc.applyAiFix(video.id, [])).rejects.toThrow(/Chọn ít nhất/);
+    await svc.applyAiFix(video.id, ["1-image_edit", "2-clip", "3-cut", "3-edit"]);
+    // An edited picture comes back for approval first; the edit is sent with the old picture attached.
+    await until(() => video.stage === "image_review");
+    const edit = a.mediaCalls[media];
+    expect(edit.prompt).toContain("Sửa bàn tay cầm phanh cho đủ năm ngón");
+    expect(edit.files?.[0]).toContain(oldPicture);
+    expect(a.mediaCalls.length).toBe(media + 1);
+    expect(video.collab.scenes[0].fixNote).toContain("Sửa ảnh");
+    expect(video.collab.scenes[2].clipFlags.flat().some((f: any) => f.note.startsWith("Lộ AI"))).toBe(true);
+    await svc.decideImages(video.id, "approve");
+    await until(() => video.stage === "final_review" && video.aiFix.status === "done");
+    // New clips for scene 1 (new picture) and scene 2 (the note), the cut note to Claude, and one recheck of the fixed scenes.
+    const motion = a.prompts.filter((p) => p.startsWith("MOTION REQUESTS:")).at(-1)!;
+    expect(motion).toContain("Bàn tay giữ nguyên hình dạng, chỉ xe chạy");
+    expect(a.prompts.filter((p) => p.startsWith("EDIT PLAN:")).at(-1)).toContain("Cảnh 3: Bớt nhãn chữ trên màn hình");
+    expect(a.mediaCalls.slice(media + 1).filter((c) => c.prompt.includes("video")).length).toBe(2);
+    expect(calls.filter((c) => c.kind === "review")).toHaveLength(2);
+    expect(video.aiFix.before["1"]).toMatchObject({ image: oldPicture, verdict: "major" });
+    expect(video.aiFix.after["1"]).toMatchObject({ verdict: "ok" });
+    expect(video.aiFix.after["1"].image).not.toBe(oldPicture);
+    expect(Object.keys(video.aiFix.after)).toEqual(["1", "2", "3"]);
+    // Applying again needs a new analysis; a cut outside every clip is refused rather than reported as applied.
+    await expect(svc.applyAiFix(video.id, ["3-cut"])).rejects.toThrow(/Chưa có đề xuất/);
+    video.aiFix = { status: "ready", at: "", items: [{ id: "3-cut", scene: 3, kind: "cut", severity: "major", problem: "", fix: "x", from: 9999, to: 10000 }] };
+    await expect(svc.applyAiFix(video.id, ["3-cut"])).rejects.toThrow(/Không đề xuất nào áp dụng được/);
+    // A rewritten script makes the old analysis and the notes on the cut meaningless.
+    await svc.decideFinal(video.id, "revise", "Ngắn hơn");
+    await until(() => video.stage === "script_review");
+    expect(video.collab.editNotes).toBeUndefined();
+    await svc.decideScript(video.id, "approve");
+    await until(() => video.stage === "image_review");
+    await svc.decideImages(video.id, "approve");
+    await until(() => video.stage === "final_review");
+    expect(video.aiFix).toBeUndefined();
+  });
+
+  it("does not leave an AI-look analysis or recheck running after a restart", async () => {
+    const { dataDir } = await service();
+    const job = { id: "vid-2", niche: "explainer", format: "short", topic: "x", stage: "final_review", engine: "collab", feedback: [], publish: {}, progress: [], createdAt: "", updatedAt: "", aiLookRunning: true, aiFix: { status: "analyzing", at: "" } };
+    const other = { ...job, id: "vid-3", aiFix: { status: "rechecking", at: "" } };
+    await writeFile(path.join(dataDir, "jobs.json"), JSON.stringify([job, other]));
+    const svc = new VideoService({ dataDir, gemini: null, claude: null, tts: createMockTts(), renderer: fakeRenderer(), publisher: fakePublisher(), defaultVoice: "x" });
+    await svc.init();
+    const [a, b] = svc.snapshot().jobs as any[];
+    expect(a.aiLookRunning).toBe(false);
+    expect(a.aiFix).toMatchObject({ status: "failed", error: expect.stringContaining("Dashboard đã dừng") });
+    expect(b.aiFix).toMatchObject({ status: "done", error: expect.stringContaining("Dashboard đã dừng") });
+  });
+
   it("is refused without a real Muse that can make media", async () => {
     const a = collabAgents();
     const { svc } = await service({ claude: a.claude, gemini: a.gemini, muse: { role: "muse", send: a.muse.send } as any, collab: { claudeModel: "x", geminiModel: "y", rounds: 2 } });

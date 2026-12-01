@@ -342,6 +342,8 @@ app.post("/api/video/series/:id/portraits", route(async (req, res) => ok(res, { 
 app.post("/api/video/series/:id/episode", route(async (req, res) => ok(res, { job: await video.createEpisode(req.params.id, req.body ?? {}) })));
 app.post("/api/video/jobs/:id/script", route(async (req, res) => ok(res, await video.decideScript(req.params.id, String(req.body?.action), str(req.body?.feedback)))));
 app.post("/api/video/jobs/:id/images", route(async (req, res) => ok(res, await video.decideImages(req.params.id, String(req.body?.action), req.body?.redo))));
+app.post("/api/video/jobs/:id/ai-fix/analyze", route(async (req, res) => ok(res, await video.analyzeAiLook(req.params.id))));
+app.post("/api/video/jobs/:id/ai-fix/apply", route(async (req, res) => ok(res, await video.applyAiFix(req.params.id, req.body?.items))));
 app.post("/api/video/jobs/:id/final", route(async (req, res) => ok(res, await video.decideFinal(req.params.id, String(req.body?.action), str(req.body?.feedback)))));
 app.post("/api/video/jobs/:id/publish", route(async (req, res) =>
   ok(res, await video.publish(req.params.id, { youtube: req.body?.youtube === true, facebook: req.body?.facebook === true, privacy: str(req.body?.privacy), publishAt: str(req.body?.publishAt) })),

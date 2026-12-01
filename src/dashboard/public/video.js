@@ -852,6 +852,7 @@ function jobBody(job, d) {
             <a href="${vidFile("job", job.id, a.image)}" target="_blank" rel="noopener"><img src="${vidFile("job", job.id, a.image)}" alt="Ảnh cảnh ${i + 1}" loading="lazy" onerror="this.closest('a').outerHTML='<div class=&quot;vid-img-missing&quot;>Không tải được ảnh cảnh ${i + 1}. Đánh dấu Vẽ lại để vẽ lại.</div>'" /></a>
             <div class="small"><b>Cảnh ${i + 1}</b>${sc?.kind ? ` · ${esc(VID_KIND[sc.kind] ?? sc.kind)}` : ""} · ${esc(sc ? sc.lines.map((l) => l.text).join(" ") : "")}</div>
             ${c ? `<div class="small ${c.ok ? "muted" : "vid-warn"}">${c.ok ? `${ico("check")} Không có chữ/số` : `${ico("alert")} ${esc(c.note)}`}</div>` : a.clipFit === "contain" ? `<div class="small muted">Sơ đồ dựng bằng code: chữ luôn đúng.</div>` : ""}
+            ${collab?.scenes[i]?.fixNote ? `<div class="small vid-fix-note"><b>Sửa lộ AI:</b> ${esc(collab.scenes[i].fixNote)}${job.aiFix?.before?.[i + 1]?.image && job.aiFix.before[i + 1].image !== a.image ? ` · <a href="${vidFile("job", job.id, job.aiFix.before[i + 1].image)}" target="_blank" rel="noopener">ảnh trước khi sửa</a>` : ""}</div>` : ""}
             ${collab ? `<details class="small"><summary>Yêu cầu Gemini gửi Muse</summary><div class="vid-pre">${esc(collab.scenes[i]?.request ?? "")}</div></details>` : ""}
             <label class="check small"><input type="checkbox" data-k="redo-${i}" aria-label="Vẽ lại cảnh ${i + 1}" ${c && !c.ok ? "checked" : ""} /> Vẽ lại cảnh ${i + 1}</label>
             <input class="feedback-input" data-k="note-${i}" placeholder="Cần sửa gì ở ảnh này?" value="${c && !c.ok ? "Bỏ hết chữ và số trong ảnh" : ""}" />
@@ -1170,6 +1171,59 @@ function aiLookBlock(job) {
   </div>`;
 }
 
+const FIX_KIND = { cut: "Cắt bỏ đoạn hỏng", clip: "Muse làm lại clip", image_edit: "Sửa ảnh (Neon)", image_redraw: "Vẽ lại ảnh (Neon)", edit: "Sửa cách dựng" };
+const FIX_VERDICT = { ok: "ổn", minor: "lộ nhẹ", major: "lộ rõ" };
+
+/** Gemini's reading of rea-video's report: what it saw in each shot, the fixes it proposes, and how the fixed scenes compare. */
+function aiFixBlock(job, d) {
+  const models = d.config.aiFix;
+  const f = job.aiFix;
+  // A fix in progress, or a recheck that failed, still shows when there is no rea-video report (yet).
+  if (!models || job.engine !== "collab" || (!job.aiLook?.shots?.length && (!f || f.status === "failed"))) return "";
+  const id = esc(job.id);
+  const how = `${esc(models.review)} xem khung hình từng đoạn quay, ${esc(models.propose)} đề xuất cách sửa rẻ nhất cho từng lỗi. Không sửa gì cho tới khi bạn chọn.`;
+  const analyze = (label) => `<button class="btn btn-small" data-action="vid-aifix-analyze" data-job="${id}">${label}</button>`;
+  if (!f || f.status === "failed")
+    return `<div class="vid-ailook vid-aifix small"><div><b>Gemini phân tích lộ AI</b></div><div class="muted">${how}</div>${f?.error ? `<div class="vid-warn">Lần trước lỗi: ${esc(f.error)}</div>` : ""}<div>${analyze(f ? "Phân tích lại" : "Phân tích")}</div></div>`;
+  if (f.status === "analyzing") return `<div class="vid-ailook vid-aifix small"><b>Gemini đang xem khung hình và lên đề xuất…</b> <span class="muted">vài phút, theo dõi ở nhật ký.</span></div>`;
+  if (f.status === "applying") return `<div class="vid-ailook vid-aifix small"><b>Đang sửa theo ${f.applied?.length ?? 0} đề xuất.</b> <span class="muted">Ảnh sửa sẽ chờ bạn duyệt trước khi Muse làm clip; dựng xong sẽ tự kiểm tra lại các cảnh đã sửa.</span></div>`;
+  const reviewList = (f.review ?? [])
+    .filter((r) => r.verdict !== "ok" || r.mismatch || r.reaWrong)
+    .map((r) => `<div><b>Đoạn ${r.shot}</b>${r.scene ? ` · cảnh ${r.scene}` : ""} · ${FIX_VERDICT[r.verdict]}${r.tells.length ? `: ${esc(r.tells.join("; "))}` : ""}${r.mismatch ? ` · <span class="vid-warn">lệch nội dung: ${esc(r.mismatch)}</span>` : ""}${r.reaWrong ? ` · <span class="muted">rea-video nhầm: ${esc(r.reaWrong)}</span>` : ""}</div>`)
+    .join("");
+  const compare =
+    f.before && Object.keys(f.before).length
+      ? `<table class="vid-usage-table vid-aifix-compare"><thead><tr><th>Cảnh</th><th>Trước</th><th>Sau</th></tr></thead><tbody>${Object.entries(f.before)
+          .map(([n, b]) => {
+            const a = f.after?.[n];
+            const pic = (x) => (x?.image ? `<a href="${vidFile("job", job.id, x.image)}" target="_blank" rel="noopener"><img src="${vidFile("job", job.id, x.image)}" alt="" loading="lazy" /></a>` : "");
+            const cell = (x) => (x ? `${pic(x)}<div>${x.verdict ? FIX_VERDICT[x.verdict] : "—"}${x.ai != null ? ` · rea ${Math.round(x.ai * 100)}%` : ""}</div>${x.tells?.length ? `<div class="muted">${esc(x.tells.join("; "))}</div>` : ""}` : `<span class="muted">${f.status === "rechecking" ? "đang kiểm tra…" : "—"}</span>`);
+            return `<tr><td>${esc(n)}</td><td>${cell(b)}</td><td>${cell(a)}</td></tr>`;
+          })
+          .join("")}</tbody></table>`
+      : "";
+  if (f.status === "rechecking" || f.status === "done")
+    return `<div class="vid-ailook vid-aifix small"><div><b>${f.status === "done" ? "Đã sửa và kiểm tra lại" : "Đã sửa, đang kiểm tra lại các cảnh"}</b></div>${f.error ? `<div class="vid-warn">${esc(f.error)}</div>` : ""}${compare}<div>${f.status === "done" ? analyze("Phân tích lại cả video") : ""}</div></div>`;
+  const items = f.items ?? [];
+  return `<div class="vid-ailook vid-aifix small">
+    <div><b>Gemini phân tích lộ AI</b></div>
+    ${f.summary ? `<div>${esc(f.summary)}</div>` : ""}
+    ${reviewList ? `<details><summary>Gemini thấy gì ở từng đoạn</summary><div class="vid-ailook-list">${reviewList}</div></details>` : ""}
+    ${
+      items.length
+        ? `<div class="vid-aifix-items">${items
+            .map(
+              (it) => `<label class="check vid-aifix-item"><input type="checkbox" data-fix="${esc(it.id)}" data-k="fix-${esc(it.id)}" ${it.severity === "major" ? "checked" : ""} />
+              <span><b>Cảnh ${it.scene} · ${esc(FIX_KIND[it.kind] ?? it.kind)}</b>${it.severity === "major" ? "" : ` <span class="muted">(nhẹ)</span>`}${it.problem ? `<br /><span class="muted">${esc(it.problem)}</span>` : ""}<br />${esc(it.fix)}${it.kind === "cut" && it.from != null ? ` <span class="muted">(${mmss(it.from)}–${mmss(it.to ?? it.from)})</span>` : ""}</span></label>`,
+            )
+            .join("")}</div>
+          <div class="decision-row"><button class="btn btn-small btn-primary" data-action="vid-aifix-apply" data-job="${id}">Áp dụng các đề xuất đã chọn</button>${analyze("Phân tích lại")}</div>
+          <div class="muted">Sửa hoặc vẽ lại ảnh sẽ chờ bạn duyệt ảnh trước khi Muse làm clip mới; dựng xong tự kiểm tra lại các cảnh đã sửa một lần.</div>`
+        : `<div>Không có gì cần sửa.</div><div>${analyze("Phân tích lại")}</div>`
+    }
+  </div>`;
+}
+
 function reviewFinalView(job, d) {
   const id = esc(job.id);
   const aiBy = {};
@@ -1199,6 +1253,7 @@ function reviewFinalView(job, d) {
     <div class="vid-rv-player">${player}
       <button class="btn btn-small" data-action="vid-mark-time">${ico("pin")}Ghi chú tại giây đang xem</button>
       ${aiLookBlock(job)}
+      ${aiFixBlock(job, d)}
       ${other.length ? `<div class="vid-rv-claude small"><b>Claude sửa thêm:</b> ${other.map((n) => esc(n.text)).join(" · ")}</div>` : ""}
     </div>
     <div class="vid-rv-main">${rows || `<div class="muted">Không có dữ liệu cảnh.</div>`}</div>
@@ -1273,7 +1328,7 @@ function renderReview() {
     if (state.review) closeReview();
     return;
   }
-  const key = `${job.id}|${job.updatedAt}|${job.stage}|${job.aiLookRunning}|${job.aiLook?.at ?? ""}`;
+  const key = `${job.id}|${job.updatedAt}|${job.stage}|${job.aiLookRunning}|${job.aiLook?.at ?? ""}|${job.aiFix?.status ?? ""}|${job.aiFix?.at ?? ""}`;
   if (box.dataset.key === key) return;
   const kept = [...box.querySelectorAll("[data-k]")].map((x) => [x.dataset.k, x.type === "checkbox" ? x.checked : x.value]);
   const player = $("#vid-rv-player");
@@ -1496,6 +1551,17 @@ async function videoAction(action, ds) {
       val("ep-topic", sRoot).value = "";
       toast("Đã xếp tập mới vào hàng đợi.");
     }
+    return;
+  }
+  if (action === "vid-aifix-analyze") {
+    if (await post(jobUrl("ai-fix/analyze"))) toast("Gemini đang xem khung hình, vài phút");
+    return;
+  }
+  if (action === "vid-aifix-apply") {
+    const items = [...card.querySelectorAll("[data-fix]")].filter((el) => el.checked).map((el) => el.dataset.fix);
+    if (!items.length) return toast("Chọn ít nhất một đề xuất.");
+    if (!confirm(`Áp dụng ${items.length} đề xuất? Video sẽ quay lại bước cần làm lại (ảnh sửa chờ bạn duyệt).`)) return;
+    if (await post(jobUrl("ai-fix/apply"), { items })) toast("Đang sửa theo đề xuất");
     return;
   }
   if (action === "vid-images") {

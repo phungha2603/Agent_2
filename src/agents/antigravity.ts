@@ -1,15 +1,22 @@
 import { randomUUID } from "node:crypto";
-import { mkdir, readFile, rm } from "node:fs/promises";
+import { copyFile, mkdir, readFile, rm } from "node:fs/promises";
 import path from "node:path";
 import { writeFileAtomic } from "../store/atomicWrite.js";
 import type { AgyQuota, AgyTurn, Usage } from "../types.js";
 import { runCli } from "./claude-cli.js";
 
+/** A one-shot turn on another model of the plan, and files (e.g. frames) the agent opens from its folder. */
+export interface AskExtra {
+  model?: string;
+  /** Copied into an empty folder of their own that the turn runs in; listed in the prompt by file name. */
+  files?: string[];
+}
+
 /** The strong Gemini model, reached some other way than the API key pool. */
 export interface StrongGemini {
   readonly model: string;
   /** `session`: calls with the same key continue one conversation (e.g. one per video); none = a fresh one, deleted after. */
-  ask(prompt: string, signal?: AbortSignal, session?: string): Promise<{ text: string; usage?: Usage }>;
+  ask(prompt: string, signal?: AbortSignal, session?: string, extra?: AskExtra): Promise<{ text: string; usage?: Usage }>;
   /** Deletes a session's conversation (the video is done). */
   end(session: string): Promise<void>;
 }
@@ -139,12 +146,12 @@ export function createAntigravityRunner(opts: {
   const load = async () => (sessions ??= JSON.parse(await readFile(sessionsFile, "utf8").catch(() => "{}")) as Record<string, SessionState>);
   const save = () => writeFileAtomic(sessionsFile, JSON.stringify(sessions ?? {}, null, 2));
 
-  const run = (args: string[], timeoutSec: number, signal?: AbortSignal) =>
-    runCli(opts.bin, args, "", opts.workDir, timeoutSec * 1000, undefined, signal, "agy", " — set ANTIGRAVITY_CLI to the absolute path of agy");
+  const run = (args: string[], timeoutSec: number, signal?: AbortSignal, cwd = opts.workDir) =>
+    runCli(opts.bin, args, "", cwd, timeoutSec * 1000, undefined, signal, "agy", " — set ANTIGRAVITY_CLI to the absolute path of agy");
   const clean = (conversationId: string) => run(["conversations", "clean", "-y", conversationId], 30).catch(() => undefined);
 
   /** One `agy -p` call; checks the status and (for a real turn) that the requested model served it. */
-  async function call(prompt: string, conversationId: string | undefined, signal?: AbortSignal, command = false): Promise<PrintResult & { response: string }> {
+  async function call(prompt: string, conversationId: string | undefined, signal?: AbortSignal, command = false, model = opts.model, cwd = opts.workDir): Promise<PrintResult & { response: string }> {
     await mkdir(opts.workDir, { recursive: true });
     const logFile = path.join(opts.workDir, `agy-${randomUUID()}.log`);
     try {
@@ -152,7 +159,7 @@ export function createAntigravityRunner(opts: {
         "-p",
         prompt,
         "--model",
-        opts.model,
+        model,
         // Prompts are data: a line starting with "/" must not run a slash command. Only `/compact` itself may.
         ...(command ? [] : ["--disable-slash-commands"]),
         ...(conversationId ? ["--conversation", conversationId] : []),
@@ -163,15 +170,15 @@ export function createAntigravityRunner(opts: {
         "--log-file",
         logFile,
       ];
-      const proc = await run(args, opts.timeoutSec + 30, signal);
+      const proc = await run(args, opts.timeoutSec + 30, signal, cwd);
       const result = parsePrintResult(proc.stdout);
       if (!result || result.status !== "SUCCESS" || typeof result.response !== "string") {
         if (result?.conversation_id && !conversationId) await clean(result.conversation_id);
         throw new Error(`agy failed (exit ${proc.code}, status ${result?.status ?? "none"}): ${(proc.stderr || proc.stdout).trim().slice(0, 300)}`);
       }
-      if (!command && !servedModel(await readFile(logFile, "utf8").catch(() => ""), opts.model)) {
+      if (!command && !servedModel(await readFile(logFile, "utf8").catch(() => ""), model)) {
         if (result.conversation_id && !conversationId) await clean(result.conversation_id);
-        throw new Error(`agy did not confirm it ran on ${opts.model}`);
+        throw new Error(`agy did not confirm it ran on ${model}`);
       }
       return result as PrintResult & { response: string };
     } finally {
@@ -179,10 +186,20 @@ export function createAntigravityRunner(opts: {
     }
   }
 
-  async function oneShot(prompt: string, signal?: AbortSignal) {
-    const r = await call(prompt, undefined, signal);
-    if (r.conversation_id) await clean(r.conversation_id);
-    return { text: r.response, usage: turnUsage(totalsOf(r), ZERO) };
+  async function oneShot(prompt: string, signal?: AbortSignal, extra: AskExtra = {}) {
+    // Files get a folder of their own: the agent opens them there (measured: it reads an image in its folder without approval).
+    const cwd = extra.files?.length ? path.join(opts.workDir, `files-${randomUUID()}`) : opts.workDir;
+    try {
+      if (extra.files?.length) {
+        await mkdir(cwd, { recursive: true });
+        for (const f of extra.files) await copyFile(f, path.join(cwd, path.basename(f)));
+      }
+      const r = await call(prompt, undefined, signal, false, extra.model ?? opts.model, cwd);
+      if (r.conversation_id) await clean(r.conversation_id);
+      return { text: r.response, usage: turnUsage(totalsOf(r), ZERO) };
+    } finally {
+      if (cwd !== opts.workDir) await rm(cwd, { recursive: true, force: true });
+    }
   }
 
   // ---- plan limits around each turn: account-wide, so other Antigravity use at the same time shows up too ----
@@ -267,11 +284,11 @@ export function createAntigravityRunner(opts: {
 
   return {
     model: opts.model,
-    async ask(prompt, signal, session) {
-      if (!session) {
+    async ask(prompt, signal, session, extra) {
+      if (!session || extra?.model || extra?.files?.length) {
         await acquire();
         try {
-          return await measured(() => oneShot(prompt, signal));
+          return await measured(() => oneShot(prompt, signal, extra));
         } finally {
           release();
         }

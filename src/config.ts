@@ -336,6 +336,9 @@ export function buildVideoDeps(muse?: MuseAgent): VideoDeps {
     dataDir,
     gemini,
     endGeminiSession: gemini && geminiStrong() ? (session) => geminiStrong()!.end(session) : undefined,
+    strong: gemini ? geminiStrong() : undefined,
+    // AI-look fix: a light model looks at the frames, the strongest plans the fixes (both on the Antigravity plan).
+    aiFixModels: { review: process.env.VIDEO_AIFIX_REVIEW_MODEL || "gemini-4-hydrogen-medium", propose: process.env.VIDEO_AIFIX_MODEL || "gemini-4-neon-high" },
     geminiWeb: geminiWebImages(),
     geminiWebAttempts: num("GEMINI_WEB_ATTEMPTS", 5),
     geminiWebPauseMin: num("GEMINI_WEB_PAUSE_MIN", 30),
@@ -414,6 +417,7 @@ export function buildVideoDeps(muse?: MuseAgent): VideoDeps {
     hyperframes: deps.hyperframes?.model,
     styled: deps.styledFilm?.model,
     lumreels: deps.lumreels ? deps.lumreelsModel : undefined,
+    aiFix: deps.strong && gemini && claude && deps.muse?.media && deps.collab ? deps.aiFixModels : undefined,
   });
   return deps;
 }

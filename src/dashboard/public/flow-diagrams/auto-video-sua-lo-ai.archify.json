@@ -1,0 +1,300 @@
+{
+  "schema_version": 2,
+  "diagram_type": "workflow",
+  "meta": {
+    "title": "Auto Video (3/3): sửa lộ AI sau khi dựng",
+    "locale": "vi",
+    "quality_profile": "showcase",
+    "feedback_links": false,
+    "output": ".archify/workflow-auto-video-sua-lo-ai-20261201-160605/auto-video-sua-lo-ai.html",
+    "translations": {
+      "page.title": "{title}",
+      "legend.title": "Chú thích",
+      "viewer.outline.title": "Danh sách bước",
+      "viewer.motion.live": "Chạy",
+      "viewer.motion.still": "Dừng",
+      "viewer.motion.pause": "Dừng chuyển động",
+      "viewer.motion.resume": "Chạy chuyển động",
+      "viewer.export.button": "Xuất",
+      "viewer.export.menu": "Xuất",
+      "viewer.export.diagram": "Xuất sơ đồ",
+      "viewer.preset.classic": "Cổ điển",
+      "viewer.preset.classic.short": "Cổ điển",
+      "viewer.nav.zoomIn": "Phóng to",
+      "viewer.nav.zoomOut": "Thu nhỏ",
+      "viewer.theme.dark": "Tối",
+      "viewer.theme.light": "Sáng",
+      "diagram.description.workflow": "Sơ đồ luồng nghiệp vụ."
+    },
+    "legend": {
+      "entries": {
+        "external": {
+          "label": "CEO (bạn duyệt)"
+        },
+        "backend": {
+          "label": "Claude"
+        },
+        "cloud": {
+          "label": "Gemini"
+        },
+        "messagebus": {
+          "label": "Muse"
+        },
+        "database": {
+          "label": "Chạy trên máy"
+        }
+      }
+    }
+  },
+  "lanes": [
+    {
+      "id": "ceo",
+      "label": "CEO"
+    },
+    {
+      "id": "gemini",
+      "label": "Gemini (qua Antigravity / gemini.google.com)"
+    },
+    {
+      "id": "muse",
+      "label": "Muse"
+    },
+    {
+      "id": "claude",
+      "label": "Claude (Opus)"
+    },
+    {
+      "id": "local",
+      "label": "Trên máy"
+    }
+  ],
+  "phases": [
+    {
+      "id": "look",
+      "label": "Đo + xem hình",
+      "fromCol": 0,
+      "toCol": 1
+    },
+    {
+      "id": "plan",
+      "label": "Đề xuất + chọn",
+      "fromCol": 2,
+      "toCol": 2,
+      "variant": "emphasis"
+    },
+    {
+      "id": "fix",
+      "label": "Sửa",
+      "fromCol": 3,
+      "toCol": 4,
+      "variant": "dashed"
+    },
+    {
+      "id": "check",
+      "label": "Kiểm tra lại",
+      "fromCol": 5,
+      "toCol": 5
+    }
+  ],
+  "mainPath": [
+    "rea",
+    "review",
+    "propose",
+    "pick",
+    "editImage",
+    "imagesOk",
+    "clip",
+    "editPlan",
+    "render",
+    "recheck",
+    "final"
+  ],
+  "nodes": [
+    {
+      "id": "rea",
+      "lane": "local",
+      "col": 0,
+      "type": "database",
+      "label": "rea-video dò lộ AI",
+      "sublabel": "chỉ đo điểm ảnh"
+    },
+    {
+      "id": "review",
+      "lane": "gemini",
+      "col": 1,
+      "type": "cloud",
+      "label": "Xem khung hình",
+      "sublabel": "Hydrogen medium, từng đoạn quay"
+    },
+    {
+      "id": "propose",
+      "lane": "gemini",
+      "col": 2,
+      "type": "cloud",
+      "label": "Đề xuất cách sửa",
+      "sublabel": "Neon high, rẻ nhất trước"
+    },
+    {
+      "id": "pick",
+      "lane": "ceo",
+      "col": 2,
+      "type": "external",
+      "label": "Chọn đề xuất",
+      "sublabel": "lỗi nặng chọn sẵn"
+    },
+    {
+      "id": "editImage",
+      "lane": "gemini",
+      "col": 3,
+      "type": "cloud",
+      "label": "Sửa / vẽ lại ảnh",
+      "sublabel": "Neon high, gửi kèm ảnh cũ"
+    },
+    {
+      "id": "imagesOk",
+      "lane": "ceo",
+      "col": 3,
+      "type": "external",
+      "label": "Duyệt ảnh đã sửa",
+      "sublabel": "xem ảnh trước khi sửa"
+    },
+    {
+      "id": "clip",
+      "lane": "muse",
+      "col": 4,
+      "type": "messagebus",
+      "label": "Làm lại clip",
+      "sublabel": "theo ghi chú tránh lỗi"
+    },
+    {
+      "id": "editPlan",
+      "lane": "claude",
+      "col": 4,
+      "type": "backend",
+      "label": "Lên lại kế hoạch dựng",
+      "sublabel": "cấm đoạn hỏng + ghi chú"
+    },
+    {
+      "id": "render",
+      "lane": "local",
+      "col": 4,
+      "type": "database",
+      "label": "Dựng lại, rea-video lại",
+      "sublabel": "Remotion"
+    },
+    {
+      "id": "recheck",
+      "lane": "gemini",
+      "col": 5,
+      "type": "cloud",
+      "label": "Kiểm tra lại cảnh đã sửa",
+      "sublabel": "Hydrogen, đúng 1 vòng"
+    },
+    {
+      "id": "final",
+      "lane": "ceo",
+      "col": 5,
+      "type": "external",
+      "label": "Xem trước / sau, đăng",
+      "sublabel": "không tự sửa thêm"
+    }
+  ],
+  "edges": [
+    {
+      "from": "rea",
+      "to": "review",
+      "label": "báo cáo + khung hình",
+      "variant": "emphasis"
+    },
+    {
+      "from": "review",
+      "to": "propose",
+      "variant": "emphasis"
+    },
+    {
+      "from": "propose",
+      "to": "pick",
+      "variant": "emphasis"
+    },
+    {
+      "from": "pick",
+      "to": "editImage",
+      "label": "ảnh",
+      "variant": "emphasis"
+    },
+    {
+      "from": "pick",
+      "to": "editPlan",
+      "label": "cắt đoạn, cách dựng",
+      "variant": "default",
+      "role": "branch"
+    },
+    {
+      "from": "pick",
+      "to": "clip",
+      "label": "chỉ làm lại clip",
+      "variant": "default",
+      "role": "branch"
+    },
+    {
+      "from": "editImage",
+      "to": "imagesOk",
+      "variant": "emphasis"
+    },
+    {
+      "from": "imagesOk",
+      "to": "editImage",
+      "label": "vẽ lại",
+      "variant": "security",
+      "role": "return"
+    },
+    {
+      "from": "imagesOk",
+      "to": "clip",
+      "label": "duyệt",
+      "variant": "emphasis"
+    },
+    {
+      "from": "clip",
+      "to": "editPlan",
+      "variant": "emphasis"
+    },
+    {
+      "from": "editPlan",
+      "to": "render",
+      "variant": "emphasis"
+    },
+    {
+      "from": "render",
+      "to": "recheck",
+      "variant": "emphasis"
+    },
+    {
+      "from": "recheck",
+      "to": "final",
+      "variant": "emphasis"
+    }
+  ],
+  "cards": [
+    {
+      "dot": "amber",
+      "title": "Cách sửa, rẻ trước",
+      "items": [
+        "Cắt bỏ đoạn hỏng: cấm đúng đoạn clip đó, Claude cắt lại",
+        "Làm lại clip: Muse, kèm ghi chú cái gì được chuyển động",
+        "Sửa / vẽ lại ảnh: Neon high, ảnh mới chờ bạn duyệt rồi mới làm clip",
+        "Sửa cách dựng: ghi chú cho Claude (nhãn chữ, nhịp, hiệu ứng)"
+      ]
+    },
+    {
+      "dot": "cyan",
+      "title": "Giới hạn",
+      "items": [
+        "Chỉ dùng điều Hydrogen thấy trong hình; nhãn tự động của rea-video chỉ để gợi ý",
+        "Cảnh sơ đồ HyperFrames chỉ được vẽ lại sơ đồ hoặc sửa cách dựng",
+        "Bắt đầu ở màn xem video, nút Phân tích dưới khung Độ lộ AI",
+        "Nguồn: src/integrations/video/aiFix.ts và service.ts (analyzeAiLook, applyAiFix)"
+      ]
+    }
+  ]
+}

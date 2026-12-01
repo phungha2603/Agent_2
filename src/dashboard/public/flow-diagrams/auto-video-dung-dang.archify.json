@@ -2,7 +2,7 @@
   "schema_version": 2,
   "diagram_type": "workflow",
   "meta": {
-    "title": "Auto Video (2/2): từ kịch bản đến lúc đăng",
+    "title": "Auto Video (2/3): từ kịch bản đến lúc đăng",
     "locale": "vi",
     "quality_profile": "showcase",
     "feedback_links": false,
@@ -421,7 +421,8 @@
       "items": [
         "Duyệt ảnh trước khi Muse làm clip",
         "Xem video: đăng ngay hoặc hẹn giờ; yêu cầu sửa thì quay lại viết kịch bản",
-        "rea-video dò \"mùi AI\" của bản dựng chạy bên cạnh, kết quả ở màn duyệt"
+        "rea-video dò \"mùi AI\" của bản dựng chạy bên cạnh, kết quả ở màn duyệt",
+        "Lộ AI: bấm Phân tích ở màn xem video để Gemini đề xuất sửa (sơ đồ Auto Video 3)"
       ]
     },
     {

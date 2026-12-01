@@ -1,5 +1,5 @@
-/* The business-flow page: three Archify diagrams (standalone HTML in flow-diagrams/), one at a time. */
-const FLOWS = ["cong-ty-ai", "auto-video-kich-ban", "auto-video-dung-dang"];
+/* The business-flow page: four Archify diagrams (standalone HTML in flow-diagrams/), one at a time. */
+const FLOWS = ["cong-ty-ai", "auto-video-kich-ban", "auto-video-dung-dang", "auto-video-sua-lo-ai"];
 
 function showFlow(name) {
   const flow = FLOWS.includes(name) ? name : FLOWS[0];

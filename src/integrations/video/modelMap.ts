@@ -38,6 +38,8 @@ export interface ModelInputs {
   hyperframes?: string;
   styled?: string;
   lumreels?: string;
+  /** The AI-look fix on the final review: the model that looks at the frames, the one that plans the fixes. */
+  aiFix?: { review: string; propose: string };
 }
 
 const EXPLAINER = "AI phối hợp (video giải thích)";
@@ -93,6 +95,8 @@ export function videoModelMap(m: ModelInputs): ModelRow[] {
     { stage: "Clip và dựng", step: "Dựng video", styles: COLLAB, who: "Remotion", model: "Không dùng AI", via: "Trên máy", on: true },
 
     { stage: "Kiểm tra và xuất bản", step: "Dò \"mùi AI\" của bản dựng", styles: ALL, who: "rea-video", model: m.rea?.vlm ? `Model trên máy + ${m.rea.model ?? light}` : "Model trên máy", via: "Trên máy", env: "VIDEO_REA_VLM", on: Boolean(m.rea) },
+    { stage: "Kiểm tra và xuất bản", step: "Xem khung hình từng đoạn theo báo cáo lộ AI", styles: COLLAB, who: "Gemini", model: m.aiFix?.review ?? "—", via: "Antigravity (agy), ảnh đính kèm", env: "VIDEO_AIFIX_REVIEW_MODEL", on: Boolean(m.aiFix) },
+    { stage: "Kiểm tra và xuất bản", step: "Đề xuất sửa lộ AI (bạn chọn rồi áp dụng)", styles: COLLAB, who: "Gemini", model: m.aiFix?.propose ?? "—", via: "Antigravity (agy)", fallback: "Sửa ảnh: Gemini web; clip: Muse; cách dựng: Claude", env: "VIDEO_AIFIX_MODEL", on: Boolean(m.aiFix) },
     { stage: "Kiểm tra và xuất bản", step: "SEO: tiêu đề, mô tả, ý chính, hashtag", styles: ALL, who: m.geminiLight ? "Gemini" : "Claude", model: m.geminiLight ?? claudeModel, via: m.geminiLight ? "Gemini API free" : claudeVia, fallback: "Dùng chữ của kịch bản", env: m.geminiLight ? "VIDEO_GEMINI_MODEL" : "VIDEO_CLAUDE_MODEL", on: Boolean(m.geminiLight || m.claude !== undefined) },
   ];
 }
