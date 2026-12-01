@@ -7,6 +7,8 @@ import { VideoService, type VideoDeps } from "../src/integrations/video/service.
 import { createMockTts } from "../src/integrations/video/providers.js";
 import { parseVerdict } from "../src/integrations/video/textCheck.js";
 import { parseBreakdown } from "../src/integrations/video/aiLook.js";
+import { BED_LUFS, createSfxLibrary, gainUnder, pickSound, voiceDb } from "../src/integrations/video/sfx.js";
+import { parseEditPlan } from "../src/integrations/video/collab.js";
 import { loadPromptLibrary } from "../src/integrations/video/promptLibrary.js";
 import { hyperframesScenePrompt } from "../src/integrations/video/hyperframes.js";
 import { listStyles, styledFilmPrompt } from "../src/integrations/video/styledFilm.js";
@@ -61,6 +63,40 @@ describe("video tools: parsing and prompts", () => {
     expect(parseVerdict('{"text": false}')).toEqual({ ok: true, note: "" });
   });
 
+  it("flags a picture that shows another thing than the narration names", () => {
+    expect(parseVerdict('{"text": false, "match": false, "mismatch": "Lời nói ô tô số tự động, hình là xe tay ga"}')).toEqual({ ok: true, note: "", mismatch: "Lời nói ô tô số tự động, hình là xe tay ga" });
+    expect(parseVerdict('{"text": false, "match": true, "mismatch": ""}')).toEqual({ ok: true, note: "" });
+    expect(parseVerdict('{"text": false, "split": true}')).toEqual({ ok: true, note: "", split: true });
+  });
+
+  it("picks a real sound from Openverse's noisy answers: CC0, the right length, the words in the title, no music", () => {
+    const r = (title: string, duration: number, license = "cc0") => ({ title, duration, license, url: `https://x/${title}.mp3` });
+    const found = [r("Wind chimes 1", 3000), r("winter wind 01c", 392_000), r("Wind Gust", 3200, "by"), r("Soft Wind Blowing", 4200)];
+    expect(pickSound(found, "wind", "spot")?.title).toBe("Soft Wind Blowing");
+    expect(pickSound([r("winter wind 01c", 392_000), r("wind in the trees", 120_000)], "wind", "bed")?.title).toBe("wind in the trees");
+    expect(pickSound([r("Nissan skyline Gtr Brakes", 5900)], "brake squeal", "spot")?.title).toBe("Nissan skyline Gtr Brakes"); // plural, slightly long: cut to length later
+    expect(pickSound([r("Car Crash Edit Two", 3000)], "brake squeal", "spot")).toBeUndefined();
+  });
+
+  it("puts sounds under the voice, keeps what the cut asks for to plain English keywords, and finds nothing offline", async () => {
+    const tone = Buffer.alloc(44100 * 2);
+    for (let i = 0; i < 44100; i++) tone.writeInt16LE(Math.round(Math.sin(i / 20) * 0.2 * 32767), i * 2);
+    const voice = voiceDb([{ sampleRate: 44100, channels: 1, bitsPerSample: 16, data: tone }])!;
+    expect(voice).toBeGreaterThan(-18);
+    expect(voice).toBeLessThan(-16); // a 0.2 sine is about -17 dBFS RMS
+    expect(20 * Math.log10(gainUnder(voice, BED_LUFS, 22))).toBeCloseTo(voice - 22 - BED_LUFS, 0);
+    const plan = parseEditPlan(
+      JSON.stringify({ scenes: [{ scene: 1, ambience: "Street Traffic!", sounds: [{ at: 99, sound: "brake squeal" }, { at: 1, sound: "tiếng gió" }, { at: 2, sound: "pop" }, { at: 2.5, sound: "whoosh" }] }], thumbnail: { scene: 1, text: "x" } }),
+      [{ seconds: 4, clips: [10] }],
+      "x",
+    );
+    expect(plan.scenes[0].ambience).toBe("street traffic");
+    expect(plan.scenes[0].sounds).toEqual([{ at: 3.7, sound: "brake squeal" }, { at: 2, sound: "pop" }]); // a Vietnamese keyword finds nothing: dropped
+    const lib = createSfxLibrary({ dir: await tmp(), online: false });
+    expect(await lib.find("jet engine", "spot")).toBeUndefined();
+    expect((await lib.names()).bed).toContain("wind");
+  });
+
   it("reads rea-video's breakdown into the shots that give the AI away, mapped to our scenes", () => {
     const shot = (start: number, end: number, label: string, ai: number, evidence: string[]) => ({ start, end, base: { label, probs: { ai_video: ai } }, deterministic: { evidence } });
     const dup = (n: number) => `Duplicate frames follow a 24→30 pattern (${n}%, period 5)`;
@@ -98,14 +134,14 @@ describe("video tools: parsing and prompts", () => {
     expect(lib.pick("process steps chart", 1)[0].slug).toBe("b");
   });
 
-  it("tells Claude how to build a HyperFrames scene: no words of its own, the caption band kept clear, no clipboard", () => {
+  it("tells Claude how to build a HyperFrames scene: short Vietnamese labels, the caption band kept clear, no clipboard", () => {
     const p = hyperframesScenePrompt(
       { scene: 2, seconds: 5.4, format: "short", kind: "compare", narration: "Xanh mạnh hơn đỏ.", onScreenText: "Xanh > Đỏ", videoTitle: "Trời xanh" },
       { repo: "/hf", bin: "/bin/hyperframes", outFile: "/job/hf.mp4" },
     );
     expect(p.startsWith("HYPERFRAMES SCENE:")).toBe(true);
-    expect(p).toContain("wordless diagram");
-    expect(p).toContain('already shows "Xanh > Đỏ" as a label');
+    expect(p).toContain("short Vietnamese label of at most 3 words");
+    expect(p).toContain('one-line title "Xanh > Đỏ"');
     expect(p).toContain("1080×1920, exactly 5.4 s");
     expect(p).toContain("58% to 74%");
     expect(p).toContain("do not run `hyperframes add`");

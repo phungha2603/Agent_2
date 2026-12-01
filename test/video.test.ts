@@ -658,6 +658,16 @@ describe("Auto Video: less AI-looking, more gripping", () => {
     expect(text).toContain("2:Câu dài");
   });
 
+  it("flags what a synthetic voice would rush: a long run without punctuation, a list in one sentence", async () => {
+    const { scriptLint } = await import("../src/integrations/video/script.js");
+    const scene = (text: string) => ({ lines: [{ speaker: "narrator", text }], visual: "x", onScreenText: "x" });
+    const lint = (text: string) => scriptLint({ ...goodScript, scenes: [scene("Vì sao phanh lại trôi?"), scene(text)] }).map((i) => i.text).join("\n");
+    expect(lint("Rà phanh suốt dốc, phanh không lúc nghỉ, quá nóng, má phanh kém bám bóp mạnh vẫn trôi.")).toContain("Câu liệt kê nhiều vế");
+    expect(lint("Khi bạn rà phanh liên tục xuống một con dốc dài thì má phanh nóng lên rất nhanh.")).toContain("từ liền không có dấu câu");
+    // Eleven single-syllable words in one breath is how people talk.
+    expect(lint("Khi bạn rà phanh liên tục xuống một con dốc dài, phanh nóng lên.")).toBe("");
+  });
+
   it("counts the Claude tokens each video uses, per stage, and nothing from Gemini", async () => {
     const claude: Agent = {
       role: "claude",
@@ -1134,7 +1144,8 @@ describe("collab engine (Claude · Gemini · Muse)", async () => {
     expect(imageRequestsPrompt(job, "brief", script, [{ scene: 1 }], "kept look")).not.toContain('Also give "style"');
     const muse = museImagePrompt("a tea stall", "phone snapshot", "short");
     expect(muse).toContain("Phong cách ảnh: phone snapshot");
-    expect(muse).toContain("không ánh sáng studio");
+    expect(muse).toContain("Một ảnh chụp duy nhất phủ kín khung hình");
+    expect(muse).not.toMatch(/không (vết xước|chia|ánh sáng studio)/); // positive terms only: an image model draws the words it reads
   });
 
   it("makes the editor's shots playable: lengths add up, windows stay inside their clip, no slow motion", () => {
@@ -1175,7 +1186,7 @@ describe("collab engine (Claude · Gemini · Muse)", async () => {
       ],
       "x",
     );
-    expect(plan.scenes[1]).toMatchObject({ transition: "slide", textAt: 9, emphasis: ["450 nm"] });
+    expect(plan.scenes[1]).toMatchObject({ transition: "cut", textAt: 9, emphasis: ["450 nm"] }); // no blended transitions: a "slide" becomes a cut
     expect(plan.scenes[1].shots.length).toBeGreaterThan(3); // no shots planned: cut automatically, ~3 s each
     expect([clipsNeeded(8), clipsNeeded(12), clipsNeeded(16), clipsNeeded(60)]).toEqual([1, 1, 2, 3]);
     expect(() => parseMotions('{"scenes":[{"scene":1,"clips":["a"]}]}', [{ scene: 1, seconds: 18 }])).toThrow(/needs 2 clips/);
@@ -1183,7 +1194,7 @@ describe("collab engine (Claude · Gemini · Muse)", async () => {
 
   it("gives a long scene clips from different angles, cuts shots from their real length, then lets Claude fix the render from its frames", async () => {
     const revised = JSON.stringify({
-      scenes: [1, 2, 3].map((n) => ({ scene: n, transition: n === 3 ? "slide" : "cut", captionPosition: n === 2 ? "top" : "bottom", shots: [{ sec: 1, source: "still", zoom: 1.2 }] })),
+      scenes: [1, 2, 3].map((n) => ({ scene: n, transition: n === 3 ? "zoom" : "cut", captionPosition: n === 2 ? "top" : "bottom", shots: [{ sec: 1, source: "still", zoom: 1.2 }] })),
       thumbnail: { scene: 3, text: "Bầu trời" },
     });
     const a = collabAgents({ long: true, review: "```json\n" + revised + "\n```\n- Cảnh 2: phụ đề che mặt trời, chuyển lên trên.\nVERDICT: REVISE" });
@@ -1233,7 +1244,7 @@ describe("collab engine (Claude · Gemini · Muse)", async () => {
     expect(renders).toHaveLength(2); // Claude's fixes were rendered again
     expect(renders[0].scenes[2].clips).toHaveLength(2);
     expect(renders[1].scenes[1].captionPosition).toBe("top");
-    expect(renders[1].scenes[2]).toMatchObject({ transition: "slide" });
+    expect(renders[1].scenes[2]).toMatchObject({ transition: "zoom" });
     expect(renders[1].scenes[2].shots.reduce((n: number, x: any) => n + x.sec, 0)).toBeCloseTo(renders[1].scenes[2].durationSec, 2);
     expect(job.collab.reviewRound).toBe(1);
   });
@@ -1254,8 +1265,8 @@ describe("collab engine (Claude · Gemini · Muse)", async () => {
     const { takeawayText } = await import("../src/integrations/video/collab.js");
     expect(takeawayText("Góc tấn = góc nghiêng với gió")).toBe("Góc tấn = góc nghiêng với gió");
     expect(takeawayText("To · Đúng góc · Đủ nhanh")).toBe("To · Đúng góc · Đủ nhanh");
-    expect(takeawayText("Nhanh gấp 2 → nâng gấp khoảng bốn lần so với lúc đầu")).toBe("Nhanh gấp 2 → nâng gấp khoảng bốn");
-    expect(takeawayText("Một hai ba bốn năm sáu bảy → tám")).toBe("Một hai ba bốn năm sáu bảy");
+    expect(takeawayText("Nhanh gấp 2 → nâng gấp khoảng bốn lần so với lúc đầu")).toBe("Nhanh gấp 2 → nâng gấp khoảng");
+    expect(takeawayText("Một hai ba bốn năm sáu bảy → tám")).toBe("Một hai ba bốn năm sáu");
   });
 
   it("never shows a clip stretch where the text check saw a logo, and a later frame review knows what the earlier one changed", async () => {

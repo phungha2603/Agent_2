@@ -39,7 +39,9 @@ const LAYOUT = {
 };
 
 const ACCENT = "#f5c451";
-const fadeIn = (t: number, at: number) => interpolate(t, [at, at + 0.35], [0, 1], { extrapolateLeft: "clamp", extrapolateRight: "clamp" });
+
+/** Captions are plain words: a soft shadow keeps them readable where the backing is thin. */
+const TEXT_SHADOW = "0 1px 3px rgba(0,0,0,0.6)";
 
 /** Caption text with the planned words in the accent colour (matched case-insensitively). */
 function highlight(text: string, words: string[] = []): React.ReactNode {
@@ -50,63 +52,41 @@ function highlight(text: string, words: string[] = []): React.ReactNode {
   return parts.map((p, i) => (list.some((w) => w.toLowerCase() === p.toLowerCase()) ? <span key={i} style={{ color: ACCENT, fontWeight: 700 }}>{p}</span> : p));
 }
 
-const ENTER_SEC = 0.45;
-
 /**
- * Word-by-word captions: the word being said sits on an accent block, the
- * words already said stay white, the ones to come are dimmed; emphasised
- * words keep the accent colour.
+ * Word-by-word captions without a moving box: the words to come are dimmed
+ * and each one lights up as it is said. Emphasised words are in the accent
+ * colour and dim the same way, so the eye is not pulled ahead of the voice.
  */
 function WordCaption({ caption, t, emphasis }: { caption: SceneProps["captions"][number]; t: number; emphasis?: string[] }) {
   if (!caption.words?.length) return <>{highlight(caption.text, emphasis)}</>;
   const marked = (w: string) => (emphasis ?? []).some((e) => e.toLowerCase().split(/\s+/).includes(w.toLowerCase().replace(/[^\p{L}\p{N}%]/gu, "")));
   return (
     <>
-      {caption.words.map((w, k) => {
-        const now = t >= w.start && t < w.end;
-        const past = t >= w.end;
-        // A quick pop when the word starts: present, not bouncy.
-        const pop = now ? interpolate(t, [w.start, w.start + 0.08], [1.12, 1.06], { extrapolateLeft: "clamp", extrapolateRight: "clamp" }) : 1;
-        return (
-          <React.Fragment key={k}>
-            {k ? " " : ""}
-            <span
-              style={{
-                display: "inline-block",
-                padding: "0 0.12em",
-                borderRadius: "0.18em",
-                transform: `scale(${pop})`,
-                background: now ? ACCENT : "transparent",
-                color: now ? "#111214" : marked(w.text) ? ACCENT : "#ffffff",
-                opacity: now || past ? 1 : 0.55,
-                fontWeight: now || marked(w.text) ? 700 : 500,
-              }}
-            >
-              {w.text}
-            </span>
-          </React.Fragment>
-        );
-      })}
+      {caption.words.map((w, k) => (
+        <React.Fragment key={k}>
+          {k ? " " : ""}
+          <span style={{ color: marked(w.text) ? ACCENT : "#ffffff", opacity: t >= w.start ? 1 : 0.7, fontWeight: marked(w.text) ? 700 : 500 }}>{w.text}</span>
+        </React.Fragment>
+      ))}
     </>
   );
 }
 
-/** How a scene comes in: opacity and transform over its first moments. */
-/** Frames a non-cut transition overlaps the scene before: the new scene fades in over the old one, not out of black. */
-export const XFADE_FRAMES = 6;
+/** How long a "zoom" entrance takes to settle. */
+const ENTER_SEC = 0.5;
 
-/** How a scene comes in, t from the start of its overlap: blended over the previous scene, never from black. */
-function entrance(kind: RenderInput["scenes"][number]["transition"], t: number, width: number, blendSec: number): { opacity: number; transform: string } {
-  if (kind === "cut" || blendSec <= 0) return { opacity: 1, transform: "none" };
-  const opacity = interpolate(t, [0, blendSec], [0, 1], { extrapolateLeft: "clamp", extrapolateRight: "clamp", easing: Easing.inOut(Easing.sin) });
-  const ease = Easing.out(Easing.cubic)(Math.min(1, Math.max(0, t / ENTER_SEC)));
-  if (kind === "slide") return { opacity, transform: `translateX(${(1 - ease) * width * 0.06}px)` };
-  if (kind === "zoom") return { opacity, transform: `scale(${1.08 - 0.08 * ease})` };
-  return { opacity, transform: "none" };
-}
+/**
+ * Every scene change is a straight cut: two pictures blended over each other
+ * (a crossfade, a slide over the old frame) ghost, the classic mark of an
+ * auto-edited video. "zoom" is the one entrance left — the new scene's own
+ * picture settles from 108 % to 100 %, fast then easing to a stop, never
+ * showing an edge. Plans made before this rule may still say "fade"/"slide".
+ */
+const transitionOf = (scene: SceneProps, index: number) => (index > 0 && scene.transition === "zoom" ? "zoom" : "cut");
+const entranceScale = (kind: "cut" | "zoom", t: number) => (kind === "zoom" ? 1.08 - 0.08 * Easing.out(Easing.cubic)(Math.min(1, Math.max(0, t / ENTER_SEC))) : 1);
 
-/** The transition into a scene: scene 1 always cuts in (its first frame is a picture); unset = cut on vertical/square, fade on horizontal. */
-const transitionOf = (scene: SceneProps, index: number, wide: boolean) => (index === 0 ? "cut" : (scene.transition ?? (wide ? "fade" : "cut")));
+/** The takeaway card is one line: a long text shrinks down to this share of the size, then is cut with an ellipsis. */
+const CARD_MIN = 0.6;
 
 /** How long the takeaway card stays up (the captions are hidden meanwhile). */
 const TAKEAWAY_SEC = 2.5;
@@ -159,18 +139,17 @@ function ShotView({ shot, scene, seed }: { shot: Shot; scene: SceneProps; seed: 
   );
 }
 
-function SceneView({ scene, index, lead }: { scene: RenderInput["scenes"][number]; index: number; lead: number }) {
+function SceneView({ scene, index }: { scene: RenderInput["scenes"][number]; index: number }) {
   const frame = useCurrentFrame();
   const { fps, durationInFrames, width, height } = useVideoConfig();
-  // The scene's own clock (voice, captions, text) starts after the overlap with the scene before.
-  const t = Math.max(0, (frame - lead) / fps);
-  const enter = entrance(transitionOf(scene, index, width > height), frame / fps, width, lead / fps);
+  const t = frame / fps;
+  const enterScale = entranceScale(transitionOf(scene, index), t);
   const caption = scene.captions.find((c) => t >= c.start && t < c.end);
   const L = LAYOUT[height > width ? "tall" : height === width ? "square" : "wide"];
   const unit = width / 100;
   const captionTop = scene.captionPosition === "top";
   const contain = scene.clipFit === "contain";
-  const sceneSec = (durationInFrames - lead) / fps;
+  const sceneSec = durationInFrames / fps;
   const shots: Shot[] = scene.shots?.length ? scene.shots : [{ sec: sceneSec, source: scene.clip ? "clip" : "still", clip: 0, from: scene.clipStart ?? 0, rate: scene.rate ?? 1 }];
   let at = 0;
   // The key takeaway stays long enough to read, and leaves before the scene ends.
@@ -178,12 +157,16 @@ function SceneView({ scene, index, lead }: { scene: RenderInput["scenes"][number
   const takeawayStart = index === 0 ? 0 : Math.max(0, scene.textAt ?? 0.2);
   const key = Boolean(scene.key);
   const takeawayEnd = Math.min(sceneSec - 0.3, takeawayStart + (key ? KEY_SEC : TAKEAWAY_SEC));
+  // Room for the card between the left margin and the platform's column on the right; ~0.58 em per character in this weight.
+  const cardWidth = 100 - 5 - L.right;
+  const cardSize = Math.max(L.labelSize * CARD_MIN, Math.min(L.labelSize, (cardWidth - 4) / (Math.max(1, (scene.onScreenText ?? "").length) * 0.58)));
   const showTakeaway = Boolean(scene.onScreenText) && !contain && takeawayEnd - takeawayStart >= 1.2 && t >= takeawayStart && t < takeawayEnd;
   return (
-    <AbsoluteFill style={{ backgroundColor: "#111214", opacity: enter.opacity, transform: enter.transform }}>
+    <AbsoluteFill style={{ backgroundColor: "#111214" }}>
+      {/* Only the picture zooms in; the text over it stays put. */}
+      <AbsoluteFill style={{ transform: `scale(${enterScale.toFixed(4)})` }}>
       {shots.map((shot, k) => {
-        // The first shot also covers the overlap, so the blend shows the new picture, not an empty frame.
-        const frames = k === shots.length - 1 ? Math.max(1, durationInFrames - at) : Math.max(1, Math.round(shot.sec * fps) + (k === 0 ? lead : 0));
+        const frames = k === shots.length - 1 ? Math.max(1, durationInFrames - at) : Math.max(1, Math.round(shot.sec * fps));
         const el = (
           <Sequence key={k} from={at} durationInFrames={frames}>
             <ShotView shot={shot} scene={scene} seed={index * 7 + k} />
@@ -192,46 +175,40 @@ function SceneView({ scene, index, lead }: { scene: RenderInput["scenes"][number
         at += frames;
         return el;
       })}
-      <Sequence from={lead} layout="none">
-        <Html5Audio src={staticFile(scene.audio)} />
-      </Sequence>
-      {showTakeaway && key ? (
-        <div style={{ position: "absolute", inset: 0, display: "flex", alignItems: "center", justifyContent: "center", padding: `0 ${unit * 7}px` }}>
-          <div
-            style={{
-              padding: `${unit * 2.2}px ${unit * 3}px`,
-              borderRadius: unit * 1.4,
-              background: ACCENT,
-              color: "#111214",
-              fontFamily: FONT,
-              fontWeight: 800,
-              fontSize: unit * L.labelSize * 1.45,
-              lineHeight: 1.2,
-              textAlign: "center",
-              boxShadow: `0 ${unit * 0.8}px ${unit * 3}px rgba(0,0,0,0.45)`,
-              opacity: interpolate(t, [takeawayStart, takeawayStart + 0.25, takeawayEnd - 0.4, takeawayEnd], [0, 1, 1, 0], { extrapolateLeft: "clamp", extrapolateRight: "clamp" }),
-              transform: `scale(${0.85 + 0.15 * fadeIn(t, takeawayStart)})`,
-            }}
-          >
-            {scene.onScreenText}
-          </div>
-        </div>
-      ) : showTakeaway ? (
+      </AbsoluteFill>
+      <Html5Audio src={staticFile(scene.audio)} />
+      {scene.bed ? (
+        // The place's sound runs the length of the scene, eased in and out so a change of place is not a click.
+        <Html5Audio
+          src={staticFile(scene.bed.file)}
+          loop
+          volume={(f) => scene.bed!.volume * interpolate(f, [0, 0.25 * fps, Math.max(0.25 * fps + 1, durationInFrames - 0.25 * fps), Math.max(0.25 * fps + 2, durationInFrames)], [0, 1, 1, 0], { extrapolateLeft: "clamp", extrapolateRight: "clamp" })}
+        />
+      ) : null}
+      {(scene.spots ?? []).map((s, k) => (
+        <Sequence key={`spot${k}`} from={Math.round(s.at * fps)} layout="none">
+          <Html5Audio src={staticFile(s.file)} volume={s.volume} />
+        </Sequence>
+      ))}
+      {showTakeaway ? (
+        // Always in the top band (the bottom of a vertical video belongs to the captions and the platform's buttons), one line, never over the subject.
         <div
           style={{
             position: "absolute",
-            ...(captionTop ? { bottom: unit * L.edge } : { top: unit * L.label }),
+            top: unit * L.label,
             left: unit * 5,
+            maxWidth: unit * cardWidth,
             padding: `${unit * 1.2}px ${unit * 2}px`,
             borderRadius: unit * 1,
-            borderLeft: `${unit * 0.8}px solid ${ACCENT}`,
             background: "rgba(17,18,20,0.82)",
             color: "#ffffff",
             fontFamily: FONT,
             fontWeight: 700,
-            fontSize: unit * L.labelSize,
+            fontSize: unit * cardSize,
+            whiteSpace: "nowrap",
+            overflow: "hidden",
+            textOverflow: "ellipsis",
             opacity: interpolate(t, [takeawayStart, takeawayStart + 0.3, takeawayEnd - 0.4, takeawayEnd], [0, 1, 1, 0], { extrapolateLeft: "clamp", extrapolateRight: "clamp" }),
-            transform: `translateX(${(1 - fadeIn(t, takeawayStart)) * -unit * 2}px)`,
           }}
         >
           {scene.onScreenText}
@@ -241,7 +218,8 @@ function SceneView({ scene, index, lead }: { scene: RenderInput["scenes"][number
         <div style={{ position: "absolute", left: unit * 6, right: unit * L.right, ...(captionTop ? { top: unit * L.label } : { bottom: unit * L.edge }), display: "flex", justifyContent: "center" }}>
           <span
             style={{
-              background: "rgba(17,18,20,0.72)",
+              background: "rgba(17,18,20,0.5)",
+              textShadow: TEXT_SHADOW,
               color: "#ffffff",
               fontFamily: FONT,
               fontWeight: 500,
@@ -278,8 +256,7 @@ function whooshAt(scenes: SceneProps[], fps: number): { frame: number; volume: n
 }
 
 export function VideoComp(props: Props) {
-  const { fps, durationInFrames, width, height } = useVideoConfig();
-  const wide = width > height;
+  const { fps, durationInFrames } = useVideoConfig();
   let from = 0;
   const lead = Math.round(0.12 * fps);
   return (
@@ -300,10 +277,9 @@ export function VideoComp(props: Props) {
         : null}
       {props.scenes.map((scene, i) => {
         const frames = Math.max(1, Math.round(scene.durationSec * fps));
-        const lead = transitionOf(scene, i, wide) === "cut" ? 0 : Math.min(XFADE_FRAMES, from);
         const seq = (
-          <Sequence key={i} from={from - lead} durationInFrames={frames + lead}>
-            <SceneView scene={scene} index={i} lead={lead} />
+          <Sequence key={i} from={from} durationInFrames={frames}>
+            <SceneView scene={scene} index={i} />
           </Sequence>
         );
         from += frames;

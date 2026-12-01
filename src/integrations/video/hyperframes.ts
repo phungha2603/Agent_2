@@ -60,9 +60,9 @@ export const HF_BLOCKS: [string, string][] = [
 
 const LAYOUT: Record<VideoFormat, string> = {
   short:
-    "Vertical 1080×1920 phone video. Keep the graphic between 18% and 56% of the height: above 17% our video draws its own label, the band from 58% to 74% is where our captions are drawn, and the bottom quarter is covered by the platform's buttons.",
-  square: "Square 1080×1080. Keep the graphic between 18% and 66% of the height: our label sits above, captions below.",
-  long: "Horizontal 1920×1080. Keep the graphic between 18% and 78% of the height: our label sits above, captions below.",
+    "Vertical 1080×1920 phone video. Keep the graphic between 18% and 56% of the height: the top is covered by the platform's tabs, the band from 58% to 74% is where our captions are drawn, and the bottom quarter is covered by the platform's buttons.",
+  square: "Square 1080×1080. Keep the graphic between 18% and 66% of the height: captions are drawn below.",
+  long: "Horizontal 1920×1080. Keep the graphic between 18% and 78% of the height: captions are drawn below.",
 };
 
 export function hyperframesScenePrompt(s: HyperframesScene, o: HyperframesOpts & { outFile: string }): string {
@@ -72,7 +72,7 @@ export function hyperframesScenePrompt(s: HyperframesScene, o: HyperframesOpts &
   return `HYPERFRAMES SCENE: Build scene ${s.scene} of a Vietnamese explainer video ("${s.videoTitle}") as a HyperFrames composition and render it to MP4. You work alone in this folder (already a HyperFrames project from \`hyperframes init\`); nobody answers questions.
 What the scene says (Vietnamese narration, recorded separately — your video has NO sound): "${s.narration}"
 Kind: ${s.kind === "compare" ? "a comparison (two or more things side by side, before/after, A vs B)" : s.kind === "process" ? "a process (steps in order, cause → effect)" : s.kind}.
-No words or numbers on screen — make it a wordless diagram.${s.onScreenText ? ` Our video already shows "${s.onScreenText}" as a label above your graphic: do not write it again.` : ""}
+Label it: every axis, bar, box, arrow or shape that stands for something carries a short Vietnamese label of at most 3 words right on or beside it (e.g. "Nhiệt độ", "Lực phanh", "Phanh động cơ"), so nobody has to guess what a shape means. Take the words and numbers from the narration only — no invented figures, no sentences.${s.onScreenText ? ` Give the diagram the one-line title "${s.onScreenText}" at its top (our video draws no label over this scene).` : ""}
 ${s.note ? `The owner's note on the previous version (must be done): ${s.note}\n` : ""}
 Frame: ${w}×${h}, exactly ${s.seconds.toFixed(1)} s long (data-duration on the root). ${LAYOUT[s.format]}
 Look: clean editorial motion graphics that sit between real photographs — a dark charcoal (#141518) or warm off-white ground, one accent colour (#f5c451), large legible type in a font with full Vietnamese diacritics (Be Vietnam Pro from Google Fonts, falling back to "Helvetica Neue", Arial). Calm, purposeful motion: the key element arrives in the first second, then builds in step with the narration; nothing flashing, no glossy 3D, no logos, no emoji.

@@ -1903,3 +1903,12 @@ h2.panel-title, .vid-rv-head h2 { font-size: 16px; font-weight: 500; }
 .vid-aifix-compare img { width: 72px; border-radius: 4px; display: block; margin-bottom: 4px; }
 .vid-aifix-compare td, .vid-aifix-compare th { vertical-align: top; text-align: left; }
 .vid-fix-note { border: 1px solid var(--card-border); border-radius: 6px; padding: 6px 8px; }
+
+/* The "Thêm" menu hangs below the card: let it out while it is open (the card clips otherwise). */
+.vid-job:has(.vid-menu[open]) { overflow: visible; position: relative; z-index: 20; }
+.vid-job:has(.vid-menu[open]) .vid-cover { border-top-left-radius: var(--radius-sm); border-top-right-radius: var(--radius-sm); overflow: hidden; }
+
+/* Claude and Gemini limits share one strip. */
+.vid-quota-row { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; }
+.vid-quota-row .vid-quota .vid-meter { width: 120px; }
+@media (max-width: 1100px) { .vid-quota-row { grid-template-columns: 1fr; } }

@@ -16,6 +16,15 @@ export const SPOKEN_RULES = `- Write to be heard, not read: sentences of at most
 - Pattern interrupt: every 3–5 seconds something changes — a new fact, a question to the viewer, a contrast, a picture of another kind, or a short on-screen text.
 ${ENDING_RULE}`;
 
+/** The voice is synthesised: it breathes only where the punctuation says, and runs a list together. */
+export const BREATH_RULE = `- Punctuate for a synthetic voice: a comma or full stop wherever a person would take a breath — no stretch of more than ~12 words without one. Never list three or more things in one sentence: give each its own short sentence ("Phanh không được nghỉ. Nó nóng lên. Má phanh bám kém đi."). Where two words next to each other could be heard as one phrase ("Xe tay ga phanh động cơ yếu hơn" sounds like "ga phanh"), add a comma or reword ("Xe tay ga thì phanh động cơ yếu hơn").`;
+const NO_PAUSE_WORDS = 14;
+const LIST_COMMAS = 3;
+
+/** One picture carries a whole scene, so a scene that talks about two things shows the wrong one for half of it. */
+export const ONE_SUBJECT_RULE = `- One subject per scene: a scene has one picture, so all its lines are about the same concrete thing (one vehicle, one part, one place). When the narration moves to another thing — from a scooter to an automatic car, from the brake lever to the brake disc — that starts a new scene with its own "visual". The "visual" shows exactly the thing that scene's lines name, never the thing from the scene before.`;
+export const ONE_SUBJECT_VI = `mỗi cảnh chỉ nói về một vật cụ thể (một loại xe, một bộ phận, một nơi) và "visual" vẽ đúng vật đó — lời chuyển sang vật khác (từ xe tay ga sang ô tô số tự động) thì phải tách thành cảnh mới có hình riêng`;
+
 const LONG_SENTENCE = 22;
 export const CLICHES = [
   "trong video này",
@@ -63,6 +72,10 @@ export function scriptLint(script: Script, target?: { format: VideoFormat; durat
     for (const c of CLICHES) if (lower.includes(c)) issues.push({ scene: i + 1, text: `Cụm sáo rỗng: "${c}".` });
     for (const sentence of text.split(/(?<=[.!?…])\s+/)) {
       if (words(sentence) > LONG_SENTENCE) issues.push({ scene: i + 1, text: `Câu dài ${words(sentence)} từ, khó nghe: "${sentence.slice(0, 60)}…"` });
+      // Vietnamese words are single syllables: a dozen in one breath is natural, more reads as a rush.
+      const run = sentence.split(/[,;:–—]/).find((part) => words(part) >= NO_PAUSE_WORDS);
+      if (run) issues.push({ scene: i + 1, text: `${words(run)} từ liền không có dấu câu, giọng đọc sẽ dồn: "${run.trim().slice(0, 60)}…" — thêm dấu phẩy ở chỗ lấy hơi hoặc tách câu.` });
+      if ((sentence.match(/,/g) ?? []).length >= LIST_COMMAS) issues.push({ scene: i + 1, text: `Câu liệt kê nhiều vế, đọc lên như gạch đầu dòng: "${sentence.slice(0, 60)}…" — tách thành các câu ngắn.` });
     }
   }
   return issues;
@@ -98,6 +111,8 @@ Tasks:
 Rules:
 ${HOOK_RULE}
 ${SPOKEN_RULES}
+${BREATH_RULE}
+${ONE_SUBJECT_RULE} (Splitting a scene for this is allowed.)
 
 Answer in two parts:
 NOTES: up to 6 Vietnamese bullet points — where viewers would leave and what you changed${reviewerNotes ? ", and one line per reviewer change saying it is done" : ""}.
@@ -225,8 +240,10 @@ Rules:
 - Every spoken line, title, description, tags, thumbnailText, onScreenText and summary in natural spoken Vietnamese. Only "visual" is in English.
 ${series ? '- The first scene opens on the concrete question or conflict within 3 seconds — no greeting, no "xin chào các bạn".' : `${HOOK_RULE}\n${SPOKEN_RULES}`}
 - speaker: ${speakers}.${series ? "" : " Every claim must come from the research brief; say plainly when something is uncertain."}
+${BREATH_RULE}
+${ONE_SUBJECT_RULE}
 - Each scene: 1–4 lines and one picture. visual: ${visual}${kinds}
-- onScreenText: the scene's key takeaway shown big on screen, at most 6 words — a number with its unit or a short key phrase (e.g. "3 nguyên lý chính", "Chênh lệch 40%"), never a repeat of the whole line. ${series ? "Optional." : "Give it in at least half of the scenes, and always where a number is said."}
+- onScreenText: the scene's key takeaway shown on one line in a small card at the top of the frame, at most 5 words (~28 characters) — a number with its unit or a short key phrase (e.g. "3 nguyên lý chính", "Chênh lệch 40%"), never a repeat of the whole line. ${series ? "Optional." : "Give it in at least half of the scenes, and always where a number is said."}
 - title: at most 70 characters, honest — it must not promise what the video does not deliver.
 - description: 2–4 sentences, then 3–5 hashtags on the last line.
 - tags: 5–12 short tags. thumbnailText: at most 5 words, different from the title.

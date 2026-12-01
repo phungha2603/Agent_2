@@ -11,6 +11,7 @@ import { createMockAgent } from "./agents/mock.js";
 import { createAntigravityRunner, type StrongGemini } from "./agents/antigravity.js";
 import { createGeminiAgent } from "./agents/gemini.js";
 import { createGeminiWebImages, type GeminiWebImages } from "./integrations/video/geminiWeb.js";
+import { createSfxLibrary } from "./integrations/video/sfx.js";
 import { videoModelMap } from "./integrations/video/modelMap.js";
 import { createGeminiImageGenerator } from "./agents/geminiImage.js";
 import { createClaudeAgent } from "./agents/claude.js";
@@ -376,6 +377,8 @@ export function buildVideoDeps(muse?: MuseAgent): VideoDeps {
         : undefined,
     // LaMa paints out the text the check found; Real-ESRGAN sharpens small pictures (uv runs both). VIDEO_IMAGE_FIX=off skips.
     imageFix: process.env.VIDEO_IMAGE_FIX === "off" ? undefined : createImageFix(),
+    // Ambience and spot sounds under the voice: data/video/sfx first, then Openverse CC0. VIDEO_SFX=off for none, =local to never search online.
+    sfx: process.env.VIDEO_SFX === "off" ? undefined : createSfxLibrary({ dir: path.join(dataDir, "sfx"), online: process.env.VIDEO_SFX !== "local", log: (t) => console.warn(t) }),
     // rea-video: the AI-look check of each render and reference-video breakdowns. VIDEO_REA=off skips;
     // VIDEO_REA_VLM=on lets Gemini watch the shots too (uploads them to Google).
     reaVideo: reaVideo(),

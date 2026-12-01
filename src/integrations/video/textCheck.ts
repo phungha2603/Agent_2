@@ -15,24 +15,37 @@ export interface TextVerdict {
   note: string;
   /** Where: [ymin, xmin, ymax, xmax] on a 0–1000 scale, for painting it out. */
   boxes?: number[][];
+  /** Not one photograph: a split screen, collage or several panels. */
+  split?: boolean;
+  /** The picture shows another thing than the narration names (in Vietnamese); only asked when the narration is given. */
+  mismatch?: string;
 }
 
-export type TextCheck = (imagePath: string) => Promise<TextVerdict>;
+/** `narration`: what is said over the picture; given, the check also says whether the picture shows the thing it names. */
+export type TextCheck = (imagePath: string, narration?: string) => Promise<TextVerdict>;
 
 export const TEXT_CHECK_PROMPT = `Look at this picture closely. It must contain no text at all. Is there any visible text, letter, digit, number, label, caption, sign lettering, logo, watermark, or letter-like scribble (fake or garbled writing counts)?
 Answer with exactly one JSON object and nothing else:
-{"text": true or false, "garbled": true or false, "what": "in Vietnamese, under 25 words: what text you see and where, or empty", "boxes": [[ymin, xmin, ymax, xmax], ...]}
+{"text": true or false, "garbled": true or false, "what": "in Vietnamese, under 25 words: what text you see and where, or empty", "boxes": [[ymin, xmin, ymax, xmax], ...], "split": true or false}
+"split": true when the picture is not one single photograph: a split screen, a collage, a grid, two or more panels or frames side by side or stacked, a picture inside a picture.
 "boxes": one tight box around each piece of text, digits or logo, as integers 0–1000 relative to the image height (y) and width (x); [] when there is none.`;
+
+/** Added to the text check when the scene's narration is known. */
+export const matchQuestion = (narration: string) => `
+Also: the narrator says this over the picture: "${narration.replace(/"/g, "'").slice(0, 600)}"
+Add two more fields to the same JSON object: "match": false when the main thing the picture shows is a different thing than the narration names (it talks about a car and the picture shows a scooter; a motorbike brake and the picture shows a bicycle brake), true when it fits or the narration names no concrete thing; "mismatch": in Vietnamese, under 25 words: what the narration names versus what the picture shows, or empty.`;
 
 export function parseVerdict(raw: string): TextVerdict {
   const o = extractJson(raw) as any;
   if (typeof o?.text !== "boolean") throw new Error('no "text" in the answer');
   const what = typeof o.what === "string" ? o.what.trim().slice(0, 200) : "";
-  if (!o.text) return { ok: true, note: "" };
+  const mismatch = o.match === false ? (typeof o.mismatch === "string" && o.mismatch.trim() ? o.mismatch.trim().slice(0, 200) : "Hình không đúng vật lời đọc nhắc tới") : undefined;
+  const split = o.split === true ? { split: true } : {};
+  if (!o.text) return { ok: true, note: "", ...split, ...(mismatch ? { mismatch } : {}) };
   const boxes = (Array.isArray(o.boxes) ? o.boxes : [])
     .filter((b: unknown): b is number[] => Array.isArray(b) && b.length === 4 && b.every((v) => typeof v === "number" && v >= 0 && v <= 1000) && b[2] > b[0] && b[3] > b[1])
     .slice(0, 12);
-  return { ok: false, note: `${o.garbled ? "Chữ/số bị méo hoặc chữ giả" : "Ảnh có chữ/số"}${what ? `: ${what}` : ""}`, ...(boxes.length ? { boxes } : {}) };
+  return { ok: false, note: `${o.garbled ? "Chữ/số bị méo hoặc chữ giả" : "Ảnh có chữ/số"}${what ? `: ${what}` : ""}`, ...(boxes.length ? { boxes } : {}), ...split, ...(mismatch ? { mismatch } : {}) };
 }
 
 const mime = (p: string) => (/\.jpe?g$/i.test(p) ? "image/jpeg" : /\.webp$/i.test(p) ? "image/webp" : "image/png");
@@ -40,7 +53,7 @@ const mime = (p: string) => (/\.jpe?g$/i.test(p) ? "image/jpeg" : /\.webp$/i.tes
 export function createGeminiTextCheck(opts: { apiKeys: string[]; model: string; fetchImpl?: typeof fetch }): TextCheck {
   const pool = createKeyPool(opts.apiKeys);
   const f = opts.fetchImpl ?? fetch;
-  return async (imagePath) => {
+  return async (imagePath, narration) => {
     const data = (await readFile(imagePath)).toString("base64");
     const body = await withRetry(() =>
       withKeyRotation(pool, async (apiKey) => {
@@ -48,7 +61,7 @@ export function createGeminiTextCheck(opts: { apiKeys: string[]; model: string; 
           method: "POST",
           headers: { "Content-Type": "application/json", "x-goog-api-key": apiKey },
           body: JSON.stringify({
-            contents: [{ role: "user", parts: [{ inlineData: { mimeType: mime(imagePath), data } }, { text: TEXT_CHECK_PROMPT }] }],
+            contents: [{ role: "user", parts: [{ inlineData: { mimeType: mime(imagePath), data } }, { text: narration ? TEXT_CHECK_PROMPT + matchQuestion(narration) : TEXT_CHECK_PROMPT }] }],
             generationConfig: { temperature: 0, responseMimeType: "application/json" },
           }),
         });

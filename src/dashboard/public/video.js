@@ -77,8 +77,10 @@ function renderVideo() {
     el.innerHTML = `
       <div class="vid-grid">
         <div class="panel vid-wide vid-todo" id="vid-todo"></div>
-        <div class="vid-wide vid-quota" id="vid-claude" role="group" aria-label="Hạn mức Claude"></div>
-        <div class="vid-wide vid-quota" id="vid-agy" role="group" aria-label="Hạn mức Antigravity"></div>
+        <div class="vid-wide vid-quota-row">
+          <div class="vid-quota" id="vid-claude" role="group" aria-label="Hạn mức Claude"></div>
+          <div class="vid-quota" id="vid-agy" role="group" aria-label="Hạn mức Gemini (Antigravity)"></div>
+        </div>
         <div class="vid-wide vid-toolbar">
           <button class="btn btn-primary" data-action="vid-create" data-what="explainer">${ico("plus")}Video giải thích</button>
           <button class="btn" data-action="vid-create" data-what="series">${ico("plus")}Phim AI dài tập</button>
@@ -220,7 +222,6 @@ function renderVideo() {
   if (quotaOpen) $("#vid-claude .vid-quota-more").open = true;
   const agyOpen = $("#vid-agy .vid-quota-more")?.open;
   $("#vid-agy").innerHTML = renderAgyPanel(d);
-  $("#vid-agy").hidden = !d.agyQuota && !d.jobs.some((j) => j.agyUsage?.calls);
   if (agyOpen) $("#vid-agy .vid-quota-more").open = true;
   renderTodo(d);
   renderFilter(d);
@@ -752,7 +753,7 @@ function renderAgyPanel(d) {
   const avgTok = done.length ? done.reduce((n, j) => n + agyTok(j.agyUsage), 0) / done.length : undefined;
   const left = q && avg ? Math.max(0, Math.floor(q.weekly.remaining / avg)) : undefined;
   const row = (j) => `<tr><td class="vid-claude-name">${esc(vidTitle(j, d))}</td><td>${fmtTok(agyTok(j.agyUsage))}</td><td>${pctFine(agyShare(j.agyUsage.week))}</td><td>${pctFine(agyShare(j.agyUsage.fiveHour))}</td></tr>`;
-  return `<span class="vid-quota-label">Antigravity tuần này</span>
+  return `<span class="vid-quota-label">Gemini tuần này</span>
     ${q ? `${meter(1 - q.weekly.remaining)}<span class="vid-quota-num">${pctFine(1 - q.weekly.remaining)}</span><span class="vid-quota-meta">reset ${esc(isoReset(q.weekly.resetsAt))} · 5 giờ ${pctFine(1 - q.fiveHour.remaining)}</span>` : `<span class="vid-quota-meta">chưa có số, hiện sau lượt Antigravity đầu tiên của một video</span>`}
     ${avg !== undefined ? `<span class="vid-quota-meta">mỗi video ~${pctFine(avg)} (ước lượng, ${fmtTok(avgTok)} token)${left !== undefined ? ` · còn khoảng <b>${left} video</b>` : ""}</span>` : ""}
     <details class="vid-quota-more"><summary title="${esc(AGY_HOW)}">Chi tiết</summary>
@@ -842,20 +843,24 @@ function jobBody(job, d) {
   } else if (job.stage === "image_review" && job.scenes) {
     const check = (i) => (job.imageChecks ?? []).find((c) => c.scene === i + 1);
     const flagged = (job.imageChecks ?? []).filter((c) => !c.ok).length;
+    const off = (job.imageChecks ?? []).filter((c) => c.mismatch).length;
+    const redoNote = (c) => [c && !c.ok ? "Bỏ hết chữ và số trong ảnh" : "", c?.mismatch ? `Sửa: ${c.mismatch}` : ""].filter(Boolean).join(". ");
     body = `<div class="small">Ảnh vẽ theo yêu cầu của Gemini. Đánh dấu cảnh cần vẽ lại và ghi rõ cần sửa gì, hoặc duyệt để Muse dựng clip.</div>
       ${flagged ? `<div class="small vid-warn">${ico("alert")} ${flagged} ảnh có chữ/số: đã đánh dấu sẵn để vẽ lại.</div>` : ""}
+      ${off ? `<div class="small vid-warn">${ico("alert")} ${off} ảnh lệch lời đọc hoặc bị chia khung: đã đánh dấu sẵn để vẽ lại.</div>` : ""}
       <div class="vid-imgs ${job.format}">${job.scenes
         .map((a, i) => {
           const sc = job.script?.scenes[i];
           const c = check(i);
-          return `<div class="vid-img ${c && !c.ok ? "flag" : ""}">
+          return `<div class="vid-img ${c && (!c.ok || c.mismatch) ? "flag" : ""}">
             <a href="${vidFile("job", job.id, a.image)}" target="_blank" rel="noopener"><img src="${vidFile("job", job.id, a.image)}" alt="Ảnh cảnh ${i + 1}" loading="lazy" onerror="this.closest('a').outerHTML='<div class=&quot;vid-img-missing&quot;>Không tải được ảnh cảnh ${i + 1}. Đánh dấu Vẽ lại để vẽ lại.</div>'" /></a>
             <div class="small"><b>Cảnh ${i + 1}</b>${sc?.kind ? ` · ${esc(VID_KIND[sc.kind] ?? sc.kind)}` : ""} · ${esc(sc ? sc.lines.map((l) => l.text).join(" ") : "")}</div>
             ${c ? `<div class="small ${c.ok ? "muted" : "vid-warn"}">${c.ok ? `${ico("check")} Không có chữ/số` : `${ico("alert")} ${esc(c.note)}`}</div>` : a.clipFit === "contain" ? `<div class="small muted">Sơ đồ dựng bằng code: chữ luôn đúng.</div>` : ""}
+            ${c?.mismatch ? `<div class="small vid-warn">${ico("alert")} ${esc(c.mismatch)}</div>` : ""}
             ${collab?.scenes[i]?.fixNote ? `<div class="small vid-fix-note"><b>Sửa lộ AI:</b> ${esc(collab.scenes[i].fixNote)}${job.aiFix?.before?.[i + 1]?.image && job.aiFix.before[i + 1].image !== a.image ? ` · <a href="${vidFile("job", job.id, job.aiFix.before[i + 1].image)}" target="_blank" rel="noopener">ảnh trước khi sửa</a>` : ""}</div>` : ""}
             ${collab ? `<details class="small"><summary>Yêu cầu Gemini gửi Muse</summary><div class="vid-pre">${esc(collab.scenes[i]?.request ?? "")}</div></details>` : ""}
-            <label class="check small"><input type="checkbox" data-k="redo-${i}" aria-label="Vẽ lại cảnh ${i + 1}" ${c && !c.ok ? "checked" : ""} /> Vẽ lại cảnh ${i + 1}</label>
-            <input class="feedback-input" data-k="note-${i}" placeholder="Cần sửa gì ở ảnh này?" value="${c && !c.ok ? "Bỏ hết chữ và số trong ảnh" : ""}" />
+            <label class="check small"><input type="checkbox" data-k="redo-${i}" aria-label="Vẽ lại cảnh ${i + 1}" ${c && (!c.ok || c.mismatch) ? "checked" : ""} /> Vẽ lại cảnh ${i + 1}</label>
+            <input class="feedback-input" data-k="note-${i}" placeholder="Cần sửa gì ở ảnh này?" value="${esc(redoNote(c))}" />
           </div>`;
         })
         .join("")}</div>

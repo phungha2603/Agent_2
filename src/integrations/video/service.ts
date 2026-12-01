@@ -27,6 +27,7 @@ import { applyFx, cleanFx, NO_FX, isPlain, type VoiceFx } from "./voiceFx.js";
 import { MAX_SOURCES, fetchSources, linksIn, parseAudience, parseHook } from "./brief.js";
 import type { TextCheck, TextVerdict } from "./textCheck.js";
 import type { ImageFix } from "./imageFix.js";
+import { BED_LUFS, BED_UNDER_VOICE_DB, SPOT_MEAN_DB, SPOT_UNDER_VOICE_DB, gainUnder, voiceDb, type SfxKind, type SfxLibrary } from "./sfx.js";
 import { parseBreakdown, referenceBrief, type ReaVideo } from "./aiLook.js";
 import type { ModelRow } from "./modelMap.js";
 import type { StrongGemini } from "../../agents/antigravity.js";
@@ -105,6 +106,8 @@ export interface VideoDeps {
   textCheck?: TextCheck;
   /** LaMa paints out the text the check found; Real-ESRGAN sharpens pictures too small for a close crop. */
   imageFix?: ImageFix;
+  /** Ambience and spot sounds under the voice (the local folder first, then Openverse CC0). */
+  sfx?: SfxLibrary;
   /** rea-video: how the finished render gives the AI away, and the breakdown of a reference video. */
   reaVideo?: ReaVideo;
   /** HyperFrames for compare/process scenes (repo clone for docs and blocks, the CLI, Claude's model for it). */
@@ -214,6 +217,9 @@ export function stageTimes(log: { stage: VideoStage; at: string }[] | undefined,
   });
   return [...out.values()].filter((r) => !["failed", "paused", "stopped"].includes(r.stage)).map((r) => ({ ...r, sec: Math.round(r.sec) }));
 }
+
+/** What the picture check saw besides text, for the image review: a split frame, another thing than the narration names. */
+const issueOf = (v: TextVerdict): string | undefined => [v.split ? "Ảnh bị chia khung hoặc ghép nhiều ảnh" : "", v.mismatch ? `Lệch lời đọc: ${v.mismatch}` : ""].filter(Boolean).join(". ") || undefined;
 
 /** Adds one Claude answer to the video's totals and to its stage's. */
 export function addClaudeUsage(job: VideoJob, stage: VideoStage, u: Usage): void {
@@ -1467,7 +1473,7 @@ export class VideoService extends EventEmitter {
     }
     const left = scriptLint(job.script!, job);
     job.scriptIssues = left.length ? left : undefined;
-    if (left.length) this.log(job, `⚠ Còn ${left.length} điểm cần xem ở kịch bản (câu mở, cụm sáo rỗng, câu dài).`);
+    if (left.length) this.log(job, `⚠ Còn ${left.length} điểm cần xem ở kịch bản (câu mở, cụm sáo rỗng, câu dài, chỗ thiếu dấu câu).`);
   }
 
   lumreelsTemplates(): Promise<LumreelsTemplate[]> {
@@ -1781,7 +1787,7 @@ export class VideoService extends EventEmitter {
     for (const { a } of fresh) {
       if (signal.aborted) return [];
       try {
-        seen[a.image] = await check(path.join(dir, a.image));
+        seen[a.image] = await check(path.join(dir, a.image), job.script?.scenes[scenes.indexOf(a)]?.lines.map((l) => l.text).join(" "));
       } catch (e) {
         this.log(job, `⚠ Không kiểm tra được chữ trong ảnh (${(e as Error).message}) — bỏ qua bước kiểm tra lần này.`);
         break;
@@ -1789,8 +1795,10 @@ export class VideoService extends EventEmitter {
     }
     await this.paintOutText(job, todo, seen, signal);
     if (signal.aborted) return [];
-    job.imageChecks = todo.filter(({ a }) => seen[a.image]).map(({ a, i }) => ({ scene: i + 1, ok: seen[a.image].ok, note: seen[a.image].note }));
+    job.imageChecks = todo.filter(({ a }) => seen[a.image]).map(({ a, i }) => ({ scene: i + 1, ok: seen[a.image].ok, note: seen[a.image].note, ...(issueOf(seen[a.image]) ? { mismatch: issueOf(seen[a.image]) } : {}) }));
     const flagged = job.imageChecks.filter((c) => !c.ok);
+    const off = job.imageChecks.filter((c) => c.mismatch);
+    if (fresh.length && off.length) this.log(job, `⚠ ${off.length} ảnh cần xem lại: ${off.map((c) => `cảnh ${c.scene} (${c.mismatch})`).join("; ")}.`);
     if (fresh.length) this.log(job, flagged.length ? `⚠ ${flagged.length} ảnh có chữ/số: cảnh ${flagged.map((c) => c.scene).join(", ")}.` : "Không ảnh nào có chữ/số.");
     return flagged;
   }
@@ -1815,7 +1823,8 @@ export class VideoService extends EventEmitter {
           this.log(job, `Cảnh ${item.i + 1}: LaMa xoá ${v.boxes.length} vùng chữ/logo…`);
           await fix.inpaint(path.join(dir, item.a.image), path.join(dir, clean), v.boxes, signal);
         }
-        seen[clean] ??= await check(path.join(dir, clean));
+        // The cleaned copy shows the same thing: what the first look said about the narration still holds.
+        seen[clean] ??= { ...(await check(path.join(dir, clean))), ...(v.mismatch ? { mismatch: v.mismatch } : {}), ...(v.split ? { split: true } : {}) };
       } catch (e) {
         if (signal.aborted) return;
         this.log(job, `⚠ Cảnh ${item.i + 1}: không xoá được chữ (${(e as Error).message}).`);
@@ -1866,6 +1875,8 @@ export class VideoService extends EventEmitter {
     if (!(await exists(path.join(dir, sfx)))) await writeFile(path.join(dir, sfx), whooshWav());
     const music = await this.musicFor(job, signal);
     if (signal.aborted) return false;
+    const heard = await this.soundsFor(job, scenes, dir, signal);
+    if (signal.aborted) return false;
     job.musicUsed = music?.name;
     if (!music) job.musicCredit = undefined;
     if (music) this.log(job, `Nhạc nền: ${music.name}.`);
@@ -1880,7 +1891,7 @@ export class VideoService extends EventEmitter {
         title: script.title,
         thumbnailText: job.collab?.edit?.thumbnail.text ?? script.thumbnailText,
         thumbnailScene: job.collab?.edit ? job.collab.edit.thumbnail.scene - 1 : 0,
-        scenes: scenes.map((a, i) => ({ ...a, image: hd.get(a.image) ?? a.image, onScreenText: job.collab?.edit ? job.collab.edit.scenes[i]?.onScreenText : script.scenes[i]?.onScreenText })),
+        scenes: scenes.map((a, i) => ({ ...a, ...heard[i], image: hd.get(a.image) ?? a.image, onScreenText: job.collab?.edit ? job.collab.edit.scenes[i]?.onScreenText : script.scenes[i]?.onScreenText })),
         music: music ? { file: music.file, volume: MUSIC_VOLUME } : undefined,
         sfx,
       },
@@ -1897,6 +1908,49 @@ export class VideoService extends EventEmitter {
     job.output = path.basename(video);
     job.thumbnail = path.basename(thumbnail);
     return true;
+  }
+
+  /**
+   * The sounds the cut asks for, per scene: each found in the sound library,
+   * copied into the job folder (the render reads from there) and given the
+   * gain that puts it under this video's voice. A sound that cannot be found
+   * is left out and logged; nothing here can fail the render.
+   */
+  private async soundsFor(job: JobWithSource, scenes: SceneAsset[], dir: string, signal: AbortSignal): Promise<{ bed?: { file: string; volume: number }; spots?: { file: string; at: number; volume: number }[] }[]> {
+    const lib = this.deps.sfx;
+    const none = scenes.map(() => ({}));
+    if (!lib || !scenes.some((a) => a.ambience || a.sounds?.length)) return none;
+    try {
+      const voices: Pcm[] = [];
+      for (const a of scenes) voices.push(parseWav(await readFile(path.join(dir, a.audio))));
+      const voice = voiceDb(voices);
+      if (voice === undefined) return none;
+      const missing = new Set<string>();
+      const place = async (sound: string, kind: SfxKind): Promise<string | undefined> => {
+        const src = await lib.find(sound, kind, signal);
+        if (!src) return void missing.add(sound);
+        const name = `sfx-${path.basename(src)}`;
+        if (!(await exists(path.join(dir, name)))) await copyFile(src, path.join(dir, name));
+        return name;
+      };
+      const out: Awaited<ReturnType<VideoService["soundsFor"]>> = [];
+      for (const a of scenes) {
+        if (signal.aborted) return none;
+        const bed = a.ambience ? await place(a.ambience, "bed") : undefined;
+        const spots: { file: string; at: number; volume: number }[] = [];
+        for (const s of a.sounds ?? []) {
+          const file = await place(s.sound, "spot");
+          if (file) spots.push({ file, at: s.at, volume: gainUnder(voice, SPOT_MEAN_DB, SPOT_UNDER_VOICE_DB) });
+        }
+        out.push({ ...(bed ? { bed: { file: bed, volume: gainUnder(voice, BED_LUFS, BED_UNDER_VOICE_DB) } } : {}), ...(spots.length ? { spots } : {}) });
+      }
+      const used = out.reduce((n, s) => n + (s.bed ? 1 : 0) + (s.spots?.length ?? 0), 0);
+      this.log(job, `Tiếng động: ${used} tiếng trong ${out.filter((s) => s.bed || s.spots).length}/${scenes.length} cảnh${missing.size ? ` · không tìm được: ${[...missing].join(", ")}` : ""}.`);
+      return out;
+    } catch (e) {
+      if (!signal.aborted) this.log(job, `⚠ Không thêm được tiếng động (${(e as Error).message.slice(0, 200)}) — dựng không có tiếng động.`);
+      return none;
+    }
   }
 
   /**
@@ -2457,7 +2511,19 @@ export class VideoService extends EventEmitter {
       const old = sc.redoEdit && sc.redo && sc.image && (await exists(path.join(dir, sc.image))) ? path.join(dir, sc.image) : undefined;
       const request = old ? `${sc.request}\nĐây là bản sửa ảnh đính kèm thứ nhất: ${sc.redo}. Giữ nguyên bố cục, góc máy, ánh sáng, nhân vật, đồ vật và mọi chi tiết khác; chỉ đổi đúng chỗ được yêu cầu.` : sc.request!;
       const prompt = museImagePrompt(this.clean(job, request), state.style, job.format, refs.map((r) => r.item), !series);
-      sc.image = await this.collabImage(job, prompt, signal, [...(old ? [old] : []), ...refs.map((r) => r.file)]);
+      const files = [...(old ? [old] : []), ...refs.map((r) => r.file)];
+      sc.image = await this.collabImage(job, prompt, signal, files);
+      // A split frame or collage is plain to see and never usable: draw it once more before anyone has to look.
+      const check = this.deps.textCheck;
+      if (check) {
+        const said = script.scenes[i].lines.map((l) => l.text).join(" ");
+        const seen = (job.checkedImages ??= {});
+        const first = await check(path.join(dir, sc.image), said).catch(() => undefined);
+        if (first?.split && !signal.aborted) {
+          this.log(job, `Cảnh ${i + 1}: ảnh bị chia khung/ghép nhiều ảnh — vẽ lại một lần.`);
+          sc.image = await this.collabImage(job, `${prompt}\nMột ảnh duy nhất phủ kín khung hình, một góc máy, một khoảnh khắc.`, signal, files);
+        } else if (first) seen[sc.image] = first;
+      }
       sc.redo = undefined;
       sc.redoEdit = undefined;
       sc.graphic = undefined;

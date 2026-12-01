@@ -148,6 +148,10 @@ export interface SceneAsset {
   shots?: Shot[];
   /** contain = show the whole clip over the blurred picture (a 9:16 LumReels clip in another frame). */
   clipFit?: "cover" | "contain";
+  /** The sound of the place under the voice, as an English keyword ("wind", "street traffic"). */
+  ambience?: string;
+  /** Sounds of things happening in the picture: an English keyword and the second of the scene it is heard at. */
+  sounds?: { at: number; sound: string }[];
 }
 
 export interface PlatformPost {
@@ -253,7 +257,8 @@ export interface VideoJob {
   /** What the script checker still finds after the retention edit (shown at the script review). */
   scriptIssues?: { scene: number; text: string }[];
   /** AI pictures checked for text/numbers they should not contain (1-based scene). */
-  imageChecks?: { scene: number; ok: boolean; note: string }[];
+  /** `mismatch`: what else the check saw (a split frame, another thing than the narration names). */
+  imageChecks?: { scene: number; ok: boolean; note: string; mismatch?: string }[];
   seriesId?: string;
   episode?: number;
   stage: VideoStage;
@@ -303,7 +308,14 @@ export interface RenderInput {
   thumbnailText: string;
   /** Scene whose picture is the thumbnail; default 0. */
   thumbnailScene?: number;
-  scenes: (Omit<SceneAsset, "durationSec"> & { durationSec: number; onScreenText?: string })[];
+  scenes: (Omit<SceneAsset, "durationSec"> & {
+    durationSec: number;
+    onScreenText?: string;
+    /** The scene's ambience, found and levelled: a file in the job folder, looped for the scene. */
+    bed?: { file: string; volume: number };
+    /** The scene's spot sounds, found and levelled. */
+    spots?: { file: string; at: number; volume: number }[];
+  })[];
   /** Licensed background music in the job folder, looped under the voice. */
   music?: { file: string; volume: number };
   /** A short whoosh played on scene changes and punch cuts. */
