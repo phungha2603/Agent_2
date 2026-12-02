@@ -6,12 +6,12 @@ import path from "node:path";
 import type { Agent, AgyQuota, ClaudeQuota, Usage } from "../../types.js";
 import { onQuota } from "../../agents/claudeQuota.js";
 import type { MuseAgent } from "../../agents/muse.js";
-import { MORE_MOTION, sanitizePrompt } from "./realism.js";
+import { MORE_MOTION, lockedOff, sanitizePrompt } from "./realism.js";
 import { autoShots, clipsOf, normalizeShots, speechBreaks } from "./shots.js";
 import type { MusicProvider } from "./music.js";
 import type { GeminiWebImages } from "./geminiWeb.js";
 import { CLIP_SEC, castIdOf, editPlan, imageRequests, motionRequests, museClipPrompt, museImagePrompt, researchDebate, reviewScript, reviewEdit, scriptDebate, type CastItem, type CollabCtx, type CollabState, type EditPlan, type EditScene } from "./collab.js";
-import { STILL_SCORE, createClipTools, type ClipTools } from "./clipTools.js";
+import { STILL_SCORE, STILL_SCORE_LOCKED, createClipTools, type ClipTools } from "./clipTools.js";
 import { UserError } from "../../orchestrator/scheduler.js";
 import { writeFileAtomic } from "../../store/atomicWrite.js";
 import { captionChunks, concatPcm, encodeWav, parseWav, voicedRange, wavDurationSec, whooshWav, type Pcm } from "./media.js";
@@ -2621,12 +2621,12 @@ export class VideoService extends EventEmitter {
         lens[k] = (await tools.duration(path.join(dir, parts[k]))) ?? CLIP_SEC;
         // A clip where nothing moves reads as a slideshow: Muse gets one more try with the motion spelt out.
         const still = (sc.clipStill ??= []);
-        still[k] = (await this.isStill(tools, path.join(dir, parts[k])));
+        still[k] = await this.isStill(tools, path.join(dir, parts[k]), motion);
         if (still[k] && !signal.aborted) {
           this.log(job, `Clip cảnh ${i + 1}${motions.length > 1 ? ` góc ${k + 1}` : ""} gần như đứng yên — Muse làm lại với chuyển động rõ hơn…`);
           const again = await this.museFile(job, "video", museClipPrompt(`${this.clean(job, motion, this.spoken(job, i))} ${MORE_MOTION}`, job.format), `muse-clip-${hash(sc.image!, motion, "more")}`, signal, path.join(dir, sc.image!));
           const sec = (await tools.duration(path.join(dir, again))) ?? CLIP_SEC;
-          const stillAgain = await this.isStill(tools, path.join(dir, again));
+          const stillAgain = await this.isStill(tools, path.join(dir, again), motion);
           if (!stillAgain) [parts[k], lens[k], still[k]] = [again, sec, false];
           else this.log(job, `⚠ Clip cảnh ${i + 1} vẫn gần như đứng yên — Claude chỉ dùng một đoạn ngắn, còn lại cắt khung ảnh.`);
         }
@@ -2674,9 +2674,10 @@ export class VideoService extends EventEmitter {
     return parts.map((file, k) => ({ file, sec: sc.clipLens?.[k] ?? CLIP_SEC, motion: sc.motions?.[k] ?? (k === 0 ? sc.motion : undefined), bad: sc.clipFlags?.[k]?.length ? sc.clipFlags[k] : undefined, still: sc.clipStill?.[k] || undefined }));
   }
 
-  private async isStill(tools: ClipTools, file: string): Promise<boolean> {
+  /** `request` = what the clip was asked to do: a locked-off camera moves little by design. */
+  private async isStill(tools: ClipTools, file: string, request: string): Promise<boolean> {
     const m = await tools.motion?.(file);
-    return m !== undefined && m < STILL_SCORE;
+    return m !== undefined && m < (lockedOff(request) ? STILL_SCORE_LOCKED : STILL_SCORE);
   }
 
   private applyPlan(job: JobWithSource, plan: EditPlan): void {

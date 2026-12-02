@@ -22,8 +22,11 @@ const NO_PAUSE_WORDS = 14;
 const LIST_COMMAS = 3;
 
 /** One picture carries a whole scene, so a scene that talks about two things shows the wrong one for half of it. */
-export const ONE_SUBJECT_RULE = `- One subject per scene: a scene has one picture, so all its lines are about the same concrete thing (one vehicle, one part, one place). When the narration moves to another thing — from a scooter to an automatic car, from the brake lever to the brake disc — that starts a new scene with its own "visual". The "visual" shows exactly the thing that scene's lines name, never the thing from the scene before. The exception is a scene of kind "compare" or "process": its lines may set two things against each other, because its picture is a diagram or one real frame that holds both (two scooters parked side by side).`;
-export const ONE_SUBJECT_VI = `mỗi cảnh chỉ nói về một vật cụ thể (một loại xe, một bộ phận, một nơi) và "visual" vẽ đúng vật đó — lời chuyển sang vật khác (từ xe tay ga sang ô tô số tự động) thì phải tách thành cảnh mới có hình riêng; riêng cảnh loại "compare" hoặc "process" được nói về hai vật, vì hình của nó là sơ đồ hoặc một khung có cả hai`;
+export const ONE_SUBJECT_RULE = `- One subject per scene: a scene has one picture, so all its lines are about the same concrete thing (one vehicle, one part, one place). When the narration moves to another thing — from a scooter to an automatic car, from the brake lever to the brake disc — that starts a new scene with its own "visual". The "visual" shows exactly the thing that scene's lines name, never the thing from the scene before.`;
+/** Explainers only (a series has no scene kinds): the one scene that may hold two things. */
+export const COMPARE_EXCEPTION = ` The exception is a scene of kind "compare" or "process": its lines may set two things against each other, because its picture is a diagram or one real frame that holds both (two scooters parked side by side).`;
+export const ONE_SUBJECT_VI = `mỗi cảnh chỉ nói về một vật cụ thể (một loại xe, một bộ phận, một nơi) và "visual" vẽ đúng vật đó — lời chuyển sang vật khác (từ xe tay ga sang ô tô số tự động) thì phải tách thành cảnh mới có hình riêng`;
+export const COMPARE_EXCEPTION_VI = `; riêng cảnh loại "compare" hoặc "process" được nói về hai vật, vì hình của nó là sơ đồ hoặc một khung có cả hai`;
 
 const LONG_SENTENCE = 22;
 export const CLICHES = [
@@ -111,7 +114,7 @@ Rules:
 ${HOOK_RULE}
 ${SPOKEN_RULES}
 ${BREATH_RULE}
-${ONE_SUBJECT_RULE} (Splitting a scene for this is allowed.)
+${ONE_SUBJECT_RULE}${script.scenes.some((s) => s.kind) ? COMPARE_EXCEPTION : ""} (Splitting a scene for this is allowed.)
 
 Answer in two parts:
 NOTES: up to 6 Vietnamese bullet points — where viewers would leave and what you changed${reviewerNotes ? ", and one line per reviewer change saying it is done" : ""}.
@@ -240,7 +243,7 @@ Rules:
 ${series ? '- The first scene opens on the concrete question or conflict within 3 seconds — no greeting, no "xin chào các bạn".' : `${HOOK_RULE}\n${SPOKEN_RULES}`}
 - speaker: ${speakers}.${series ? "" : " Every claim must come from the research brief; say plainly when something is uncertain."}
 ${BREATH_RULE}
-${ONE_SUBJECT_RULE}
+${ONE_SUBJECT_RULE}${series ? "" : COMPARE_EXCEPTION}
 - Each scene: 1–4 lines and one picture. visual: ${visual}${kinds}
 - onScreenText: a small one-line card at the top of the frame, at most 5 words (~28 characters) — a number with its unit or a short key phrase (e.g. "3 nguyên lý chính", "Chênh lệch 40%"), never a repeat of the whole line. Optional: "" on most scenes. A card on every scene looks like a template; give one only where seeing it written helps — a number, a term to remember, the main takeaway.
 - title: at most 70 characters, honest — it must not promise what the video does not deliver.

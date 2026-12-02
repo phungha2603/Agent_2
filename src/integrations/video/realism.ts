@@ -32,7 +32,7 @@ export const AGE_RULE =
   "Main people and hands: unless the narration is about someone older or younger, each main person — and every hand in a close-up — is a healthy adult of about 25–40 with smooth, healthy skin. State that in the request and in the cast description (e.g. \"bàn tay một người đàn ông khoảng 30 tuổi, da mịn khoẻ\"). People in the background are whoever would really be there — children, the old, any age — each with an age when the request mentions them.";
 /** The same, as the last line Muse or Gemini reads before drawing. */
 export const AGE_RULE_VI =
-  "Nhân vật chính và bàn tay cận cảnh là người trưởng thành khoảng 25–40 tuổi, da mịn khoẻ, trừ khi mô tả ở trên ghi tuổi khác hoặc nhân vật có ảnh tham chiếu.";
+  "Nếu mô tả ở trên có nhân vật chính hoặc bàn tay cận cảnh thì đó là người trưởng thành khoảng 25–40 tuổi, da mịn khoẻ, trừ khi mô tả ghi tuổi khác hoặc nhân vật có ảnh tham chiếu.";
 
 /**
  * Main people are pleasant to look at, in an everyday way. Told as concrete
@@ -80,13 +80,13 @@ export const looksBlock = (seed: string) => {
 
 /** Full guide for the AI that writes the picture requests. */
 export const REALISM_GUIDE = `--- Realism guide: a candid everyday moment someone happened to catch, never a staged ad poster ---
-Write every request as ONE paragraph of 60–150 words that covers these layers, in whatever order reads naturally for that scene — requests that all follow one skeleton give pictures that all look alike. Describe only what IS in the frame, in positive terms ("da mịn khoẻ", "bề mặt sạch", "ánh sáng ban ngày dịu") — an image model draws the words it reads, so a request never lists what to avoid ("không vết xước", "không chia đôi") and never dwells on scratches, dust, wrinkles or wear. Each request is ONE single photograph that fills the frame from one camera position:
+Write every request as ONE paragraph of 60–150 words that covers these layers, in whatever order reads naturally for that scene — requests that all follow one skeleton give pictures that all look alike. Describe only what IS in the frame, in positive terms ("da mịn khoẻ", "bề mặt sạch", "ánh sáng ban ngày dịu") — an image model draws the words it reads, so a request never lists what to avoid ("không vết xước", "không chia đôi") and does not dwell on scratches, dust, wrinkles or wear unless the narration is about them. Each request is ONE single photograph that fills the frame from one camera position:
 ${REALISM_LAYERS}
 ${AGE_RULE}
 Your request is all the image model knows about the light, the hour, the state of things and where people look: nothing is added after it to set them. So every request names its light source and time of day (a night street under sodium lamps, a kitchen under a tube light in the evening, when that is what the narration is about) and the condition of what it shows (worn brake pads look worn when the narration is about wear).
 Shop signs, papers and screens may appear but stay blurred or turned away: no readable text (Vietnamese text is added later). Do not name a brand in a request; a maker's mark that would naturally sit on an object (a phone's back, a car's grille) may simply be there, small and incidental. People are invented ordinary people, never a celebrity or identifiable real person.
 When a scene cannot be a street-level moment (space, cells, a historical event, a diagram idea), keep layers 3–6: show it as a real photo someone could have taken (a lab bench, a museum display, a telescope at night, an archive photo) rather than a glossy render.
---- Sample requests (follow their structure and their Vietnamese wording style; their props, places and angles are theirs — do not reuse them) ---
+--- Sample requests (follow their Vietnamese wording style and level of detail; their order, props, places and angles are theirs — do not reuse them) ---
 ${REALISM_EXAMPLES.map((e, i) => `Sample ${i + 1}: ${e}`).join("\n")}`;
 
 /**
@@ -189,23 +189,55 @@ export function sanitizePrompt(text: string, about = ""): { text: string; remove
 
 /**
  * How a clip must move to read as filmed, not generated — the line Muse is
- * sent with every clip (image → video). Positive terms only, like a picture
- * request; what must not be asked for is told to the writer (MOTION_CAMERA,
- * MOTION_SIMPLE), not to the video model.
+ * sent with every clip (image → video). This fixed line is in positive terms;
+ * what must not be asked for is told to the writer (MOTION_CAMERA,
+ * MOTION_SIMPLE). The "must not" a clip does need is the writer's lock line,
+ * written for that one picture (measured 02/12/2026 on 12 clips: a lock with
+ * its negative half kept a rider's face and bike where the same request
+ * without it let the camera swing round and the bike change).
  */
 export const MOTION_REALISM =
   "Chuyển động như ngoài đời: tốc độ thật, đúng trọng lực và vật lý; mỗi chuyển động có lý do (theo người, theo vật đang nói tới). Máy quay chỉ làm đúng một kiểu như mô tả ở trên, đều tay từ đầu đến cuối clip. Người, khuôn mặt và đồ vật giữ nguyên hình dạng, cấu tạo và số lượng như trong ảnh từ đầu đến cuối clip.";
 
 /** The camera of a clip, chosen per clip by the writer: handheld shake on every clip was a formula of its own. */
 export const MOTION_CAMERA =
-  "Each clip names ONE camera behaviour, chosen for what that clip shows: locked off (\"máy đặt cố định\" — the camera stands still and only things in the picture move; the steadiest, and often the one that looks most real), handheld (\"máy cầm tay, rung rất nhẹ\" — following a person or the thing talked about), or one short move (a slow push in, a short pan or tilt across the detail the narration names). Mix the three across the video, and give the clips of one scene different ones. Do not ask for an orbit around the subject, a long continuous zoom, slow motion, a floating or drifting camera, or anything that appears, vanishes or transforms.";
+  "Each clip names ONE camera behaviour, chosen for what that clip shows: locked off (\"máy đặt cố định\" — the camera stands still and only things in the picture move; the steadiest, and often the one that looks most real), handheld (\"máy cầm tay, rung rất nhẹ\" — following a person or the thing talked about), or one short move (a slow push in, a short pan or tilt across the detail the narration names). Mix the three across the video, and give the clips of one scene different ones. A person on a moving vehicle: prefer the camera locked off with the vehicle passing through the frame; when the camera has to travel with it, say where the camera stays (\"máy ở nguyên bên trái xe, ngang hông người lái\") — a camera told only to go along with a bike swung behind the rider within half a second. Do not ask for an orbit around the subject, a long continuous zoom, slow motion, a floating or drifting camera, or anything that appears, vanishes or transforms.";
 
 /**
  * Image-to-video models morph and ghost when a hand changes an object's shape
  * (unbuckling a helmet strap, unscrewing a cap), so those are never asked for.
  */
 export const MOTION_SIMPLE =
-  "Never ask for an action that changes an object's shape or parts — opening, unbuckling, unscrewing, taking off, putting on, assembling, peeling: the model morphs the object and the frames ghost. When the narration describes such an action, the clip shows the moment just before or just after it (a hand resting on the buckle; the cap already off, lying beside), with simple motion only: a hand squeezes, releases, presses or reaches; a wheel turns; steam, smoke, water, wind; a person or vehicle passes. The one exception: when doing that action is what the narration teaches (a how-to step the viewer must see done), ONE clip of that scene may try it — a single simple action, finished within the first 3–4 seconds, the hands and the part large and clear — and the scene's other clips, if it has any, stay with the moment before or after, so the editor has something safe to cut to.";
+  "Never ask for an action that changes an object's shape or parts — opening, unbuckling, unscrewing, taking off, putting on, assembling, peeling: the model morphs the object and the frames ghost. When the narration describes such an action, the clip shows the moment just before or just after it (a hand resting on the buckle; the cap already off, lying beside), with simple motion only: a hand squeezes, releases, presses or reaches; a wheel turns; steam, smoke, water, wind; a person or vehicle passes. The one exception: when doing that action is what the narration teaches (a how-to step the viewer must see done), ONE clip of that scene may try it — a single simple action, done in the first beat (0–4 giây) with the other beats holding the result, the hands and the part large and clear — and the scene's other clips, if it has any, stay with the moment before or after, so the editor has something safe to cut to.";
+
+/**
+ * A video model takes every word at face value (after Emily2040/seedance-2.0,
+ * MIT, "direct for the model"): a comparison is drawn as a picture, people
+ * told to keep still freeze like mannequins, an accident written as the
+ * outcome is done on purpose.
+ */
+export const MOTION_LITERAL =
+  "Write what a camera would record, word for word. A comparison or an idiom is drawn as a literal picture, so none of \"như thể\", \"tựa như\", \"dường như\", \"mặt sa sầm\": name the feeling in one plain word and give it one physical sign (\"lo lắng, cúi nhìn nhanh xuống bánh trước\"). Never tell people to keep still (\"bất động\", \"không nhúc nhích\") — they freeze like mannequins; anyone in the background keeps doing one small thing (talks on, looks down the road). An accident (a spill, a slip) written as the outcome is performed on purpose: write the deliberate action, or leave the accident off screen.";
+
+/** A clip with a person, after the same source's image-to-video guide. */
+export const MOTION_PEOPLE =
+  "A clip with a person in it is one of two kinds. HOLD — the picture already is the moment: the beats are small natural movements (a blink, a breath, hair or a sleeve stirring, the eyes going to something), with the camera locked off. REACT — something happens to the person: one feeling unfolds across the beats, and the beat that carries it gets at least two seconds, because a rushed emotion reads as a glitch.";
+
+const TRAPS = ["như thể", "tựa như", "dường như", "như đang", "cứ như", "bất động", "không nhúc nhích", "không ai cử động"];
+const BEATS = /\d\s*[–—-]\s*\d+\s*(giây|s\b)|giây\s*\d+\s*[–—-]\s*\d/i;
+
+/** What a clip request still does against the rules a code check can see: figurative wording, no timed beats. */
+export function motionIssues(request: string): string[] {
+  const lower = request.toLowerCase();
+  const traps = TRAPS.filter((t) => lower.includes(t));
+  return [
+    ...(traps.length ? [`figurative or freezing wording (${traps.map((t) => `"${t}"`).join(", ")}): say what the camera records`] : []),
+    ...(BEATS.test(request) ? [] : ['no timed beats ("0–4 giây: … 4–7 giây: … 7–10 giây: …")']),
+  ];
+}
+
+/** A request for a camera that stands still: such a clip moves little by design. */
+export const lockedOff = (request: string) => /máy (quay )?(đặt |đứng )?(cố định|yên)/i.test(request);
 
 /** Added to a clip request whose first try barely moved. */
 export const MORE_MOTION =

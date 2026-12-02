@@ -1,8 +1,8 @@
 import type { Agent } from "../../types.js";
-import { looksBlock, AGE_RULE_VI, MOTION_CAMERA, MOTION_REALISM, MOTION_SIMPLE, NO_TEXT_VI, REALISM_AVOID, REALISM_GUIDE, REALISM_STYLE_VI, SINGLE_FRAME_VI } from "./realism.js";
+import { looksBlock, motionIssues, AGE_RULE_VI, MOTION_CAMERA, MOTION_LITERAL, MOTION_PEOPLE, MOTION_REALISM, MOTION_SIMPLE, NO_TEXT_VI, REALISM_AVOID, REALISM_GUIDE, REALISM_STYLE_VI, SINGLE_FRAME_VI } from "./realism.js";
 import { HOLD_SEC, MAX_HOLDS, SHOT_SEC, autoShots, normalizeShots } from "./shots.js";
 import { briefControls, referenceBlock } from "./brief.js";
-import { ONE_SUBJECT_VI, bibleText, lengthOf, extractJson, parseScript, researchPrompt, scriptPrompt } from "./script.js";
+import { COMPARE_EXCEPTION_VI, ONE_SUBJECT_VI, bibleText, lengthOf, extractJson, parseScript, researchPrompt, scriptPrompt } from "./script.js";
 import type { ClipFlag, Script, Series, Shot, VideoFormat, VideoJob } from "./types.js";
 
 /**
@@ -272,7 +272,7 @@ ${brief}
 ${JSON.stringify(script)}
 
 Góp ý bằng tiếng Việt, chia hai phần. Không viết lại cả kịch bản.
-PHẢI SỬA (đánh số; chỉ những điều làm video sai hoặc không dùng được): câu nói khác hoặc nói quá bản nghiên cứu; điều gây hiểu lầm; "visual" không vẽ được thành một hình hoặc cần chữ trong hình; ${ONE_SUBJECT_VI}; độ dài lệch xa mục tiêu; câu tiếng Việt đọc lên bị sai hoặc vấp; cảnh 1 chào hỏi hay giới thiệu chủ đề.
+PHẢI SỬA (đánh số; chỉ những điều làm video sai hoặc không dùng được): câu nói khác hoặc nói quá bản nghiên cứu; điều gây hiểu lầm; "visual" không vẽ được thành một hình hoặc cần chữ trong hình; ${ONE_SUBJECT_VI}${COMPARE_EXCEPTION_VI}; độ dài lệch xa mục tiêu; câu tiếng Việt đọc lên bị sai hoặc vấp; cảnh 1 chào hỏi hay giới thiệu chủ đề.
 GỢI Ý (tối đa 4 điều, người viết được nhận hoặc bỏ): phần tay nghề — xét kết quả khi nghe, không dò theo luật: câu mở có cho người xem lý do ở lại trong khoảng 3 giây không; lời đọc có giống người đang nói chuyện thật không; người xem có phải chờ lâu mà không có gì mới không; câu cuối có đọng lại không — thường là khép lại câu hỏi mở đầu (lời dặn, lưu ý an toàn đứng trước nó). Một kịch bản có thể phá một mẹo quen thuộc mà vẫn hay.
 Luật hình ảnh (không được đòi làm ngược): "visual" không bao giờ có chữ, số hay vạch số đọc được — ảnh AI vẽ sai chữ và bước dò chữ sẽ loại ảnh đó. Con số mà lời đọc nhắc tới nằm ở "onScreenText", không nằm trong hình; mặt đồng hồ, biển, màn hình phải quay đi hoặc mờ.
 ${reviewerNotes ? `--- Quyết định của Claude, người duyệt cuối (đã có hiệu lực) ---\n${requiredOf(reviewerNotes).slice(0, 4000)}\nKhông góp ý đòi làm ngược các điểm này. Kịch bản đã làm theo chúng là đúng; chỉ góp ý điều khác.\n` : ""}
@@ -499,14 +499,13 @@ ${scenes
   })
   .join("\n")}
 
-For each scene write "clips": one request per clip, in natural Vietnamese — one paragraph of 40–80 words that says, in this order:
+For each scene write "clips": one request per clip, in natural Vietnamese — one paragraph of 60–110 words that says, in this order:
 1. the camera: one behaviour (see below);
-2. the start: only what the approved picture already shows, in a few words, so the clip begins on it;
-3. ONE main action, with its pace and direction — real things moving the way they do in life (a hand reaches, steam rises, a person turns to look);
-4. one response of the surroundings, when something there can move (a curtain stirs, water ripples, a leaf shifts);
-5. the end state: where the subject and the camera are when the clip ends ("…rồi dừng lại, tay đặt yên trên tay lái") — a clip with no stated ending drifts and morphs in its last seconds;
-6. what stays fixed: the recurring person or object by its description (same face, clothes, colour, the same hand holding it).
-The action and the end state are never left out. ${MOTION_CAMERA} The meaningful moment lands in the first 3–4 seconds. A camera move alone is not enough: something in the picture itself must visibly move (steam, water, hands, people, leaves); if the picture has nothing that moves, add a natural action (a hand reaches in, steam starts to rise, a person walks past). ${MOTION_SIMPLE}
+2. the start: a few words of what the approved picture already shows (the subject and one landmark behind it), so the clip begins on it;
+3. three timed beats that fill the whole clip, written with their seconds — "0–4 giây: … 4–7 giây: … 7–10 giây: …" — each ONE small action with its pace and direction, real things moving the way they do in life (a hand squeezes, steam rises, a person looks down). The beat the narration is about comes first; one beat may be the surroundings answering (a curtain stirs, water ripples, a leaf shifts). Muse follows the seconds, and the seconds a request leaves empty it fills in by itself — that is where a clip drifts and morphs. Each beat also gives the editor a window to cut to;
+4. the last beat ends on a stated resting state ("…rồi dừng lại, tay đặt yên trên tay lái");
+5. the lock line, written for this picture: what must stay, by name and not described again, each with what it must not do, and one landmark of the background — "Giữ đúng gương mặt, mũ và áo khoác; người lái ngồi nguyên trên yên, không quay mặt về ống kính, không đổi xe. Hộ lan đỏ trắng và vách núi giữ nguyên." What a request neither shows at the start nor locks, the model treats as free to change (a guardrail left out of the lock line changed colour halfway).
+The beats and the lock line are never left out. ${MOTION_CAMERA} ${MOTION_PEOPLE} ${MOTION_LITERAL} A camera move alone is not enough: something in the picture itself must visibly move (steam, water, hands, people, leaves); if the picture has nothing that moves, add a natural action (a hand reaches in, steam starts to rise, a person walks past). ${MOTION_SIMPLE}
 Muse is sent this line with every request, so write requests that fit it and do not repeat it: ${MOTION_REALISM}
 Answer with exactly one \`\`\`json block:
 {"scenes": [{"scene": 1, "clips": ["..."]}]}`;
@@ -534,9 +533,22 @@ export async function imageRequests(job: VideoJob, brief: string, script: Script
 
 export async function motionRequests(job: VideoJob, brief: string, script: Script, scenes: { scene: number; image: string; seconds: number; note?: string }[], ctx: CollabCtx): Promise<MotionPlan[]> {
   ctx.log(`Gemini viết yêu cầu chuyển động cho ${scenes.length} cảnh (cảnh dài được nhiều clip nối tiếp)…`);
-  const { value, text } = await askJson(ctx, "gemini", motionRequestsPrompt(job, brief, script, scenes), job.topic, (t) => parseMotions(t, scenes));
-  ctx.record({ stage: "motion", who: "gemini", text });
-  return value;
+  const prompt = motionRequestsPrompt(job, brief, script, scenes);
+  const first = await askJson(ctx, "gemini", prompt, job.topic, (t) => parseMotions(t, scenes));
+  ctx.record({ stage: "motion", who: "gemini", text: first.text });
+  const issues = first.value.flatMap((p) => p.motions.flatMap((m, k) => motionIssues(m).map((x) => `scene ${p.scene}, clip ${k + 1}: ${x}`)));
+  if (!issues.length || ctx.signal?.aborted) return first.value;
+  // One more try for what a code check can see; a second answer that still has it is used as it is.
+  ctx.log(`Yêu cầu chuyển động còn ${issues.length} chỗ chưa đạt (thiếu mốc giây hoặc dùng lối so sánh) — Gemini viết lại một lần…`);
+  try {
+    const fix = `${prompt}\n\n--- Your previous answer ---\n${first.text}\n--- What to fix in it (keep everything else) ---\n${issues.slice(0, 20).map((x) => `- ${x}`).join("\n")}`;
+    const again = await askJson(ctx, "gemini", fix, job.topic, (t) => parseMotions(t, scenes));
+    ctx.record({ stage: "motion", who: "gemini", text: again.text });
+    return again.value;
+  } catch (err) {
+    if (ctx.signal?.aborted) throw err;
+    return first.value;
+  }
 }
 
 /** What Muse is sent for a picture: Gemini's request plus the fixed rules. */
@@ -555,7 +567,7 @@ export const museClipPrompt = (request: string, format: VideoFormat) =>
 const PLAN_FIELDS = `For each scene choose:
 - shots: cut the scene into shots of ${SHOT_SEC.short[0]}–${SHOT_SEC.short[1]} s (vertical/square) or ${SHOT_SEC.long[0]}–${SHOT_SEC.long[1]} s (horizontal); their "sec" add up to the narration length. Put each cut on one of the scene's voice pauses, so the picture changes when a new phrase starts (the code moves a cut up to 0.6 s to the nearest pause anyway).
   Continuity inside the video: the same subject and setting stay the same through one experiment or example; do not change subject, setting and light all at once without a transition. Next to a clip window with strong motion, prefer a "punch" crop of the same subject over a plain cut to an unrelated still. An AI clip held long usually shows its drift, so short shots are the rule. The exception is "hold": true on a clip shot — one continuous action that is worth watching whole and stays clean all the way (up to ${HOLD_SEC} s; rate down to 0.7 only on the scene marked "key"). At most ${MAX_HOLDS} in a video. Two kinds:
-  {"sec": 2.8, "source": "clip", "clip": 0, "from": 3.0, "rate": 1} — a window of the scene's clip #0 starting at second 3. Pick its most natural moments (the first seconds are usually cleanest; skip warping or floating parts); never the same window twice; rate 0.9–1.15 (slow motion only on a held shot, as above).
+  {"sec": 2.8, "source": "clip", "clip": 0, "from": 3.0, "rate": 1} — a window of the scene's clip #0 starting at second 3. A clip's request (listed with the clip above) says what happens in which seconds ("0–4 giây: … 4–7 giây: …"): each of those beats is a ready window — start a shot where a beat starts, and give the beat the narration is talking about to the words that say it. A clip listed without seconds: its first seconds are usually cleanest. Skip warping or floating parts; never the same window twice; rate 0.9–1.15 (slow motion only on a held shot, as above).
   {"sec": 2.5, "source": "still", "zoom": 1.35, "focus": {"x": 40, "y": 30}} — the approved picture cropped: zoom 1 = the whole frame, up to 1.6 = a close-up around focus (percent from left/top, on the subject the narration names).
   Mix wide, medium and close like several cameras. "cut": "punch" on a shot makes a quick zoom-in cut onto a detail; "cut": "cut" a plain cut.
 - transition into this scene: "cut" (default — a straight cut; scene 1 is always "cut" so the first frame is a picture) or "zoom" (the new picture settles in from slightly closer; for diving into a detail or a clear turn of topic, at most a few times per video). There is no crossfade or slide: two pictures blended over each other look auto-edited.

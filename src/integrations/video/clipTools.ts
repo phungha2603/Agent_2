@@ -25,6 +25,12 @@ export interface ClipTools {
  * or a moving camera 0.003–0.011.
  */
 export const STILL_SCORE = 0.0022;
+/**
+ * The same for a clip asked for with the camera locked off: only things in the
+ * picture move, so it scores low by design (measured 02/12/2026: heat haze
+ * over a parked bike, clearly alive, 0.0007–0.0010).
+ */
+export const STILL_SCORE_LOCKED = 0.0005;
 
 /** YouTube, Facebook and most players normalise to about -14 LUFS; quieter videos simply play quieter. */
 export const TARGET_LUFS = -14;

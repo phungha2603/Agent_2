@@ -1277,10 +1277,43 @@ describe("collab engine (Claude · Gemini · Muse)", async () => {
     const ask = motionRequestsPrompt(job, "brief", script, [{ scene: 1, image: "ly trà", seconds: 5 }]);
     expect(ask).toContain("locked off");
     expect(ask).toContain("Do not ask for an orbit");
-    // Every clip request says where it ends and what stays fixed: a clip with no stated ending drifts.
-    expect(ask).toContain("the end state");
-    expect(ask).toContain("what stays fixed");
+    // Every clip request fills its 10 seconds with timed beats and locks what must stay: empty seconds are where a clip drifts.
+    expect(ask).toContain("three timed beats");
+    expect(ask).toContain("the lock line");
+    expect(ask).toContain("stated resting state");
+    expect(ask).toContain("A person on a moving vehicle");
     expect(ask).toContain("shots of 2.5–4.5 seconds");
+  });
+
+  it("checks a clip request for timed beats and literal wording, and asks Gemini once more", async () => {
+    const { motionIssues, lockedOff } = await import("../src/integrations/video/realism.js");
+    const good = "Máy đặt cố định. Bàn tay trên tay lái. 0–4 giây: các ngón tay siết cần phanh. 4–7 giây: bàn tay giữ yên. 7–10 giây: các ngón tay nhả ra rồi dừng lại. Giữ đúng bàn tay; không rời tay lái.";
+    expect(motionIssues(good)).toEqual([]);
+    expect(motionIssues("Máy đẩy chậm vào bầu trời")).toHaveLength(1); // no beats
+    expect(motionIssues(`${good} Lá rung như thể đang thở.`)[0]).toContain("như thể");
+    expect(lockedOff(good)).toBe(true);
+    expect(lockedOff("Máy cầm tay, rung rất nhẹ, đi ngang cùng xe.")).toBe(false);
+
+    const { motionRequests } = await import("../src/integrations/video/collab.js");
+    const prompts: string[] = [];
+    const answers = [JSON.stringify({ scenes: [{ scene: 1, clips: ["Máy đẩy chậm vào ly trà"] }] }), JSON.stringify({ scenes: [{ scene: 1, clips: [good] }] })];
+    const ctx: any = {
+      gemini: { send: async (p: string) => (prompts.push(p), { content: "```json\n" + answers[prompts.length - 1] + "\n```" }) },
+      log: () => {},
+      record: () => {},
+    };
+    const job = { topic: "Trà đá", format: "short", feedback: [] } as any;
+    const script = { scenes: [{ lines: [{ speaker: "narrator", text: "Một ly trà đá." }], visual: "tea" }] } as any;
+    const plans = await motionRequests(job, "brief", script, [{ scene: 1, image: "ly trà", seconds: 5 }], ctx);
+    expect(prompts).toHaveLength(2);
+    expect(prompts[1]).toContain("no timed beats");
+    expect(plans[0].motions).toEqual([good]);
+  });
+
+  it("does not call a locked-off clip a still for moving little", async () => {
+    const { STILL_SCORE, STILL_SCORE_LOCKED } = await import("../src/integrations/video/clipTools.js");
+    expect(STILL_SCORE_LOCKED).toBeLessThan(0.0007); // heat haze over a parked bike measured 0.0007–0.0010
+    expect(STILL_SCORE_LOCKED).toBeLessThan(STILL_SCORE);
   });
 
   it("keeps a glossy word that is the video's subject, and gives a mark to only some faces", async () => {
@@ -1562,6 +1595,10 @@ describe("collab engine (Claude · Gemini · Muse)", async () => {
     const long = normalizeShots([{ sec: 8, source: "clip", clip: 0, from: 0, rate: 1 }], 8, [{ sec: 10 }], { format: "short" });
     expect(long.map((x) => x.sec)).toEqual([4, 4]);
     expect(long.map((x) => x.from)).toEqual([0, 4]); // the clip goes on where the last piece left it
+    // A held clip shot whose stretch has text in it becomes a still — and a 7 s still is cut like any other.
+    const flagged = normalizeShots([{ sec: 7, source: "clip", clip: 0, from: 0, rate: 1, hold: true }], 7, [{ sec: 10, bad: [{ from: 2, to: 3, note: "chữ" }] }], { format: "short" });
+    expect(flagged.every((x) => x.source === "still" && x.sec <= 4.55)).toBe(true);
+    expect(flagged.reduce((n, x) => n + x.sec, 0)).toBeCloseTo(7, 2);
   });
 
   it("gives each video's people their own looks, and no longer bans every logo", async () => {

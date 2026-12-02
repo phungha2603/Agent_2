@@ -149,7 +149,7 @@ ${scenes.join("\n")}
 
 For each real problem, choose the cheapest fix that removes it:
 - "cut": the problem is a short stretch inside a clip (a hand morphing for a second): the editor stops using that stretch. Give "from" and "to" in seconds of the whole video, around the problem.
-- "clip": the whole clip moves wrongly (morphing, warping, unnatural motion) but the picture is fine: Muse makes the clip again; "fix" says what to avoid and what should move.
+- "clip": the whole clip moves wrongly (morphing, warping, unnatural motion) but the picture is fine: Muse makes the clip again; "fix" says what should move and changes ONE thing from the clip's request, the one that answers the fault: a face or object that drifts → name it in the lock line with what it must not do; warped hands → a simpler hand action, or the hands out of the main action; a camera that jumps or swings round → the camera locked off, or one move with its start and its end; the background changes → lock one landmark of it; nothing moves → one physical action with its seconds.
 - "image_edit": the picture is right but one detail gives it away (fingers, a lever, a texture): Gemini edits the attached picture keeping everything else; "fix" says exactly what to change. A new picture means new clips too.
 - "image_redraw": the picture shows the wrong thing or is wrong overall: Gemini draws it again; "fix" says what it must show.
 - "edit": the cut, captions, text cards or sound effects feel machine-made: the editor changes the plan; "fix" says what to change.

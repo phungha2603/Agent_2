@@ -121,20 +121,23 @@ export function normalizeShots(raw: unknown, total: number, clips: ClipInfo[], o
   const sum = shots.reduce((n, s) => n + s.sec, 0);
   for (const s of shots) s.sec = round((s.sec * total) / sum, 3);
   // A shot held too long stalls the rhythm: split it — a clip goes on from where it was, a still cuts in closer.
-  for (let i = 0; i < shots.length; i++) {
-    const s = shots[i];
-    const maxSec = cap(s);
-    if (s.sec <= maxSec + 0.05) continue;
-    const n = Math.ceil(s.sec / maxSec);
-    const part = round(s.sec / n, 3);
-    const pieces: Shot[] = Array.from({ length: n }, (_, k) =>
-      s.source === "clip"
-        ? { ...s, sec: part, from: round((s.from ?? 0) + k * part * (s.rate ?? 1)), cut: k ? "cut" : s.cut }
-        : { ...s, sec: part, zoom: k % 2 ? round(Math.min(ZOOM[1], (s.zoom ?? 1) + 0.25)) : s.zoom, cut: k ? (k % 2 ? "punch" : "cut") : s.cut },
-    );
-    shots.splice(i, 1, ...pieces);
-    i += n - 1;
-  }
+  const splitLong = (slack: number) => {
+    for (let i = 0; i < shots.length; i++) {
+      const s = shots[i];
+      const maxSec = cap(s);
+      if (s.sec <= maxSec + slack) continue;
+      const n = Math.ceil(s.sec / maxSec);
+      const part = round(s.sec / n, 3);
+      const pieces: Shot[] = Array.from({ length: n }, (_, k) =>
+        s.source === "clip"
+          ? { ...s, sec: part, from: round((s.from ?? 0) + k * part * (s.rate ?? 1)), cut: k ? "cut" : s.cut }
+          : { ...s, sec: part, zoom: k % 2 ? round(Math.min(ZOOM[1], (s.zoom ?? 1) + 0.25)) : s.zoom, cut: k ? (k % 2 ? "punch" : "cut") : s.cut },
+      );
+      shots.splice(i, 1, ...pieces);
+      i += n - 1;
+    }
+  };
+  splitLong(0.05);
   // Each cut moves to the nearest pause in the voice, if one is close and both shots stay a sensible length.
   const breaks = opts.breaks ?? [];
   let at = 0;
@@ -166,6 +169,8 @@ export function normalizeShots(raw: unknown, total: number, clips: ClipInfo[], o
     // Text or a logo in that stretch (an AI clip invents them): a crop of the picture instead, whatever the plan said.
     if (hitsFlag(clips[s.clip!], s.from, s.from + need)) Object.assign(s, { source: "still", clip: undefined, from: undefined, rate: undefined, hold: undefined, zoom: s.zoom && s.zoom > 1 ? s.zoom : 1.2 });
   }
+  // A held clip shot that became a still above is a long still now: cut it like any other (the slack is what a cut moved to a voice pause may add).
+  splitLong(SNAP_SEC + 0.05);
   shots[0].cut = undefined;
   return shots;
 }
