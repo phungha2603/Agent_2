@@ -11,7 +11,7 @@
       "url": "https://github.com/phungha2603/Agent_2.git",
       "provider": "github",
       "link_mode": "local-only",
-      "revision": "5eb55657ba148c3ebb22d5a66ebc23a3bc5c875f"
+      "revision": "0f15f3f6232c24f5c3bf9097bdb7f971402c6461"
     },
     "translations": {
       "page.title": "{title}",
@@ -123,7 +123,7 @@
       "sources": [
         {
           "path": "src/integrations/video/collab.ts",
-          "line": 224,
+          "line": 238,
           "label": "researchDebate"
         }
       ]
@@ -138,7 +138,7 @@
       "sources": [
         {
           "path": "src/integrations/video/service.ts",
-          "line": 1105,
+          "line": 1369,
           "label": "research"
         }
       ]
@@ -161,7 +161,7 @@
       "sources": [
         {
           "path": "src/integrations/video/collab.ts",
-          "line": 319,
+          "line": 339,
           "label": "scriptDebate"
         }
       ]
@@ -192,7 +192,7 @@
       "sources": [
         {
           "path": "src/integrations/video/service.ts",
-          "line": 1198,
+          "line": 1464,
           "label": "polishScript"
         }
       ]
@@ -207,7 +207,7 @@
       "sources": [
         {
           "path": "src/integrations/video/service.ts",
-          "line": 834,
+          "line": 1098,
           "label": "decideScript"
         }
       ]

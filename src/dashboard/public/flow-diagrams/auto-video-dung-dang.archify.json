@@ -11,7 +11,7 @@
       "url": "https://github.com/phungha2603/Agent_2.git",
       "provider": "github",
       "link_mode": "local-only",
-      "revision": "0eaa4844db4b4becaf61fceac66b1aa4a49cb3be"
+      "revision": "0f15f3f6232c24f5c3bf9097bdb7f971402c6461"
     },
     "translations": {
       "page.title": "{title}",
@@ -145,7 +145,7 @@
       "sources": [
         {
           "path": "src/integrations/video/collab.ts",
-          "line": 528,
+          "line": 527,
           "label": "imageRequests"
         }
       ]
@@ -219,11 +219,11 @@
       "col": 3,
       "type": "cloud",
       "label": "Viết yêu cầu chuyển động",
-      "sublabel": "cảnh dài: 2–3 góc máy",
+      "sublabel": "ba nhịp có mốc giây; cảnh dài 2–3 góc máy",
       "sources": [
         {
           "path": "src/integrations/video/collab.ts",
-          "line": 535,
+          "line": 534,
           "label": "motionRequests"
         }
       ]
@@ -253,7 +253,7 @@
       "sources": [
         {
           "path": "src/integrations/video/collab.ts",
-          "line": 687,
+          "line": 699,
           "label": "editPlan"
         }
       ]
@@ -283,7 +283,7 @@
       "sources": [
         {
           "path": "src/integrations/video/collab.ts",
-          "line": 722,
+          "line": 734,
           "label": "reviewEdit"
         }
       ]
