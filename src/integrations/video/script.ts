@@ -11,9 +11,10 @@ export const HOOK_RULE = `- Scene 1, first line: the viewer decides within about
 export const ENDING_RULE = `- Ending: the last line is the one the viewer leaves with — short and easy to remember. Most often it closes the loop (answers the opening question or turns the opening misconception around); a single image, a consequence or a question worth thinking about can do it too, when the opening has been answered before it. Tips, cautions and safety notes come before it, never as the last line. No call to like or subscribe.`;
 
 /** Written to be heard: what makes narration sound like a person talking, not a text being read. */
-export const SPOKEN_RULES = `- Write to be heard, not read: sentences of at most ~15 words, one idea each, short and longer ones mixed; talk to the viewer as "bạn"; a concrete everyday example comes before any definition; say numbers the way people say them.
-- No filler: never "Trong video này", "Như chúng ta đã biết", "Hãy cùng tìm hiểu", "vô cùng/cực kỳ quan trọng", "đóng vai trò quan trọng", "có thể nói rằng", greetings, or calls to like and subscribe.
-- Pattern interrupt: every 3–5 seconds something changes — a new fact, a question to the viewer, a contrast, or a picture of another kind.
+export const SPOKEN_RULES = `- Write to be heard, not read: a listener cannot go back, so each sentence fits in one breath and carries one idea — usually up to about 15 words; a longer one stays when it still sounds natural aloud. Mix short and longer sentences the way a person talks. Talk to the viewer as "bạn", and say numbers the way people say them.
+- A new idea lands through something the viewer already knows: most often a concrete everyday example before the definition; a term the audience already uses can simply be said.
+- Every line gives the viewer something — a fact, a picture, a feeling. Lines that only announce or pad are where people leave ("Trong video này", "Như chúng ta đã biết", "Hãy cùng tìm hiểu", "vô cùng/cực kỳ quan trọng", "đóng vai trò quan trọng", "có thể nói rằng"), and so are greetings and calls to like and subscribe.
+- Do not make the viewer wait: no long stretch without something new — a fact, a question to the viewer, a contrast, a picture of another kind. How often depends on the material; a moment that has to land may take its time.
 ${ENDING_RULE}`;
 
 /** The voice is synthesised: it breathes only where the punctuation says, and runs a list together. */

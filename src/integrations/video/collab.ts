@@ -1,5 +1,5 @@
 import type { Agent } from "../../types.js";
-import { looksBlock, AGE_RULE_VI, MOTION_REALISM, MOTION_SIMPLE, REALISM_AVOID, REALISM_GUIDE, REALISM_STYLE_VI, SINGLE_FRAME_VI } from "./realism.js";
+import { looksBlock, AGE_RULE_VI, MOTION_CAMERA, MOTION_REALISM, MOTION_SIMPLE, NO_TEXT_VI, REALISM_AVOID, REALISM_GUIDE, REALISM_STYLE_VI, SINGLE_FRAME_VI } from "./realism.js";
 import { SHOT_SEC, autoShots, normalizeShots } from "./shots.js";
 import { briefControls, referenceBlock } from "./brief.js";
 import { ONE_SUBJECT_VI, bibleText, lengthOf, extractJson, parseScript, researchPrompt, scriptPrompt } from "./script.js";
@@ -441,7 +441,7 @@ Every picture shows something happening that a clip can carry on: steam or smoke
 The thing the narration names (a rubber gasket, beef tendon, a valve) is the clear main subject: large in frame, sharp, recognisable at a glance on a phone — not a vague close-up of a surface. It is the thing THIS scene's narration names, never the one from the scene before: when the narration says "ô tô số tự động" the picture shows a car, not the scooter of the previous scene.
 ${REALISM_GUIDE}
 ${looksBlock(job.id)}
-${style ? "" : `Also give "style", in Vietnamese: one photographic look shared by every scene (camera, light character, colour), e.g. "${REALISM_STYLE_VI}". Never an illustration or 3D-render style.\n`}Answer with exactly one \`\`\`json block:
+${style ? "" : `Also give "style", in Vietnamese: one photographic look shared by every scene (camera, colour, grain — not the light or the hour, which each request names itself), e.g. "${REALISM_STYLE_VI}". Never an illustration or 3D-render style.\n`}Answer with exactly one \`\`\`json block:
 {${style ? "" : '"style": "...", '}"cast": [{"id": "quat", "what": "..."}], "scenes": [{"scene": 1, "uses": ["quat"], "request": "..."}]}`;
 }
 
@@ -495,7 +495,8 @@ ${scenes
   })
   .join("\n")}
 
-For each scene write "clips": one motion per clip, in natural Vietnamese: the camera move and what moves in the picture — real things moving the way they do in life (a hand reaches, steam rises, a person turns to look). Clips of one scene differ in angle or move (e.g. a handheld push toward the subject; a short pan across the detail the narration names). The meaningful moment lands in the first 3–4 seconds. A camera move alone is not enough: something in the picture itself must visibly move (steam, water, hands, people, leaves); if the picture has nothing that moves, add a natural action (a hand reaches in, steam starts to rise, a person walks past). ${MOTION_SIMPLE} Every clip follows these rules: ${MOTION_REALISM}
+For each scene write "clips": one motion per clip, in natural Vietnamese: what the camera does and what moves in the picture — real things moving the way they do in life (a hand reaches, steam rises, a person turns to look). ${MOTION_CAMERA} The meaningful moment lands in the first 3–4 seconds. A camera move alone is not enough: something in the picture itself must visibly move (steam, water, hands, people, leaves); if the picture has nothing that moves, add a natural action (a hand reaches in, steam starts to rise, a person walks past). ${MOTION_SIMPLE}
+Muse is sent this line with every request, so write requests that fit it and do not repeat it: ${MOTION_REALISM}
 Answer with exactly one \`\`\`json block:
 {"scenes": [{"scene": 1, "clips": ["..."]}]}`;
 }
@@ -533,10 +534,10 @@ export async function motionRequests(job: VideoJob, brief: string, script: Scrip
 export const museImagePrompt = (request: string, style: string | undefined, format: VideoFormat, refs: CastItem[] = [], realism = true) =>
   `Tạo đúng 1 ảnh, tỉ lệ ${ASPECT[format]}.\n${request}\n${style ? `Phong cách ảnh: ${style}.\n` : ""}${
     refs.length ? `Ảnh đính kèm là ảnh tham chiếu của: ${refs.map((r) => r.what).join("; ")}. Giữ đúng hình dạng, màu sắc, chi tiết và độ cũ của chúng như trong ảnh đính kèm; chỉ bố cục, góc máy và bối cảnh theo yêu cầu ở trên. Không chép nguyên ảnh đính kèm.\n` : ""
-  }${realism ? REALISM_AVOID : SINGLE_FRAME_VI}\n${AGE_RULE_VI}\nKhông có chữ đọc được, số hay watermark trong ảnh. Không hỏi lại, tạo luôn.`;
+  }${realism ? REALISM_AVOID : SINGLE_FRAME_VI}\n${AGE_RULE_VI}\n${NO_TEXT_VI} Không hỏi lại, tạo luôn.`;
 
 export const museClipPrompt = (request: string, format: VideoFormat) =>
-  `Tạo 1 video ${CLIP_SEC} giây, tỉ lệ ${ASPECT[format]}, từ ảnh đính kèm. Giữ nguyên bố cục, màu và các vật trong ảnh.\nChuyển động: ${request}\n${MOTION_REALISM}\nKhông thêm chữ, không nhạc, không lời thoại. Không hỏi lại, tạo luôn.`;
+  `Tạo 1 video ${CLIP_SEC} giây, tỉ lệ ${ASPECT[format]}, từ ảnh đính kèm. Giữ nguyên bố cục, màu và các vật trong ảnh.\nChuyển động: ${request}\n${MOTION_REALISM}\nClip im lặng, chỉ có hình của ảnh đính kèm. Không hỏi lại, tạo luôn.`;
 
 // ---------------- the cut: Claude ----------------
 

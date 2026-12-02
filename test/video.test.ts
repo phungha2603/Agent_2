@@ -1261,6 +1261,22 @@ describe("collab engine (Claude · Gemini · Muse)", async () => {
     expect(muse).toContain("Phong cách ảnh: phone snapshot");
     expect(muse).toContain("Một ảnh chụp duy nhất phủ kín khung hình");
     expect(muse).not.toMatch(/không (vết xước|chia|ánh sáng studio)/); // positive terms only: an image model draws the words it reads
+    // The fixed tail leaves light, cleanliness and gaze to the request: it used to overrule a night scene or a worn part.
+    expect(muse).not.toMatch(/ban ngày|sạch sẽ|lệch khỏi ống kính|lệch tâm/);
+    expect(muse.replace("Không hỏi lại", "")).not.toMatch(/(^|[\s.])không\s/i);
+  });
+
+  it("sends Muse a clip request in positive terms and lets the writer choose the camera", async () => {
+    const { motionRequestsPrompt, museClipPrompt } = await import("../src/integrations/video/collab.js");
+    const clip = museClipPrompt("máy đặt cố định, hơi nước bốc lên", "short");
+    expect(clip).toContain("giữ nguyên hình dạng");
+    expect(clip.replace("Không hỏi lại", "")).not.toMatch(/(^|[\s.,;—])không\s/i);
+    expect(clip).not.toContain("rung tay");
+    const job = { topic: "Trà đá", format: "short", feedback: [] } as any;
+    const script = { scenes: [{ lines: [{ speaker: "narrator", text: "Một ly trà đá." }], visual: "tea" }] } as any;
+    const ask = motionRequestsPrompt(job, "brief", script, [{ scene: 1, image: "ly trà", seconds: 5 }]);
+    expect(ask).toContain("locked off");
+    expect(ask).toContain("Do not ask for an orbit");
   });
 
   it("makes the editor's shots playable: lengths add up, windows stay inside their clip, no slow motion", () => {
@@ -1350,7 +1366,7 @@ describe("collab engine (Claude · Gemini · Muse)", async () => {
     expect(clips).toHaveLength(4); // 1 + 1 + 2 angles
     const second = clips.find((c) => c.prompt.includes("tiếp tục đẩy lên đỉnh trời"))!;
     expect(second.files?.[0]).toBe(path.join(svc.jobDir(job.id), job.collab.scenes[2].image)); // every angle starts from the approved picture
-    expect(second.prompt).toContain("không slow-motion");
+    expect(second.prompt).toContain("tốc độ thật");
     expect(job.collab.scenes[2]).toMatchObject({ clipLens: [9.8, 9.8], motions: ["đẩy chậm vào bầu trời", "tiếp tục đẩy lên đỉnh trời"] });
     expect(a.prompts.find((p) => p.startsWith("EDIT PLAN:"))).toContain("clip #1: 9.8 s — tiếp tục đẩy lên đỉnh trời");
     expect(tools.calls.some((c) => /^frames \d+$/.test(c) && Number(c.split(" ")[1]) >= 6)).toBe(true);

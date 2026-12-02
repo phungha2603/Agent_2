@@ -7,7 +7,7 @@
 
 /** The photographic look in Vietnamese, for prompts whose output is read by Muse and the owner. */
 export const REALISM_STYLE_VI =
-  "ảnh chụp đời thường kiểu phóng sự, ngang tầm mắt bằng điện thoại hoặc ống 35mm, ánh sáng ban ngày dịu và trung tính, màu trung tính hơi trầm, da thật tự nhiên, bề mặt sạch, nhiễu hạt nhẹ";
+  "ảnh chụp đời thường kiểu phóng sự bằng điện thoại hoặc ống 35mm, màu trung tính hơi trầm, da thật tự nhiên, nhiễu hạt nhẹ";
 
 /** The five layers every request must cover, in this order. */
 export const REALISM_LAYERS = `1. Subject mid-action with a natural expression: caught doing something unfinished (sipping a half-drunk drink, adjusting a collar, chin resting on a hand with visible weight), looking slightly off-camera, squinting in the sun, lips pressed or a half smile. Never standing straight, staring into the lens with a model smile. Everyday clothes in good condition: natural creases at elbows/waist, a slightly crooked collar, visible fabric weave (cotton, linen, denim).
@@ -81,6 +81,7 @@ export const REALISM_GUIDE = `--- Realism guide: a candid everyday moment someon
 Write every request as ONE paragraph of 90–150 words covering these layers in order. Describe only what IS in the frame, in positive terms ("da mịn khoẻ", "bề mặt sạch", "ánh sáng ban ngày dịu") — an image model draws the words it reads, so a request never lists what to avoid ("không vết xước", "không chia đôi") and never dwells on scratches, dust, wrinkles or wear. Each request is ONE single photograph that fills the frame from one camera position:
 ${REALISM_LAYERS}
 ${AGE_RULE}
+Your request is all the image model knows about the light, the hour, the state of things and where people look: nothing is added after it to set them. So every request names its light source and time of day (a night street under sodium lamps, a kitchen under a tube light in the evening, when that is what the narration is about) and the condition of what it shows (worn brake pads look worn when the narration is about wear).
 Shop signs, papers and screens may appear but stay blurred or turned away: no readable text (Vietnamese text is added later). Do not name a brand in a request; a maker's mark that would naturally sit on an object (a phone's back, a car's grille) may simply be there, small and incidental. People are invented ordinary people, never a celebrity or identifiable real person.
 When a scene cannot be a street-level moment (space, cells, a historical event, a diagram idea), keep layers 3–6: show it as a real photo someone could have taken (a lab bench, a museum display, a telescope at night, an archive photo) rather than a glossy render.
 --- Sample requests (follow their structure and their Vietnamese wording style; their props, places and angles are theirs — do not reuse them) ---
@@ -93,10 +94,15 @@ export const REALISM_SHORT =
 /**
  * Appended to what the image model is sent, as the last word on the look. All
  * in positive terms: an image model draws the words it reads, so "không vết
- * xước, không chia đôi" brought the scratches and the split frame.
+ * xước, không chia đôi" brought the scratches and the split frame. Only what
+ * holds for every picture: a fixed "daylight, clean, looking away" here
+ * overruled the request of a night scene or a worn part.
  */
 export const REALISM_AVOID =
-  "Một ảnh chụp duy nhất phủ kín khung hình, từ một góc máy, như khoảnh khắc đời thường vô tình bắt gặp: ánh sáng ban ngày dịu và trung tính; da thật tự nhiên; hậu cảnh mờ nhẹ vẫn nhận ra nơi chốn; màu trung tính như mắt nhìn; bố cục hơi lệch tâm. Người được mô tả ở trên thì đang làm dở việc, nhìn lệch khỏi ống kính. Nhà cửa, bếp, đồ ăn, đồ vật và xe cộ sạch sẽ, gọn gàng, còn tốt như đang được dùng hằng ngày.";
+  "Một ảnh chụp duy nhất phủ kín khung hình, từ một góc máy, như khoảnh khắc đời thường vô tình bắt gặp: màu như mắt nhìn, da thật tự nhiên, hậu cảnh vẫn nhận ra nơi chốn. Ánh sáng, giờ trong ngày và tình trạng của người, đồ vật đúng như mô tả ở trên.";
+
+/** Positive too: writing that may be in the frame, said as how it looks. The text check is what catches the rest. */
+export const NO_TEXT_VI = "Biển hiệu, nhãn hay màn hình nếu có trong ảnh thì mờ nhoè hoặc quay đi.";
 
 /** For a series, whose look is its own art style: only what holds for any frame. */
 export const SINGLE_FRAME_VI = "Một khung hình duy nhất phủ kín khung, từ một góc máy.";
@@ -171,9 +177,18 @@ export function sanitizePrompt(text: string): { text: string; removed: string[] 
   return { text: out, removed: [...new Set(removed)] };
 }
 
-/** How a clip must move to read as filmed, not generated (Muse image → video). */
+/**
+ * How a clip must move to read as filmed, not generated — the line Muse is
+ * sent with every clip (image → video). Positive terms only, like a picture
+ * request; what must not be asked for is told to the writer (MOTION_CAMERA,
+ * MOTION_SIMPLE), not to the video model.
+ */
 export const MOTION_REALISM =
-  "Quay như người thật cầm máy: rung tay rất nhẹ, tự nhiên; mỗi chuyển động có lý do (theo người, theo vật đang nói tới); tốc độ như ngoài đời — không slow-motion; người và vật chuyển động đúng vật lý. Không trôi lơ lửng, không bay vòng quanh chủ thể, không zoom kéo dài, không biến hình hay đổi mặt, không thêm vật mới. Không làm động tác đổi hình dạng hay cấu tạo của vật: không mở, tháo, cài, cởi, vặn, lắp, bóc — tay chỉ đặt lên, bóp, nhả, ấn hoặc đưa tới; vật giữ nguyên hình từ đầu đến cuối clip.";
+  "Chuyển động như ngoài đời: tốc độ thật, đúng trọng lực và vật lý; mỗi chuyển động có lý do (theo người, theo vật đang nói tới). Máy quay chỉ làm đúng một kiểu như mô tả ở trên, đều tay từ đầu đến cuối clip. Người, khuôn mặt và đồ vật giữ nguyên hình dạng, cấu tạo và số lượng như trong ảnh từ đầu đến cuối clip; bàn tay chỉ đặt lên, bóp, nhả, ấn hoặc đưa tới.";
+
+/** The camera of a clip, chosen per clip by the writer: handheld shake on every clip was a formula of its own. */
+export const MOTION_CAMERA =
+  "Each clip names ONE camera behaviour, chosen for what that clip shows: locked off (\"máy đặt cố định\" — the camera stands still and only things in the picture move; the steadiest, and often the one that looks most real), handheld (\"máy cầm tay, rung rất nhẹ\" — following a person or the thing talked about), or one short move (a slow push in, a short pan or tilt across the detail the narration names). Mix the three across the video, and give the clips of one scene different ones. Do not ask for an orbit around the subject, a long continuous zoom, slow motion, a floating or drifting camera, or anything that appears, vanishes or transforms.";
 
 /**
  * Image-to-video models morph and ghost when a hand changes an object's shape
@@ -184,4 +199,4 @@ export const MOTION_SIMPLE =
 
 /** Added to a clip request whose first try barely moved. */
 export const MORE_MOTION =
-  "Lần trước clip gần như đứng yên. Lần này vật trong ảnh phải chuyển động rõ ngay từ giây đầu, theo đúng vật lý: hơi nước bốc lên, nước sôi sủi, tay người bóp, nhả hoặc đưa tới, người đi qua, lá rung — không chỉ máy quay trôi.";
+  "Lần trước clip gần như đứng yên. Lần này vật trong ảnh phải chuyển động rõ ngay từ giây đầu, theo đúng vật lý: hơi nước bốc lên, nước sôi sủi, tay người bóp, nhả hoặc đưa tới, người đi qua, lá rung. Máy quay đứng yên hay di chuyển thì vật trong ảnh vẫn động.";
