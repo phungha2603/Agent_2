@@ -164,7 +164,7 @@
       "col": 4,
       "type": "messagebus",
       "label": "Làm lại clip",
-      "sublabel": "theo ghi chú tránh lỗi"
+      "sublabel": "đổi đúng một thứ ứng với lỗi"
     },
     {
       "id": "editPlan",
