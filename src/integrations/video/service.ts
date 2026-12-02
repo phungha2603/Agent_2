@@ -161,8 +161,12 @@ type Out = { dir: string; log: (text: string) => void };
 /** Only the CEO can fix this (iPhone unplugged, WebDriverAgent down, signed out, Muse refusing videos for the region): the whole stage stops. */
 class DrawerDown extends Error {}
 
-/** How long a Muse clip is waited for: one made takes 1–2 minutes, one refused used to hang 15. */
-const CLIP_WAIT_SEC = 180;
+/**
+ * How long a Muse clip is waited for: one made takes 1–2 minutes, one refused used to hang 15.
+ * 180 was too short behind a slow proxy: the page took a minute to load and the finished clip
+ * another one to two to show up, so clips Muse had made were reported as missing.
+ */
+const CLIP_WAIT_SEC = 300;
 
 const AUTO_STAGES: VideoStage[] = ["researching", "writing", "producing", "animating", "editing", "rendering", "polishing", "seo", "publishing"];
 const MAX_STAGE_LOG = 60;
@@ -2408,9 +2412,9 @@ export class VideoService extends EventEmitter {
    * (1-based) so each can be retried on its own. Only a drawer that can't
    * run stops them all: no new scene starts, and the error is thrown.
    */
-  private async eachMuse(job: JobWithSource, scenes: number[], signal: AbortSignal, run: (i: number) => Promise<void>): Promise<{ scene: number; error: string }[]> {
-    const limit = Math.max(1, Math.min(this.deps.muse?.parallel ?? 1, scenes.length));
-    if (limit > 1) this.log(job, `Gửi Muse ${limit} cảnh cùng lúc (${this.deps.muse?.parallel} tài khoản).`);
+  private async eachMuse(job: JobWithSource, scenes: number[], signal: AbortSignal, run: (i: number) => Promise<void>, accounts = this.deps.muse?.parallel ?? 1): Promise<{ scene: number; error: string }[]> {
+    const limit = Math.max(1, Math.min(accounts, scenes.length));
+    if (limit > 1) this.log(job, `Gửi Muse ${limit} cảnh cùng lúc (${accounts} tài khoản).`);
     let next = 0;
     const errors: { scene: number; error: string }[] = [];
     let down: DrawerDown | undefined;
@@ -2656,7 +2660,7 @@ export class VideoService extends EventEmitter {
       sc.clipNote = undefined;
       this.log(job, `Xong clip cảnh ${i + 1}: ${parts.length} góc, ${lens.map((l) => `${l.toFixed(1)} s`).join(" + ")} (${++made}/${need.length}).`);
       await this.save();
-    });
+    }, this.deps.muse?.clipParallel ?? this.deps.muse?.parallel ?? 1);
     if (signal.aborted) return;
     this.failScenes(job, [...kept, ...clipErrors]);
     this.setStage(job, "editing", `Muse đã dựng xong clip của ${state.scenes.length} cảnh.`);

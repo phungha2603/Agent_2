@@ -2122,6 +2122,17 @@ describe("collab engine (Claude · Gemini · Muse)", async () => {
     await expect(pool.media!("clip", { dir: "/tmp", want: "video" })).rejects.toMatchObject({ name: "MuseVideoBlocked" });
     expect(asked.sort()).toEqual(["a:video", "b:video"]);
 
+    // An account listed as never making videos is not asked for a clip at all, and does not count as a clip account.
+    asked.length = 0;
+    bBlocked = false;
+    const listed = createMusePoolAgent([account("a", () => true), account("b", () => bBlocked)], { warn: () => {}, noVideo: [0] });
+    await listed.media!("clip", { dir: "/tmp", want: "video" });
+    await listed.media!("clip", { dir: "/tmp", want: "video" });
+    expect(asked).toEqual(["b:video", "b:video"]);
+    expect([listed.parallel, listed.clipParallel]).toEqual([2, 1]);
+    // Listing every account would leave none for clips: the list is ignored.
+    expect(createMusePoolAgent([account("a", () => false)], { warn: () => {}, noVideo: [0] }).clipParallel).toBe(1);
+
     const a = collabAgents();
     const media = a.muse.media!;
     let waited: number | undefined;
@@ -2142,7 +2153,7 @@ describe("collab engine (Claude · Gemini · Muse)", async () => {
     expect(job.error).toContain("Muse không làm được video");
     expect(job.error).toContain("khu vực của bạn");
     expect(job.progress.map((l: any) => l.text).join("\n")).not.toContain("gửi lại một lần");
-    expect(waited).toBe(180);
+    expect(waited).toBe(300);
   });
 
   it("the Muse pool makes media on one account at a time, and only when every account can", async () => {

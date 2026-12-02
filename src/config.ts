@@ -126,6 +126,19 @@ export function museProfileDirs(): (string | undefined)[] {
   return pool.length ? pool : [process.env.MUSE_PROFILE_DIR];
 }
 
+/**
+ * MUSE_NO_VIDEO_PROFILES=".muse-profile-3" — profiles (full path or folder
+ * name, comma-separated) whose Muse account is refused video generation:
+ * never asked for a clip, still used for chat and pictures.
+ */
+export function museNoVideoIndexes(dirs: (string | undefined)[]): number[] {
+  const listed = (process.env.MUSE_NO_VIDEO_PROFILES ?? "")
+    .split(",")
+    .map((s) => s.trim().replace(/\/+$/, ""))
+    .filter(Boolean);
+  return dirs.flatMap((d, i) => (d && listed.some((l) => l === d.replace(/\/+$/, "") || l === d.replace(/\/+$/, "").split("/").pop()) ? [i] : []));
+}
+
 function verifyCwd(): string {
   return process.env.VERIFY_CWD ?? process.cwd();
 }
@@ -192,6 +205,7 @@ export function buildAgents(): Agents {
               timeoutSec: process.env.MUSE_TIMEOUT_SEC ? Number(process.env.MUSE_TIMEOUT_SEC) : undefined,
             }),
           ),
+          { noVideo: museNoVideoIndexes(museProfileDirs()) },
         )
       : createMockAgent("muse");
 

@@ -262,7 +262,8 @@ export interface MuseMediaResult {
 export type MuseMedia = (prompt: string, opts: MuseMediaOptions) => Promise<MuseMediaResult>;
 
 /** `parallel`: how many media requests can usefully run at once (the pool's account count). */
-export type MuseAgent = Agent & { media?: MuseMedia; parallel?: number };
+/** `parallel`: accounts that work at once; `clipParallel`: how many of them make clips. */
+export type MuseAgent = Agent & { media?: MuseMedia; parallel?: number; clipParallel?: number };
 
 export type PoolAccount = MuseAgent & { identity?: () => Promise<MuseIdentity>; label?: string };
 
@@ -292,7 +293,9 @@ export function sniffMedia(head: Buffer): { kind: "image" | "video"; ext: string
   return undefined;
 }
 
-const MEDIA_WAIT_MS = 120_000;
+// A finished clip is ~11 MB that the page fetches before it shows a <video>: through a slow proxy
+// (100–300 KB/s measured) that alone is 40–115 s, on top of a page that takes a minute to load.
+const MEDIA_WAIT_MS = 240_000;
 const CHAT_WAIT_SEC = 180;
 const MEDIA_POLL_MS = 3_000;
 const MEDIA_RETRY_MS = 20_000;
@@ -371,7 +374,7 @@ export async function collectMedia(
   }
 }
 
-export function createMusePoolAgent(pool: PoolAccount[], opts: { cooldownMs?: number; now?: () => number; warn?: (msg: string) => void } = {}): MuseAgent {
+export function createMusePoolAgent(pool: PoolAccount[], opts: { cooldownMs?: number; now?: () => number; warn?: (msg: string) => void; noVideo?: number[] } = {}): MuseAgent {
   if (pool.length === 0) throw new Error("createMusePoolAgent requires at least one agent");
   const cooldownMs = opts.cooldownMs ?? 10 * 60_000;
   const now = opts.now ?? Date.now;
@@ -420,6 +423,10 @@ export function createMusePoolAgent(pool: PoolAccount[], opts: { cooldownMs?: nu
   const busyViewers = new Set<string>();
   const waiters: (() => void)[] = [];
 
+  // Accounts Muse refuses videos to whatever the network (opts.noVideo, by pool index): never asked for a clip.
+  // Ignored when it would leave no account for clips.
+  const listed = new Set((opts.noVideo ?? []).filter((i) => i >= 0 && i < pool.length));
+  const neverVideo = listed.size < pool.length ? listed : new Set<number>();
   // Accounts that answered "no video for your region": passed over for clips for a while, still used for everything else.
   const noVideoAt = new Map<number, number>();
   const noVideo = { has: (i: number) => (noVideoAt.get(i) ?? -Infinity) > now() - 30 * 60_000, add: (i: number) => void noVideoAt.set(i, now()), clear: () => noVideoAt.clear() };
@@ -471,10 +478,10 @@ export function createMusePoolAgent(pool: PoolAccount[], opts: { cooldownMs?: nu
     for (;;) {
       await probe();
       try {
-        return await onAccount((a) => a.media!(prompt, mopts), (i) => !noVideo.has(i));
+        return await onAccount((a) => a.media!(prompt, mopts), (i) => !neverVideo.has(i) && !noVideo.has(i));
       } catch (err) {
         if (!(err instanceof MuseVideoBlocked)) throw err;
-        if (pool.every((_, i) => excluded.has(i) || noVideo.has(i))) {
+        if (pool.every((_, i) => excluded.has(i) || neverVideo.has(i) || noVideo.has(i))) {
           noVideo.clear();
           throw err;
         }
@@ -485,7 +492,7 @@ export function createMusePoolAgent(pool: PoolAccount[], opts: { cooldownMs?: nu
   return {
     role: "muse",
     send: (prompt: string, context: TaskContext, sendOpts?: SendOptions) => onAccount((a) => a.send(prompt, context, sendOpts)),
-    ...(pool.every((a) => a.media) ? { media, parallel: pool.length } : {}),
+    ...(pool.every((a) => a.media) ? { media, parallel: pool.length, clipParallel: pool.length - neverVideo.size } : {}),
     async close(): Promise<void> {
       await Promise.all(pool.map((account) => account.close?.()));
     },
