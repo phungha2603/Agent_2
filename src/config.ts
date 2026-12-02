@@ -396,8 +396,9 @@ export function buildVideoDeps(muse?: MuseAgent): VideoDeps {
       provider("GEMINI_PROVIDER") === "real" && process.env.VIDEO_IMAGE_CHECK !== "off"
         ? createGeminiTextCheck({ apiKeys: geminiApiKeys(), model: process.env.VIDEO_IMAGE_CHECK_MODEL || process.env.GEMINI_MODEL || "gemini-3.5-flash-lite" })
         : undefined,
-    // LaMa paints out the text the check found; Real-ESRGAN sharpens small pictures (uv runs both). VIDEO_IMAGE_FIX=off skips.
-    imageFix: process.env.VIDEO_IMAGE_FIX === "off" ? undefined : heavy(lock, createImageFix(), "inpaint", "upscale", "upscaleMany"),
+    // LaMa paints out the text the check found; Real-ESRGAN sharpens small pictures (uv runs both). Always on: every
+    // Gemini picture carries the drawer's logo, and a second-camera picture that keeps it is thrown away after two minutes of drawing.
+    imageFix: heavy(lock, createImageFix(), "inpaint", "upscale", "upscaleMany"),
     // Ambience and spot sounds under the voice: data/video/sfx first, then Openverse CC0. VIDEO_SFX=off for none, =local to never search online.
     sfx: process.env.VIDEO_SFX === "off" ? undefined : createSfxLibrary({ dir: path.join(dataDir, "sfx"), online: process.env.VIDEO_SFX !== "local", log: (t) => console.warn(t) }),
     // rea-video: the AI-look check of each render and reference-video breakdowns. VIDEO_REA=off skips;

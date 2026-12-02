@@ -236,7 +236,7 @@ function renderVideo() {
     item(Boolean(c.musicSources?.ai), c.musicSources?.ai ? "Nhạc AI ACE-Step (trên máy)" : "Chưa nối ACE-Step", "ACESTEP_DIR=đường dẫn tới ACE-Step-1.5 (tự bật server cổng 8001)"),
     item((c.music ?? []).length > 0, (c.music ?? []).length ? `Thư mục nhạc: ${c.music.length} bài` : "Thư mục nhạc trống", `Bỏ file nhạc có giấy phép (mp3, m4a, wav) vào ${c.musicDir ?? "data/video/music"}; thêm <tên bài>.license.txt ghi nguồn/giấy phép`),
     item(c.reaVideo, c.reaVideo ? "rea-video: dò mùi AI + học video mẫu" : "Chưa có rea-video", "Cài: uv tool install --python 3.12 \"<thư mục rea-video>[ocr]\" (lệnh ở ~/.local/bin/rea-video). VIDEO_REA_VLM=on để Gemini xem cùng (tải đoạn video lên Google)."),
-    item(c.imageFix, c.imageFix ? "LaMa xoá chữ + Real-ESRGAN làm nét" : "Tắt xoá chữ / làm nét ảnh", "Chạy bằng uv (tự cài PyTorch lần đầu); VIDEO_IMAGE_FIX=off để tắt."),
+    item(c.imageFix, c.imageFix ? "LaMa xoá chữ + Real-ESRGAN làm nét" : "Tắt xoá chữ / làm nét ảnh", "Chạy bằng uv (tự cài PyTorch lần đầu); luôn bật, vì ảnh Gemini nào cũng có logo ở góc."),
     item(c.hyperframes, c.hyperframes ? "HyperFrames: sơ đồ động" : "Chưa dùng được HyperFrames", "Cần thư mục HyperFrames (HYPERFRAMES_DIR, mặc định ~/hyperframes), lệnh hyperframes (của LumReels) và Claude CLI."),
     item(c.styled, c.styled ? "Lemo-Opuscar: phim phong cách" : "Chưa dùng được phim phong cách", "Cần LEMO_OPUSCAR_DIR (mặc định ~/lemo-opuscar) đã chạy setup.sh deps, và Claude CLI. Model: VIDEO_STYLED_MODEL."),
     item(c.promptLibrary > 0, c.promptLibrary ? `Kho ${c.promptLibrary} prompt video bằng code` : "Chưa có kho prompt", "AWESOME_OPUS_DIR (mặc định ~/awesome-opus5-5-videos): Claude tra khi viết sơ đồ HyperFrames hoặc phim phong cách."),
