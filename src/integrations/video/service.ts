@@ -58,12 +58,10 @@ export interface VideoDeps {
   dataDir?: string;
   /** null = the mock writer (no Gemini/Claude configured). */
   gemini: Agent | null;
-  /** AI collab pictures from gemini.google.com (the strong model's plan); Muse draws when it fails. */
+  /** AI collab pictures from the Gemini app (iPhone) or gemini.google.com; once set, Muse never draws in its place. Unset = Muse draws. */
   geminiWeb?: GeminiWebImages;
-  /** Tries per picture on gemini.google.com before Muse draws it (default 5). */
+  /** Tries per picture before its scene is reported as failed (default 5). */
   geminiWebAttempts?: number;
-  /** Minutes gemini.google.com is skipped once a picture failed every try, so the other scenes don't each go through them. */
-  geminiWebPauseMin?: number;
   /** Seconds before the next try; grows with each failure (default 10, 20, 30…). */
   geminiWebRetrySec?: number;
   /** Estimated output tokens of one picture drawn on gemini.google.com, which reports none (default 1290: Google's figure for a Gemini image). */
@@ -159,6 +157,12 @@ export type JobWithSource = VideoJob & {
 
 /** Where a picture is saved and whose log tells about it: a video's folder, or a series' (character portraits). */
 type Out = { dir: string; log: (text: string) => void };
+
+/** Only the CEO can fix this (iPhone unplugged, WebDriverAgent down, signed out, Muse refusing videos for the region): the whole stage stops. */
+class DrawerDown extends Error {}
+
+/** How long a Muse clip is waited for: one made takes 1–2 minutes, one refused used to hang 15. */
+const CLIP_WAIT_SEC = 180;
 
 const AUTO_STAGES: VideoStage[] = ["researching", "writing", "producing", "animating", "editing", "rendering", "polishing", "seo", "publishing"];
 const MAX_STAGE_LOG = 60;
@@ -850,17 +854,18 @@ export class VideoService extends EventEmitter {
 
   /**
    * One reference portrait per character, attached to every scene picture
-   * they appear in: drawn like the episode pictures (Gemini web, else Muse).
+   * they appear in: drawn like the episode pictures.
    */
   async makePortraits(id: string): Promise<Series> {
     const s = this.needSeries(id);
-    if (!this.geminiWebReady() && !this.deps.muse?.media) throw new UserError("Vẽ ảnh nhân vật cần Gemini (VIDEO_COLLAB_IMAGES=iphone hoặc gemini-web) hoặc Muse thật (MUSE_PROVIDER=real).");
+    if (!this.deps.geminiWeb && !this.deps.muse?.media) throw new UserError("Vẽ ảnh nhân vật cần Gemini (VIDEO_COLLAB_IMAGES=iphone hoặc gemini-web) hoặc Muse thật (MUSE_PROVIDER=real).");
     if (this.busySeries.has(id)) throw new UserError("Đang tạo ảnh nhân vật cho phim này.");
     this.busySeries.add(id);
     this.emit("change");
     const out: Out = { dir: this.seriesDir(id), log: (text) => console.warn(`[${s.title}] ${text}`) };
     try {
       await mkdir(out.dir, { recursive: true });
+      if (s.characters.some((c) => !c.refImage)) await this.checkDrawer();
       for (const c of s.characters) {
         if (c.refImage && (await exists(path.join(out.dir, c.refImage)))) continue;
         const prompt = `Tạo đúng 1 ảnh tham chiếu nhân vật, tỉ lệ 9:16.\nNhân vật ${c.name}: ${c.look}.\nChính diện, từ đầu đến hông, nét mặt bình thường, nền sáng trơn.\nPhong cách: ${s.style}.\nKhông có chữ, số, chữ ký hay watermark trong ảnh. Không hỏi lại, tạo luôn.`;
@@ -2292,70 +2297,61 @@ export class VideoService extends EventEmitter {
     };
   }
 
-  private geminiWebPausedUntil = 0;
-  private geminiWebReady(): boolean {
-    return Boolean(this.deps.geminiWeb) && Date.now() >= this.geminiWebPausedUntil;
-  }
-
   private outOf(job: JobWithSource): Out {
     return { dir: this.jobDir(job.id), log: (text) => this.log(job, text) };
   }
 
-  /** An AI-collab picture: Gemini (iPhone app or gemini.google.com) in the strong model, else (or when it fails) Muse. */
+  /** An AI-collab picture: the Gemini drawer (iPhone app or gemini.google.com) when one is set, else Muse. */
   private collabImage(job: JobWithSource, prompt: string, signal: AbortSignal, refs: string[]): Promise<string> {
     return this.drawPicture(this.outOf(job), prompt, signal, refs, (ok, sec) =>
       addWebImage(job, { ok, sec, promptChars: prompt.length, refs: refs.length, imageTokens: this.deps.geminiWebImageTokens ?? 1290, via: this.deps.geminiWeb?.name }),
     );
   }
 
-  /** `onWeb`: each try on the Gemini drawer (web or iPhone), drawn or not, and how long it took. */
+  private drawerDown(e: Error): DrawerDown {
+    const who = this.deps.geminiWeb!.name;
+    const fix = e.name === "GeminiWebSignedOut" ? "Gemini web chưa đăng nhập (phiên Google trong profile đã mất): tắt dashboard, chạy `npm run gemini-web:login`, đăng nhập lại rồi bật lại dashboard" : `${who} không dùng được: ${e.message.slice(0, 300)}`;
+    return new DrawerDown(`${fix}. Đã ngưng vẽ ảnh, Muse không vẽ thay — xử lý xong bấm Chạy lại, ảnh đã vẽ được giữ nguyên.`);
+  }
+
+  /** Asks the drawer whether it can run at all, before a batch of pictures is sent to it. */
+  private async checkDrawer(): Promise<void> {
+    try {
+      await this.deps.geminiWeb?.check?.();
+    } catch (e) {
+      throw this.drawerDown(e as Error);
+    }
+  }
+
+  /**
+   * With a Gemini drawer set, only it draws: a picture that fails every try
+   * fails its scene, and a drawer that can't run stops the stage (`DrawerDown`).
+   * `onWeb`: each try on the drawer, drawn or not, and how long it took.
+   */
   private async drawPicture(out: Out, prompt: string, signal: AbortSignal, refs: string[], onWeb?: (ok: boolean, sec: number) => void): Promise<string> {
     const id = hash(prompt, String(Date.now()));
-    if (this.geminiWebReady()) {
-      const who = this.deps.geminiWeb!.name;
-      const tries = Math.max(1, this.deps.geminiWebAttempts ?? 5);
-      for (let n = 1; n <= tries; n++) {
-        const t0 = Date.now();
-        try {
-          const file = await this.deps.geminiWeb!.draw(prompt, out.dir, `gw-img-${id}`, refs, signal);
-          onWeb?.(true, (Date.now() - t0) / 1000);
-          return file;
-        } catch (e) {
-          if (signal.aborted) throw e;
-          onWeb?.(false, (Date.now() - t0) / 1000);
-          const why = (e as Error).message.slice(0, 200);
-          const name = (e as Error).name;
-          if (name === "GeminiWebSignedOut" || name === "DrawerUnavailable") {
-            // Signed out / the iPhone can't run: every further try fails the same way. Say what to do, once, and let Muse draw.
-            const min = this.deps.geminiWebPauseMin ?? 30;
-            if (this.geminiWebReady()) {
-              out.log(
-                name === "GeminiWebSignedOut"
-                  ? `⚠ Gemini web chưa đăng nhập (phiên Google trong profile đã mất) — Muse vẽ thay. Tắt dashboard, chạy \`npm run gemini-web:login\`, đăng nhập lại rồi bật lại dashboard. Bỏ qua Gemini web ${min} phút.`
-                  : `⚠ ${who} không dùng được: ${why} — Muse vẽ thay; bỏ qua ${who} ${min} phút.`,
-              );
-            }
-            this.geminiWebPausedUntil = Date.now() + min * 60_000;
-            break;
-          }
-          // Another scene already gave up on the drawer (scenes draw side by side): stop here too.
-          if (n < tries && !this.geminiWebReady()) {
-            out.log(`⚠ ${who} lỗi lần ${n}/${tries}: ${why} — ${who} đang tạm bỏ qua, Muse vẽ thay.`);
-            break;
-          }
-          if (n < tries) {
-            const wait = (this.deps.geminiWebRetrySec ?? 10) * n;
-            out.log(`⚠ ${who} lỗi lần ${n}/${tries}: ${why} — vẽ lại sau ${wait} giây.`);
-            await sleep(wait * 1000, signal);
-            continue;
-          }
-          const min = this.deps.geminiWebPauseMin ?? 30;
-          this.geminiWebPausedUntil = Date.now() + min * 60_000;
-          out.log(`⚠ ${who} lỗi ${tries} lần liên tiếp (lần cuối: ${why}) — Muse vẽ thay; bỏ qua ${who} ${min} phút.`);
-        }
+    const drawer = this.deps.geminiWeb;
+    if (!drawer) return this.museFile(out, "image", prompt, `muse-img-${id}`, signal, refs);
+    const tries = Math.max(1, this.deps.geminiWebAttempts ?? 5);
+    for (let n = 1; ; n++) {
+      const t0 = Date.now();
+      try {
+        const file = await drawer.draw(prompt, out.dir, `gw-img-${id}`, refs, signal);
+        onWeb?.(true, (Date.now() - t0) / 1000);
+        return file;
+      } catch (e) {
+        if (signal.aborted) throw e;
+        onWeb?.(false, (Date.now() - t0) / 1000);
+        const { name, message } = e as Error;
+        // Every further try, on any scene, would fail the same way.
+        if (name === "GeminiWebSignedOut" || name === "DrawerUnavailable") throw this.drawerDown(e as Error);
+        const why = message.slice(0, 200);
+        if (n >= tries) throw new Error(`${drawer.name} lỗi ${tries} lần liên tiếp (lần cuối: ${why}).`);
+        const wait = (this.deps.geminiWebRetrySec ?? 10) * n;
+        out.log(`⚠ ${drawer.name} lỗi lần ${n}/${tries}: ${why} — vẽ lại sau ${wait} giây.`);
+        await sleep(wait * 1000, signal);
       }
     }
-    return this.museFile(out, "image", prompt, `muse-img-${id}`, signal, refs);
   }
 
   /** Asks Muse for one image or video and moves it into the job folder under a name made from what produced it. */
@@ -2367,17 +2363,21 @@ export class VideoService extends EventEmitter {
     await mkdir(tmp, { recursive: true });
     try {
       const files = (Array.isArray(attach) ? attach : attach ? [attach] : []).filter(Boolean);
-      let res = await this.deps.muse!.media!(prompt, { dir: tmp, files: files.length ? files : undefined, signal, want: kind });
+      const timeoutSec = kind === "video" ? CLIP_WAIT_SEC : undefined;
+      let res = await this.deps.muse!.media!(prompt, { dir: tmp, files: files.length ? files : undefined, signal, want: kind, timeoutSec });
       // Muse sometimes answers in words (repeating the request) instead of making the file: ask once more.
       if (!res.files.some((f) => f.kind === kind) && !signal.aborted) {
         out.log(`Muse trả lời bằng chữ thay vì ${kind === "image" ? "ảnh" : "video"} — gửi lại một lần.`);
-        res = await this.deps.muse!.media!(`${prompt}\nChỉ cần trả về ${kind === "image" ? "ảnh" : "video"}, không trả lời bằng chữ.`, { dir: tmp, files: files.length ? files : undefined, signal, want: kind });
+        res = await this.deps.muse!.media!(`${prompt}\nChỉ cần trả về ${kind === "image" ? "ảnh" : "video"}, không trả lời bằng chữ.`, { dir: tmp, files: files.length ? files : undefined, signal, want: kind, timeoutSec });
       }
       const pick = res.files.find((f) => f.kind === kind);
       if (!pick) throw new Error(`Muse không trả về ${kind === "image" ? "ảnh" : "video"}. Muse trả lời: ${res.reply.slice(0, 300) || "(trống)"}`);
       const name = `${baseName}.${pick.ext}`;
       await rename(pick.path, path.join(dir, name));
       return name;
+    } catch (e) {
+      if ((e as Error).name !== "MuseVideoBlocked") throw e;
+      throw new DrawerDown(`Muse không làm được video — mọi tài khoản đều báo: "${(e as Error).message}". Đã ngưng làm clip; xử lý xong bấm Chạy lại, clip đã làm được giữ nguyên.`);
     } finally {
       await rm(tmp, { recursive: true, force: true });
     }
@@ -2405,21 +2405,24 @@ export class VideoService extends EventEmitter {
    * Runs one Muse request per scene, as many at once as the pool has
    * accounts (the pool still keeps two profiles of one Muse user apart).
    * A failed scene does not stop the others; the failures are returned
-   * (1-based) so each can be retried on its own.
+   * (1-based) so each can be retried on its own. Only a drawer that can't
+   * run stops them all: no new scene starts, and the error is thrown.
    */
   private async eachMuse(job: JobWithSource, scenes: number[], signal: AbortSignal, run: (i: number) => Promise<void>): Promise<{ scene: number; error: string }[]> {
     const limit = Math.max(1, Math.min(this.deps.muse?.parallel ?? 1, scenes.length));
     if (limit > 1) this.log(job, `Gửi Muse ${limit} cảnh cùng lúc (${this.deps.muse?.parallel} tài khoản).`);
     let next = 0;
     const errors: { scene: number; error: string }[] = [];
+    let down: DrawerDown | undefined;
     job.work = { done: 0, total: scenes.length };
     const worker = async () => {
-      while (next < scenes.length && !signal.aborted) {
+      while (next < scenes.length && !signal.aborted && !down) {
         const i = scenes[next++];
         try {
           await run(i);
         } catch (err) {
           if (signal.aborted) return;
+          if (err instanceof DrawerDown) return void (down ??= err);
           errors.push({ scene: i + 1, error: (err as Error).message });
           this.log(job, `⚠ Cảnh ${i + 1} lỗi: ${(err as Error).message}`);
         }
@@ -2428,6 +2431,11 @@ export class VideoService extends EventEmitter {
       }
     };
     await Promise.all(Array.from({ length: limit }, worker));
+    if (down && !signal.aborted) {
+      // The scene list of an earlier run would sit under an error that is not about scenes.
+      job.sceneErrors = undefined;
+      throw down;
+    }
     return errors;
   }
 
@@ -2470,6 +2478,9 @@ export class VideoService extends EventEmitter {
       const old = skip(i);
       old ? kept.push(old) : asGraphic(i) ? graphics.push(i) : missing.push(i);
     }
+    // No use writing requests for a drawer that can't run: stop before the first picture.
+    if (missing.length) await this.checkDrawer();
+    if (signal.aborted) return;
     // A series keeps its art style, and its characters are the cast from the start (their portraits are the references).
     if (series) {
       state.style ||= series.style;
@@ -2522,7 +2533,7 @@ export class VideoService extends EventEmitter {
         const file = portrait ?? (at >= 0 && at !== i && state.scenes[at].image ? path.join(dir, state.scenes[at].image!) : undefined);
         if (file && (await exists(file))) refs.push({ item, file, from: portrait ? "ảnh nhân vật" : `ảnh cảnh ${at + 1}` });
       }
-      this.log(job, `${this.geminiWebReady() ? `Gemini ${this.deps.geminiWeb!.mode}` : "Muse"} vẽ ảnh cảnh ${i + 1}${refs.length ? ` (giữ đúng ${refs.map((r) => `${r.item.id} theo ${r.from}`).join(", ")})` : ""}…`);
+      this.log(job, `${this.deps.geminiWeb ? `Gemini ${this.deps.geminiWeb.mode}` : "Muse"} vẽ ảnh cảnh ${i + 1}${refs.length ? ` (giữ đúng ${refs.map((r) => `${r.item.id} theo ${r.from}`).join(", ")})` : ""}…`);
       // An edit sends the current picture first, with the note; everything else in it stays.
       const old = sc.redoEdit && sc.redo && sc.image && (await exists(path.join(dir, sc.image))) ? path.join(dir, sc.image) : undefined;
       const request = old ? `${sc.request}\nĐây là bản sửa ảnh đính kèm thứ nhất: ${sc.redo}. Giữ nguyên bố cục, góc máy, ánh sáng, nhân vật, đồ vật và mọi chi tiết khác; chỉ đổi đúng chỗ được yêu cầu.` : sc.request!;
@@ -2547,10 +2558,15 @@ export class VideoService extends EventEmitter {
       this.log(job, `Xong ảnh cảnh ${i + 1} (${++drawn}/${missing.length}).`);
       await this.save();
     };
-    const drawErrors = [...(await this.eachMuse(job, missing.filter(isAnchor), signal, draw))];
-    if (signal.aborted) return;
-    drawErrors.push(...(await this.eachMuse(job, missing.filter((i) => !isAnchor(i)), signal, draw)));
-    await building;
+    const drawErrors: { scene: number; error: string }[] = [];
+    try {
+      drawErrors.push(...(await this.eachMuse(job, missing.filter(isAnchor), signal, draw)));
+      if (signal.aborted) return;
+      drawErrors.push(...(await this.eachMuse(job, missing.filter((i) => !isAnchor(i)), signal, draw)));
+    } finally {
+      // Also when the drawer stopped the stage: the diagrams being built must not go on under a video that reads "failed".
+      await building;
+    }
     if (signal.aborted) return;
     this.failScenes(job, [...kept, ...drawErrors, ...graphicErrors]);
     job.scenes = voiced.map((v, i) => {

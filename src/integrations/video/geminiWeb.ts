@@ -10,6 +10,8 @@ export interface GeminiWebImages {
   readonly mode: string;
   /** Draws one picture into `dir` and returns its file name (`baseName` + the downloaded extension). */
   draw(prompt: string, dir: string, baseName: string, refs: string[], signal?: AbortSignal): Promise<string>;
+  /** Throws when the drawer can't run at all (device gone, agent down); absent = nothing to ask before drawing. */
+  check?(): Promise<void>;
   close(): Promise<void>;
 }
 

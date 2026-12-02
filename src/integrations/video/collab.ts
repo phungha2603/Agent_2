@@ -1,5 +1,5 @@
 import type { Agent } from "../../types.js";
-import { AGE_RULE_VI, MOTION_REALISM, MOTION_SIMPLE, REALISM_AVOID, REALISM_GUIDE, REALISM_STYLE_VI, SINGLE_FRAME_VI } from "./realism.js";
+import { looksBlock, AGE_RULE_VI, MOTION_REALISM, MOTION_SIMPLE, REALISM_AVOID, REALISM_GUIDE, REALISM_STYLE_VI, SINGLE_FRAME_VI } from "./realism.js";
 import { SHOT_SEC, autoShots, normalizeShots } from "./shots.js";
 import { briefControls, referenceBlock } from "./brief.js";
 import { ONE_SUBJECT_VI, bibleText, lengthOf, extractJson, parseScript, researchPrompt, scriptPrompt } from "./script.js";
@@ -148,6 +148,9 @@ export const approved = (text: string) => lastMarker(text, /VERDICT:\s*\**\s*(AP
 
 const BRIEF_MARK = "=== BẢN NGHIÊN CỨU ===";
 
+/** A review without its optional craft suggestions: only the required changes bind the other writers. */
+export const requiredOf = (review: string) => review.split(/^\s*\**GỢI Ý:?/im)[0].trim();
+
 /** The brief part of Claude's revision (it answers Gemini's notes first). */
 export function splitRevision(reply: string): { answer: string; brief: string } {
   const at = reply.indexOf(BRIEF_MARK);
@@ -268,9 +271,9 @@ ${brief}
 --- Kịch bản (JSON) ---
 ${JSON.stringify(script)}
 
-Góp ý bằng tiếng Việt, đánh số, chỉ những điều đáng sửa: câu mở có vào thẳng điểm chạm trong 3 giây không (tối đa 14 từ: câu hỏi ngược đời, con số bất ngờ hoặc hiểu lầm quen thuộc; không chào hỏi, không giới thiệu chủ đề); lời đọc có giống người đang nói chuyện thật không (câu ngắn, gọi người xem là "bạn", ví dụ đời sống trước định nghĩa, không cụm sáo rỗng); cứ 3–5 giây có điều gì mới hoặc đổi nhịp không; cảnh cuối có khép lại bằng một câu ngắn trả lời câu hỏi mở đầu không (lời dặn, lưu ý an toàn phải đứng trước, không được là câu cuối); nhịp giữa các cảnh; mỗi cảnh có một hình cụ thể vẽ được không ("visual"); ${ONE_SUBJECT_VI}; độ dài; có câu nào nói khác hoặc nói quá bản nghiên cứu không. Không viết lại cả kịch bản.
-Luật hình ảnh (không được đòi làm ngược): "visual" không bao giờ có chữ, số, vạch số đọc được hay logo — ảnh AI vẽ sai chữ và bước dò chữ sẽ loại ảnh đó. Con số mà lời đọc nhắc tới nằm ở "onScreenText", không nằm trong hình; mặt đồng hồ, biển, màn hình phải quay đi hoặc mờ.
-${reviewerNotes ? `--- Quyết định của Claude, người duyệt cuối (đã có hiệu lực) ---\n${reviewerNotes.slice(0, 4000)}\nKhông góp ý đòi làm ngược các điểm này. Kịch bản đã làm theo chúng là đúng; chỉ góp ý điều khác.\n` : ""}
+Góp ý bằng tiếng Việt, đánh số, chỉ những điều đáng sửa: câu mở có cho người xem lý do ở lại trong khoảng 3 giây không (ngắn, không chào hỏi, không giới thiệu chủ đề; kiểu mở nào hợp chủ đề cũng được); lời đọc có giống người đang nói chuyện thật không (câu ngắn, gọi người xem là "bạn", ví dụ đời sống trước định nghĩa, không cụm sáo rỗng); cứ 3–5 giây có điều gì mới hoặc đổi nhịp không; câu cuối có đọng lại không — thường là khép lại câu hỏi mở đầu (lời dặn, lưu ý an toàn phải đứng trước, không được là câu cuối); nhịp giữa các cảnh; mỗi cảnh có một hình cụ thể vẽ được không ("visual"); ${ONE_SUBJECT_VI}; độ dài; có câu nào nói khác hoặc nói quá bản nghiên cứu không. Không viết lại cả kịch bản.
+Luật hình ảnh (không được đòi làm ngược): "visual" không bao giờ có chữ, số hay vạch số đọc được — ảnh AI vẽ sai chữ và bước dò chữ sẽ loại ảnh đó. Con số mà lời đọc nhắc tới nằm ở "onScreenText", không nằm trong hình; mặt đồng hồ, biển, màn hình phải quay đi hoặc mờ.
+${reviewerNotes ? `--- Quyết định của Claude, người duyệt cuối (đã có hiệu lực) ---\n${requiredOf(reviewerNotes).slice(0, 4000)}\nKhông góp ý đòi làm ngược các điểm này. Kịch bản đã làm theo chúng là đúng; chỉ góp ý điều khác.\n` : ""}
 Nếu không còn gì quan trọng cần sửa, nói một câu.
 Dòng cuối cùng phải đúng là AGREE: YES (kịch bản dùng được) hoặc AGREE: NO.`;
 }
@@ -285,12 +288,13 @@ ${brief}
 --- Script (JSON) ---
 ${JSON.stringify(script)}
 
-Approve only when: every claim matches the brief (no new facts, uncertainty kept), the hook lands in the first 3 seconds (first line ≤ 14 words, no greeting), the lines sound spoken (short sentences, no filler phrases), something changes every 3–5 seconds, the last line closes the loop on the opening question (cautions and tips come before it, never last), the hook comes first${job.hook && job.hook !== "auto" ? " in the opening the owner chose" : ""}, the words fit the audience, the Vietnamese reads naturally aloud, the length fits, each "visual" is one concrete picture without text, every scene is about one concrete thing and its "visual" shows that thing (a scene whose lines move to another vehicle, part or place must be split), and the title does not promise more than the video delivers.
-If not, list the required changes in Vietnamese, numbered.
+Two tiers. REJECT only for what would make the video wrong or unusable: a claim that does not match the brief (a new fact, uncertainty dropped), something misleading or unsafe, a title that promises more than the video delivers, a "visual" that cannot be drawn as one picture or needs text in it, a scene whose lines are about one thing while its picture shows another (a scene whose lines move to another vehicle, part or place must be split), a length far from the target, Vietnamese that reads wrong aloud${job.hook && job.hook !== "auto" ? ", an opening that is not the kind the owner chose" : ""}.
+Everything else is craft, and a matter of judgement rather than a checklist — does the opening give a reason to stay within about 3 seconds (no greeting), do the lines sound like someone talking, does the pace hold, do the words fit the audience, does the ending stay with the viewer (most often it closes the loop on the opening; cautions and tips come before the last line). A script can break a rule of thumb and still be good: judge the result, not the rule. Craft alone is never a reason to reject.
+When you reject: list the required changes in Vietnamese, numbered, blocking ones only. With either verdict you may add, under "GỢI Ý:", up to 4 craft suggestions the retention editor can take or leave.
 The last line must be exactly VERDICT: APPROVE or VERDICT: REJECT.`;
 }
 
-const PICTURE_RULE = `Luật hình ảnh (không được đòi làm ngược): "visual" không bao giờ có chữ, số đọc được hay logo — ảnh AI vẽ sai chữ và bước dò chữ sẽ loại ảnh đó.`;
+const PICTURE_RULE = `Luật hình ảnh (không được đòi làm ngược): "visual" không bao giờ có chữ hay số đọc được — ảnh AI vẽ sai chữ và bước dò chữ sẽ loại ảnh đó.`;
 
 function episodeCritiquePrompt(job: VideoJob, series: Series, outline: string, script: Script, reviewerNotes?: string): string {
   return `SCRIPT CRITIQUE: Bạn là biên kịch thứ hai của phim hoạt hình dài tập "${series.title}". Gemini viết kịch bản tập ${job.episode} dưới đây từ dàn ý.
@@ -304,7 +308,7 @@ ${JSON.stringify(script)}
 
 Góp ý bằng tiếng Việt, đánh số, chỉ những điều đáng sửa: cảnh đầu có vào thẳng câu hỏi hoặc xung đột trong 3 giây không (không chào hỏi); lời thoại có đúng tính cách từng nhân vật và nghe như người thật nói không; mỗi lời có đúng người nói (narrator hoặc tên nhân vật trong bộ khung); có bám dàn ý và liền mạch với các tập trước không; nhịp giữa các cảnh; mỗi cảnh có một khung hình cụ thể vẽ được không ("visual"); ${ONE_SUBJECT_VI}; độ dài. Không viết lại cả kịch bản.
 ${PICTURE_RULE}
-${reviewerNotes ? `--- Quyết định của Claude, người duyệt cuối (đã có hiệu lực) ---\n${reviewerNotes.slice(0, 4000)}\nKhông góp ý đòi làm ngược các điểm này.\n` : ""}
+${reviewerNotes ? `--- Quyết định của Claude, người duyệt cuối (đã có hiệu lực) ---\n${requiredOf(reviewerNotes).slice(0, 4000)}\nKhông góp ý đòi làm ngược các điểm này.\n` : ""}
 Nếu không còn gì quan trọng cần sửa, nói một câu.
 Dòng cuối cùng phải đúng là AGREE: YES (kịch bản dùng được) hoặc AGREE: NO.`;
 }
@@ -319,8 +323,9 @@ ${outline}
 --- Script (JSON) ---
 ${JSON.stringify(script)}
 
-Approve only when: the episode follows the outline and stays true to the bible (characters, their personalities, the world), the first scene opens on the question or conflict within 3 seconds, every line has a valid speaker and sounds like that character, the Vietnamese reads naturally aloud, the pacing works, the length fits, each "visual" is one concrete frame without text, every scene is about one concrete thing or moment and its "visual" shows it (a scene whose lines move to another thing or place must be split), the summary says what happened, and the title does not promise more than the episode delivers.
-If not, list the required changes in Vietnamese, numbered.
+Two tiers. REJECT only for what would make the episode wrong or unusable: it leaves the outline or contradicts the bible (characters, their personalities, the world, what already happened), a line has no valid speaker, a "visual" cannot be drawn as one frame or needs text in it, a scene whose lines are about one thing or moment while its frame shows another (a scene whose lines move to another thing or place must be split), a length far from the target, Vietnamese that reads wrong aloud, a summary that does not say what happened, a title that promises more than the episode delivers.
+Everything else is craft, a matter of judgement rather than a checklist — does the first scene open on the question or conflict within about 3 seconds, does each line sound like that character, does the pacing work. Craft alone is never a reason to reject.
+When you reject: list the required changes in Vietnamese, numbered, blocking ones only. With either verdict you may add, under "GỢI Ý:", up to 4 craft suggestions.
 The last line must be exactly VERDICT: APPROVE or VERDICT: REJECT.`;
 }
 
@@ -435,6 +440,7 @@ Each request is written in natural Vietnamese (Muse reads Vietnamese; the owner 
 Every picture shows something happening that a clip can carry on: steam or smoke rising, liquid pouring or bubbling, a hand doing something, a person moving, leaves in wind — never an object just standing on a counter or an empty landscape. The scene that states the video's main takeaway needs this most.
 The thing the narration names (a rubber gasket, beef tendon, a valve) is the clear main subject: large in frame, sharp, recognisable at a glance on a phone — not a vague close-up of a surface. It is the thing THIS scene's narration names, never the one from the scene before: when the narration says "ô tô số tự động" the picture shows a car, not the scooter of the previous scene.
 ${REALISM_GUIDE}
+${looksBlock(job.id)}
 ${style ? "" : `Also give "style", in Vietnamese: one photographic look shared by every scene (camera, light character, colour), e.g. "${REALISM_STYLE_VI}". Never an illustration or 3D-render style.\n`}Answer with exactly one \`\`\`json block:
 {${style ? "" : '"style": "...", '}"cast": [{"id": "quat", "what": "..."}], "scenes": [{"scene": 1, "uses": ["quat"], "request": "..."}]}`;
 }
@@ -455,7 +461,7 @@ Each request is natural Vietnamese (the owner reviews these requests): the setti
 The frame shows the thing or moment THIS scene's lines are about, never the one from the scene before.
 Each request is ONE single frame from one camera position. Describe only what IS in it, in positive terms — an image model draws the words it reads, so never list what to avoid. A machine or object is shown in its real shape with its parts where they really sit; a vehicle that is moving has its rider or driver in the frame.
 People and hands that are not a listed character: healthy adults of about 25–40 with smooth, healthy skin unless the lines are about someone older or younger — state the age.
-No readable text, numbers, letters or logos anywhere in the frame.
+No readable text, numbers or letters anywhere in the frame.
 Answer with exactly one \`\`\`json block:
 {"cast": [{"id": "...", "what": "..."}], "scenes": [{"scene": 1, "uses": ["..."], "request": "..."}]}`;
 }
@@ -527,10 +533,10 @@ export async function motionRequests(job: VideoJob, brief: string, script: Scrip
 export const museImagePrompt = (request: string, style: string | undefined, format: VideoFormat, refs: CastItem[] = [], realism = true) =>
   `Tạo đúng 1 ảnh, tỉ lệ ${ASPECT[format]}.\n${request}\n${style ? `Phong cách ảnh: ${style}.\n` : ""}${
     refs.length ? `Ảnh đính kèm là ảnh tham chiếu của: ${refs.map((r) => r.what).join("; ")}. Giữ đúng hình dạng, màu sắc, chi tiết và độ cũ của chúng như trong ảnh đính kèm; chỉ bố cục, góc máy và bối cảnh theo yêu cầu ở trên. Không chép nguyên ảnh đính kèm.\n` : ""
-  }${realism ? REALISM_AVOID : SINGLE_FRAME_VI}\n${AGE_RULE_VI}\nKhông có chữ đọc được, số, logo hay watermark trong ảnh. Không hỏi lại, tạo luôn.`;
+  }${realism ? REALISM_AVOID : SINGLE_FRAME_VI}\n${AGE_RULE_VI}\nKhông có chữ đọc được, số hay watermark trong ảnh. Không hỏi lại, tạo luôn.`;
 
 export const museClipPrompt = (request: string, format: VideoFormat) =>
-  `Tạo 1 video ${CLIP_SEC} giây, tỉ lệ ${ASPECT[format]}, từ ảnh đính kèm. Giữ nguyên bố cục, màu và các vật trong ảnh.\nChuyển động: ${request}\n${MOTION_REALISM}\nKhông chữ, không logo, không nhạc, không lời thoại. Không hỏi lại, tạo luôn.`;
+  `Tạo 1 video ${CLIP_SEC} giây, tỉ lệ ${ASPECT[format]}, từ ảnh đính kèm. Giữ nguyên bố cục, màu và các vật trong ảnh.\nChuyển động: ${request}\n${MOTION_REALISM}\nKhông thêm chữ, không nhạc, không lời thoại. Không hỏi lại, tạo luôn.`;
 
 // ---------------- the cut: Claude ----------------
 
@@ -542,13 +548,13 @@ const PLAN_FIELDS = `For each scene choose:
   Mix wide, medium and close like several cameras. "cut": "punch" on a shot makes a quick zoom-in cut onto a detail; "cut": "cut" a plain cut.
 - transition into this scene: "cut" (default — a straight cut; scene 1 is always "cut" so the first frame is a picture) or "zoom" (the new picture settles in from slightly closer; for diving into a detail or a clear turn of topic, at most a few times per video). There is no crossfade or slide: two pictures blended over each other look auto-edited.
 - captionPosition: "bottom", or "top" when the subject or the busy part of the picture is at the bottom.
-- onScreenText: the key takeaway on one line in a small card at the top of the frame: at most 5 Vietnamese words and ~28 characters (symbols like = → · do not count as words) — a key number with its unit or a key term — or "" for none. Keep the writer's when it is good. Scene 1 always has one, shown from second 0.
-- textAt: seconds after the scene starts when onScreenText appears — when the narration says it (it stays ~4 s); scene 1: 0.
+- onScreenText: a small one-line card at the top of the frame, at most 5 Vietnamese words and ~28 characters (symbols like = → · do not count as words). It is optional and most scenes have "": a card on every scene reads as a template and pulls the eye off the picture. Use one only where the viewer gains from seeing it written — a number with its unit, a term they must remember, the video's main takeaway — typically two to four in a short video. Scene 1 may have one (shown from second 0) or none.
+- textAt: seconds after the scene starts when onScreenText appears — when the narration says it (it stays ~3 s; keep the picture on one shot while it is up); scene 1: 0.
 - emphasis: 0–2 words or short phrases copied exactly from the narration that the captions show in the accent colour — only a number with its unit or the key term, never more than one in a sentence.
-- key: true on exactly one scene — the one whose onScreenText states the video's main takeaway (usually where the answer to the opening question is said). Its card stays up longer (same place and size as the others). Give that scene a picture with movement, not a still object.
+- key: true on at most one scene — the one whose onScreenText states the video's main takeaway (usually where the answer to the opening question is said). Its card stays up longer (same place and size as the others). Give that scene a picture with movement, not a still object.
 - ambience: the sound of the place this scene shows, as a short ENGLISH keyword of 1–3 plain words the sound library is searched with ("wind", "street traffic", "rain", "kitchen", "workshop", "sizzle"), or "" for a scene with no place (a diagram) — a silent picture under a voice is what makes a video feel generated. Consecutive scenes in one place keep the same ambience.
 - sounds: 0–2 sounds of things that visibly happen in the picture, each {"at": seconds into the scene when it happens, "sound": ENGLISH keyword of 1–3 plain words ("brake squeal", "engine start", "pop", "whoosh", "water pour")}. Only what the picture shows making a sound, at the moment it shows it; never a sound for its own sake, never over the hook's first line. [] for none.
-Something must change every 3–5 seconds across the video: a cut, a new framing, on-screen text.
+Pace: the picture changes with the narration's phrases, not ahead of them — a viewer reads the captions and needs the shot to last as long as the phrase. A new framing every 3–5 seconds is enough.
 And the thumbnail: the scene with the strongest picture, and at most 5 Vietnamese words that are not the title.
 Answer with exactly one \`\`\`json block:
 {"scenes": [{"scene": 1, "shots": [{"sec": 2.5, "source": "clip", "clip": 0, "from": 0, "rate": 1}, {"sec": 2.2, "source": "still", "zoom": 1.4, "focus": {"x": 50, "y": 40}, "cut": "punch"}], "transition": "cut", "captionPosition": "bottom", "onScreenText": "", "textAt": 0, "emphasis": [], "key": false, "ambience": "street traffic", "sounds": [{"at": 1.4, "sound": "brake squeal"}]}], "thumbnail": {"scene": 1, "text": "..."}}`;

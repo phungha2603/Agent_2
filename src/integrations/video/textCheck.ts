@@ -24,11 +24,12 @@ export interface TextVerdict {
 /** `narration`: what is said over the picture; given, the check also says whether the picture shows the thing it names. */
 export type TextCheck = (imagePath: string, narration?: string) => Promise<TextVerdict>;
 
-export const TEXT_CHECK_PROMPT = `Look at this picture closely. It must contain no text at all. Is there any visible text, letter, digit, number, label, caption, sign lettering, logo, watermark, or letter-like scribble (fake or garbled writing counts)?
+export const TEXT_CHECK_PROMPT = `Look at this picture closely, the way a viewer sees it full-screen on a phone. It must show no writing a viewer would notice: any text, letter, digit, number, label, caption, sign lettering or letter-like scribble (fake or garbled writing counts) that is sharp enough to make out, sits on or near the main subject, or is large in the frame. A watermark or generator's mark laid over the picture counts wherever it is, also small in a corner. A maker's logo on an object counts only when it is drawn wrong (garbled, half-formed) or fills much of the frame; a small, correctly drawn mark sitting naturally on a product is fine.
+Do not count what nobody could read or would look at: a far, out-of-focus shop sign that is only a blur of colour, the soft smear on a paper or screen turned away in the background, texture that merely resembles marks. When in doubt whether a viewer would notice it, count it.
 Answer with exactly one JSON object and nothing else:
 {"text": true or false, "garbled": true or false, "what": "in Vietnamese, under 25 words: what text you see and where, or empty", "boxes": [[ymin, xmin, ymax, xmax], ...], "split": true or false}
 "split": true when the picture is not one single photograph: a split screen, a collage, a grid, two or more panels or frames side by side or stacked, a picture inside a picture.
-"boxes": one tight box around each piece of text, digits or logo, as integers 0–1000 relative to the image height (y) and width (x); [] when there is none.`;
+"boxes": one tight box around each piece of text, digits, watermark or wrong logo you counted, as integers 0–1000 relative to the image height (y) and width (x); [] when there is none.`;
 
 /** Added to the text check when the scene's narration is known. */
 export const matchQuestion = (narration: string) => `

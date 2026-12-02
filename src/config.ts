@@ -360,7 +360,6 @@ export function buildVideoDeps(muse?: MuseAgent): VideoDeps {
     aiFixModels: { review: process.env.VIDEO_AIFIX_REVIEW_MODEL || "gemini-4-hydrogen-medium", propose: process.env.VIDEO_AIFIX_MODEL || "gemini-4-neon-high" },
     geminiWeb: geminiWebImages(),
     geminiWebAttempts: num("GEMINI_WEB_ATTEMPTS", 5),
-    geminiWebPauseMin: num("GEMINI_WEB_PAUSE_MIN", 30),
     geminiWebImageTokens: num("GEMINI_WEB_IMAGE_TOKENS", 1290),
     claude,
     tts,

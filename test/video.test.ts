@@ -653,7 +653,7 @@ describe("Auto Video: less AI-looking, more gripping", () => {
     const text = issues.map((i) => `${i.scene}:${i.text}`).join("\n");
     expect(text).toContain("1:Câu mở đầu dài");
     expect(text).toContain("1:Cảnh 1 chào hỏi");
-    expect(text).toContain("1:Cảnh 1 chưa có chữ nhấn");
+    expect(text).not.toContain("chưa có chữ nhấn"); // a text card is optional, also on scene 1
     expect(text).toContain('2:Cụm sáo rỗng: "vô cùng quan trọng"');
     expect(text).toContain("2:Câu dài");
   });
@@ -759,9 +759,9 @@ describe("Auto Video: less AI-looking, more gripping", () => {
 
   it("cuts an unplanned scene into short shots: clip windows at natural speed between crops", async () => {
     const { autoShots } = await import("../src/integrations/video/shots.js");
-    const shots = autoShots({ audio: "", image: "a.png", durationSec: 11, captions: [], clips: [{ file: "c.mp4", sec: 10 }] }, "short");
-    expect(shots.reduce((n, x) => n + x.sec, 0)).toBeCloseTo(11, 2);
-    expect(shots.every((x) => x.sec >= 2 && x.sec <= 4)).toBe(true);
+    const shots = autoShots({ audio: "", image: "a.png", durationSec: 15, captions: [], clips: [{ file: "c.mp4", sec: 10 }] }, "short");
+    expect(shots.reduce((n, x) => n + x.sec, 0)).toBeCloseTo(15, 2);
+    expect(shots.every((x) => x.sec >= 2.5 && x.sec <= 4.55)).toBe(true);
     expect(shots.some((x) => x.source === "clip") && shots.some((x) => x.source === "still" && (x.zoom ?? 1) > 1)).toBe(true);
     expect(shots.filter((x) => x.source === "clip").every((x) => x.rate === 1 && x.from! + x.sec <= 10)).toBe(true);
     expect(shots[0].cut).toBeUndefined();
@@ -1166,13 +1166,13 @@ describe("collab engine (Claude · Gemini · Muse)", async () => {
     const [a, b] = plan.scenes;
     expect(a).toMatchObject({ transition: "cut", textAt: 0 }); // scene 1 opens on a picture, its text from second 0
     expect(a.shots.reduce((n, x) => n + x.sec, 0)).toBeCloseTo(6, 2);
-    // The 0.4 s flash was folded into the shot before, which then ran past 3.5 s and was split.
-    expect(a.shots).toHaveLength(3);
-    expect(a.shots.every((x) => x.sec <= 3.55)).toBe(true);
+    // The 0.4 s flash was folded into the shot before.
+    expect(a.shots).toHaveLength(2);
+    expect(a.shots.every((x) => x.sec <= 4.55)).toBe(true);
     expect(a.shots[0]).toMatchObject({ source: "clip", rate: 0.9 });
     expect(a.shots[0].from! + a.shots[0].sec * 0.9).toBeLessThanOrEqual(10);
-    // No clip #5: a still, split in two (4 s is past the 3.5 s cap), the second cutting in closer.
-    expect(b.shots.map((x) => [x.source, x.sec, x.cut ?? null])).toEqual([["still", 2, null], ["still", 2, "punch"]]);
+    // No clip #5: a still, held whole (4 s is within the 4.5 s cap).
+    expect(b.shots.map((x) => [x.source, x.sec, x.cut ?? null])).toEqual([["still", 4, null]]);
     expect(plan.thumbnail).toEqual({ scene: 2, text: "Chữ dự phòng" });
   });
 
@@ -1256,7 +1256,7 @@ describe("collab engine (Claude · Gemini · Muse)", async () => {
     await until(() => job.stage === "script_review");
     expect(job.collab.claudeApproved).toBe(false);
     const polish = a.prompts.find((p) => p.startsWith("SCRIPT POLISH:"))!;
-    expect(polish).toContain("final reviewer's required changes");
+    expect(polish).toContain("final reviewer's notes, not yet done");
     expect(polish).toContain("Cảnh 3: thêm chữ 'hiện đại'");
     expect(job.scriptNotes).toContain("hiện đại");
   });
@@ -1369,7 +1369,7 @@ describe("collab engine (Claude · Gemini · Muse)", async () => {
     expect(short[0]).toMatchObject({ scene: 0, text: expect.stringContaining("Kịch bản 2 từ, mục tiêu 85–100 từ") });
   });
 
-  it("cuts on the voice's pauses and never holds a vertical shot past 3.5 s", async () => {
+  it("cuts on the voice's pauses and never holds a vertical shot past 4.5 s", async () => {
     const { normalizeShots, speechBreaks } = await import("../src/integrations/video/shots.js");
     const { captionChunks } = await import("../src/integrations/video/media.js");
     const captions = captionChunks("Tay bị đẩy lên. Vì gió hắt xuống, nên tay bổng lên ngay.", 0, 6, 5);
@@ -1379,8 +1379,21 @@ describe("collab engine (Claude · Gemini · Muse)", async () => {
     expect(normalizeShots(two(), 6, [], { format: "short", breaks: [2.6, 4.9] })[0].sec).toBe(2.6);
     expect(normalizeShots(two(), 6, [], { format: "short", breaks: [3.8] })[0].sec).toBe(3);
     const long = normalizeShots([{ sec: 8, source: "clip", clip: 0, from: 0, rate: 1 }], 8, [{ sec: 10 }], { format: "short" });
-    expect(long.map((x) => x.sec)).toEqual([2.667, 2.667, 2.666]);
-    expect(long.map((x) => x.from)).toEqual([0, 2.67, 5.33]); // the clip goes on where the last piece left it
+    expect(long.map((x) => x.sec)).toEqual([4, 4]);
+    expect(long.map((x) => x.from)).toEqual([0, 4]); // the clip goes on where the last piece left it
+  });
+
+  it("gives each video's people their own looks, and no longer bans every logo", async () => {
+    const { videoLooks } = await import("../src/integrations/video/realism.js");
+    const a = videoLooks("vid-1");
+    expect(videoLooks("vid-1")).toEqual(a);
+    expect(a.women[0]).not.toBe(a.women[1]);
+    const faces = new Set(Array.from({ length: 30 }, (_, i) => videoLooks(`vid-${i}`).women[0]));
+    expect(faces.size).toBeGreaterThan(20);
+    const { imageRequestsPrompt } = await import("../src/integrations/video/collab.js");
+    const prompt = imageRequestsPrompt({ id: "vid-1", topic: "t", format: "short" } as any, "b", { scenes: [{ lines: [{ speaker: "narrator", text: "x" }], visual: "v" }] } as any, [{ scene: 1 }]);
+    expect(prompt).toContain(a.women[0]);
+    expect(prompt).not.toContain("No brand names or logos");
   });
 
   it("splits captions into even, whole phrases without a lone word or a broken compound", async () => {
@@ -1518,7 +1531,7 @@ describe("collab engine (Claude · Gemini · Muse)", async () => {
     expect(SPOKEN_RULES).toContain("closes the loop");
     const job: any = { topic: "t", format: "short", duration: "60s" };
     const script: any = { title: "t", scenes: [] };
-    expect(scriptCritiquePrompt(job, "b", script)).toContain("cảnh cuối có khép lại");
+    expect(scriptCritiquePrompt(job, "b", script)).toContain("khép lại câu hỏi mở đầu");
     expect(scriptReviewPrompt(job, "b", script)).toContain("closes the loop");
   });
 
@@ -1654,23 +1667,18 @@ describe("collab engine (Claude · Gemini · Muse)", async () => {
     expect(job.collab.debate.map((e: any) => e.who)).toContain("muse");
   });
 
-  it("draws AI-collab pictures on Gemini web, retries a failure, and hands a picture to Muse after 5 failures in a row", async () => {
+  it("draws AI-collab pictures on Gemini web, retries a failure, and fails the scene (no Muse) after 5 failures in a row", async () => {
     const a = collabAgents();
-    const renderer: Renderer = {
-      async render(jobDir) {
-        await writeFile(path.join(jobDir, "final.mp4"), "mp4");
-        await writeFile(path.join(jobDir, "thumbnail.png"), "png");
-        return { video: path.join(jobDir, "final.mp4"), thumbnail: path.join(jobDir, "thumbnail.png") };
-      },
-    };
+    const renderer: Renderer = { async render(jobDir) { return { video: path.join(jobDir, "final.mp4"), thumbnail: path.join(jobDir, "thumbnail.png") }; } };
     let calls = 0;
-    // Scene pictures: the first fails twice then works; from the 4th call on every try fails.
+    let broken = true;
+    // The first picture fails twice then works; from the 4th call on every try fails, until the drawer is "fixed".
     const geminiWeb = {
       name: "Gemini web",
       mode: "Neon Trung bình",
       async draw(_prompt: string, dir: string, baseName: string) {
         calls++;
-        if (calls <= 2 || calls >= 4) throw new Error(`hết lượt (${calls})`);
+        if (broken && (calls <= 2 || calls >= 4)) throw new Error(`hết lượt (${calls})`);
         await writeFile(path.join(dir, `${baseName}.png`), "png");
         return `${baseName}.png`;
       },
@@ -1688,20 +1696,33 @@ describe("collab engine (Claude · Gemini · Muse)", async () => {
     const job: any = await svc.createExplainer({ topic: "Vì sao trời xanh", engine: "collab", format: "short" });
     await until(() => job.stage === "script_review");
     await svc.decideScript(job.id, "approve");
-    await until(() => job.stage === "image_review");
+    await until(() => job.stage === "failed");
     const log = job.progress.map((l: any) => l.text).join("\n");
     expect(log).toContain("Gemini web lỗi lần 1/5: hết lượt (1)");
     expect(log).toContain("Gemini web lỗi 5 lần liên tiếp");
-    // One picture from Gemini web after its retries; the rest by Muse once a picture failed 5 times in a row.
-    expect(job.scenes.filter((sc: any) => sc.image.startsWith("gw-img-"))).toHaveLength(1);
-    expect(job.scenes.filter((sc: any) => sc.image.startsWith("muse-img-"))).toHaveLength(2);
-    expect(calls).toBeLessThanOrEqual(3 + 5 + 4); // nobody tries again once Gemini web is set aside
+    // One picture after its retries; the other two scenes failed on their own, and Muse drew nothing.
+    expect(job.sceneErrors.map((e: any) => e.scene)).toHaveLength(2);
+    expect(a.mediaCalls).toHaveLength(0);
+    // Two scenes went through all 5 tries each (scenes are drawn side by side, so the third's share varies).
+    expect(calls).toBeGreaterThanOrEqual(1 + 5 + 5);
+    const before = calls;
+    const kept = job.collab.scenes.find((sc: any) => sc.image)?.image;
+    expect(kept).toMatch(/^gw-img-/);
     // Every try counts toward the video's (estimated) Gemini web tokens; only drawn pictures add output.
     expect(job.webUsage).toMatchObject({ images: 1, failed: calls - 1, outputTokens: 1290, estimated: true });
     expect(job.webUsage.inputTokens).toBeGreaterThan(calls * 50);
+
+    // Run again: only the missing pictures are drawn.
+    broken = false;
+    await svc.retry(job.id);
+    await until(() => job.stage === "image_review");
+    expect(calls).toBe(before + 2);
+    expect(job.scenes.every((sc: any) => sc.image.startsWith("gw-img-"))).toBe(true);
+    expect(job.scenes.some((sc: any) => sc.image === kept)).toBe(true);
+    expect(a.mediaCalls).toHaveLength(0);
   });
 
-  it("does not retry Gemini web when the profile is signed out: says how to sign in, and Muse draws", async () => {
+  it("stops the video when Gemini web is signed out: says how to sign in, no retry, Muse does not draw", async () => {
     const a = collabAgents();
     const renderer: Renderer = { async render(jobDir) { return { video: path.join(jobDir, "final.mp4"), thumbnail: path.join(jobDir, "thumbnail.png") }; } };
     const { GeminiWebSignedOut } = await import("../src/integrations/video/geminiWeb.js");
@@ -1711,31 +1732,103 @@ describe("collab engine (Claude · Gemini · Muse)", async () => {
     const job: any = await svc.createExplainer({ topic: "Vì sao trời xanh", engine: "collab", format: "short" });
     await until(() => job.stage === "script_review");
     await svc.decideScript(job.id, "approve");
-    await until(() => job.stage === "image_review");
-    const log = job.progress.map((l: any) => l.text).join("\n");
-    expect(log).toContain("npm run gemini-web:login");
-    expect(log).not.toContain("lỗi lần 1/5");
-    expect(calls).toBeLessThanOrEqual(2); // the scenes drawn side by side each learn it once, nobody tries again
-    expect(job.scenes.every((sc: any) => sc.image.startsWith("muse-img-"))).toBe(true);
+    await until(() => job.stage === "failed");
+    expect(job.error).toContain("npm run gemini-web:login");
+    expect(job.error).toContain("Muse không vẽ thay");
+    expect(job.progress.map((l: any) => l.text).join("\n")).not.toContain("lỗi lần 1/5");
+    expect(calls).toBeLessThanOrEqual(2); // only the scenes already being drawn side by side learn it
+    expect(a.mediaCalls).toHaveLength(0);
   });
 
-  it("does not retry the iPhone when the device itself can't draw: says why, and Muse draws", async () => {
+  it("stops the video before the first picture when the iPhone can't draw, and draws once it is back", async () => {
     const a = collabAgents();
     const renderer: Renderer = { async render(jobDir) { return { video: path.join(jobDir, "final.mp4"), thumbnail: path.join(jobDir, "thumbnail.png") }; } };
     const { DrawerUnavailable } = await import("../src/integrations/video/iphoneGemini.js");
     let calls = 0;
-    const geminiWeb = { name: "Gemini iPhone", mode: "Neon Cao", async draw(): Promise<string> { calls++; throw new DrawerUnavailable("Không thấy iPhone qua cáp USB"); }, async close() {} };
+    let plugged = false;
+    const geminiWeb = {
+      name: "Gemini iPhone",
+      mode: "Neon Cao",
+      async check() { if (!plugged) throw new DrawerUnavailable("Không thấy iPhone qua cáp USB"); },
+      async draw(_prompt: string, dir: string, baseName: string): Promise<string> {
+        calls++;
+        // The cable comes out in the middle of the second run.
+        if (calls === 2) throw new DrawerUnavailable("WebDriverAgent không chạy");
+        await writeFile(path.join(dir, `${baseName}.png`), "png");
+        return `${baseName}.png`;
+      },
+      async close() {},
+    };
     const { svc } = await service({ claude: a.claude, gemini: a.gemini, muse: a.muse, renderer, geminiWeb, geminiWebRetrySec: 0, collab: { claudeModel: "m", geminiModel: "g", rounds: 1 } });
     const job: any = await svc.createExplainer({ topic: "Vì sao trời xanh", engine: "collab", format: "short" });
     await until(() => job.stage === "script_review");
     await svc.decideScript(job.id, "approve");
+    await until(() => job.stage === "failed");
+    expect(job.error).toContain("Gemini iPhone không dùng được: Không thấy iPhone qua cáp USB");
+    expect(calls).toBe(0);
+
+    plugged = true;
+    await svc.retry(job.id);
+    await until(() => job.stage === "failed");
+    expect(job.error).toContain("WebDriverAgent không chạy");
+    expect(job.progress.map((l: any) => l.text).join("\n")).not.toContain("lỗi lần 1/5");
+
+    await svc.retry(job.id);
     await until(() => job.stage === "image_review");
-    const log = job.progress.map((l: any) => l.text).join("\n");
-    expect(log).toContain("Gemini iPhone không dùng được: Không thấy iPhone qua cáp USB");
-    expect(log).not.toContain("lỗi lần 1/5");
-    expect(calls).toBeLessThanOrEqual(2);
-    expect(job.scenes.every((sc: any) => sc.image.startsWith("muse-img-"))).toBe(true);
+    expect(job.scenes.every((sc: any) => sc.image.startsWith("gw-img-"))).toBe(true);
+    expect(a.mediaCalls).toHaveLength(0);
     expect(job.webUsage.via).toBe("Gemini iPhone");
+  });
+
+  it("a Muse account that refuses videos for its region is passed over; when all refuse, the clip stage stops for the CEO", async () => {
+    const { createMusePoolAgent, MuseVideoBlocked } = await import("../src/agents/muse.js");
+    const send = async () => ({ role: "muse" as const, content: "" });
+    const asked: string[] = [];
+    const account = (label: string, blocked: () => boolean) => ({
+      role: "muse" as const,
+      label,
+      send,
+      media: async (_p: string, o: any) => {
+        asked.push(`${label}:${o.want}`);
+        if (o.want === "video" && blocked()) throw new MuseVideoBlocked("tính năng tạo video hiện không khả dụng cho tài khoản ở khu vực của bạn");
+        return { reply: "", files: [], threadUrl: "" };
+      },
+    });
+    let bBlocked = false;
+    const pool = createMusePoolAgent([account("a", () => true), account("b", () => bBlocked)], { warn: () => {} });
+    await pool.media!("clip", { dir: "/tmp", want: "video" });
+    await pool.media!("clip", { dir: "/tmp", want: "video" });
+    // "a" is asked once, then only "b" makes clips; pictures still go to either.
+    expect(asked.filter((x) => x === "a:video")).toHaveLength(1);
+    expect(asked.filter((x) => x === "b:video")).toHaveLength(2);
+    bBlocked = true;
+    await expect(pool.media!("clip", { dir: "/tmp", want: "video" })).rejects.toMatchObject({ name: "MuseVideoBlocked" });
+    // Everyone is asked afresh on the next run.
+    asked.length = 0;
+    await expect(pool.media!("clip", { dir: "/tmp", want: "video" })).rejects.toMatchObject({ name: "MuseVideoBlocked" });
+    expect(asked.sort()).toEqual(["a:video", "b:video"]);
+
+    const a = collabAgents();
+    const media = a.muse.media!;
+    let waited: number | undefined;
+    a.muse.media = async (prompt, o) => {
+      if (o.want !== "video") return media(prompt, o);
+      waited = o.timeoutSec;
+      throw new MuseVideoBlocked("tính năng tạo video hiện không khả dụng cho tài khoản ở khu vực của bạn");
+    };
+    const renderer: Renderer = { async render(jobDir) { return { video: path.join(jobDir, "final.mp4"), thumbnail: path.join(jobDir, "thumbnail.png") }; } };
+    const { svc } = await service({ claude: a.claude, gemini: a.gemini, muse: a.muse, renderer, collab: { claudeModel: "m", geminiModel: "g", rounds: 1 } });
+    const job: any = await svc.createExplainer({ topic: "Vì sao trời xanh", engine: "collab", format: "short" });
+    await until(() => job.stage === "script_review");
+    await svc.decideScript(job.id, "approve");
+    await until(() => job.stage === "image_review");
+    await svc.decideImages(job.id, "approve");
+    await until(() => job.stage === "failed");
+    expect(job.failedStage).toBe("animating");
+    expect(job.error).toContain("Muse không làm được video");
+    expect(job.error).toContain("khu vực của bạn");
+    expect(job.progress.map((l: any) => l.text).join("\n")).not.toContain("gửi lại một lần");
+    expect(waited).toBe(180);
   });
 
   it("the Muse pool makes media on one account at a time, and only when every account can", async () => {

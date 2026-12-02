@@ -65,8 +65,8 @@ export function videoModelMap(m: ModelInputs): ModelRow[] {
   const drawer = !m.geminiWeb
     ? { who: "Muse", ...muse, env: "VIDEO_COLLAB_IMAGES" }
     : m.imageDrawer === "Gemini iPhone"
-      ? { who: "Gemini iPhone", model: m.geminiWeb, via: "App Gemini trên iPhone (USB + WebDriverAgent)", fallback: "Vẽ lại tối đa 5 lần (iPhone mất kết nối: bỏ qua ngay) → Muse vẽ", env: "GEMINI_WEB_MODEL" }
-      : { who: "Gemini web", model: m.geminiWeb, via: "gemini.google.com (Chrome + Playwright)", fallback: "Vẽ lại tối đa 5 lần → Muse vẽ", env: "GEMINI_WEB_MODEL" };
+      ? { who: "Gemini iPhone", model: m.geminiWeb, via: "App Gemini trên iPhone (USB + WebDriverAgent)", fallback: "Vẽ lại tối đa 5 lần → cảnh đó báo lỗi; iPhone mất kết nối → video dừng và báo (Muse không vẽ thay)", env: "GEMINI_WEB_MODEL" }
+      : { who: "Gemini web", model: m.geminiWeb, via: "gemini.google.com (Chrome + Playwright)", fallback: "Vẽ lại tối đa 5 lần → cảnh đó báo lỗi; mất đăng nhập → video dừng và báo (Muse không vẽ thay)", env: "GEMINI_WEB_MODEL" };
 
   return [
     { stage: "Nghiên cứu", step: "Nghiên cứu chủ đề", styles: SOLO, who: "Gemini", ...strong, env: "GEMINI_MODEL_STRONG", on: Boolean(m.geminiLight) },
@@ -85,7 +85,7 @@ export function videoModelMap(m: ModelInputs): ModelRow[] {
     { stage: "Hình ảnh", step: "Ảnh tham chiếu nhân vật", styles: "Phim dài tập", ...drawer, on: Boolean(m.geminiWeb) || m.muse },
     { stage: "Hình ảnh", step: "Viết yêu cầu vẽ ảnh và chuyển động", styles: COLLAB, who: "Gemini", ...collabGemini, env: "VIDEO_COLLAB_GEMINI_MODEL", on: Boolean(m.collab) },
     { stage: "Hình ảnh", step: "Vẽ ảnh", styles: COLLAB, ...drawer, on: Boolean(m.collab) && (Boolean(m.geminiWeb) || m.muse) },
-    { stage: "Hình ảnh", step: "Dò chữ/số/logo trong ảnh và 5 khung mỗi clip", styles: COLLAB, who: "Gemini", model: m.textCheck ?? "—", via: "Gemini API free", env: "VIDEO_IMAGE_CHECK_MODEL", on: Boolean(m.textCheck) },
+    { stage: "Hình ảnh", step: "Dò chữ/số/watermark trong ảnh và 5 khung mỗi clip", styles: COLLAB, who: "Gemini", model: m.textCheck ?? "—", via: "Gemini API free", env: "VIDEO_IMAGE_CHECK_MODEL", on: Boolean(m.textCheck) },
     { stage: "Hình ảnh", step: "Xoá chữ/logo, làm nét", styles: COLLAB, who: "LaMa + Real-ESRGAN", model: "big-lama + RealESRGAN x2plus", via: "Trên máy (uv)", env: "VIDEO_IMAGE_FIX", on: m.imageFix },
 
     { stage: "Âm thanh", step: "Giọng đọc", styles: ALL, who: "VieNeu-TTS", model: m.tts === "vieneu" ? "VieNeu-TTS-v3-Turbo" : "Giọng giả (mock)", via: "Trên máy", env: "VIENEU_DIR", on: m.tts === "vieneu" },

@@ -11,13 +11,13 @@ export const REALISM_STYLE_VI =
 
 /** The five layers every request must cover, in this order. */
 export const REALISM_LAYERS = `1. Subject mid-action with a natural expression: caught doing something unfinished (sipping a half-drunk drink, adjusting a collar, chin resting on a hand with visible weight), looking slightly off-camera, squinting in the sun, lips pressed or a half smile. Never standing straight, staring into the lens with a model smile. Everyday clothes in good condition: natural creases at elbows/waist, a slightly crooked collar, visible fabric weave (cotton, linen, denim).
-2. A lived-in setting with controlled clutter true to the place: close-up details (a phone face-down, keys, an old receipt, a glass half empty with condensation, a few crumbs); far background (a passer-by with motion blur, vehicles parked unevenly, power lines, old shop signs, fallen leaves). Never an empty or perfectly symmetrical backdrop. Lived-in means used, not dirty: homes, kitchens and food look clean and cared for — the way a real family keeps them — so the viewer would eat there. No grime, stains, mould, rust, soot, peeling paint, greasy walls or filthy tiles unless the narration is about dirt.
+2. A lived-in setting true to the place: one or two small details that would really be there — for this place, this hour, this person — and something of the place behind the subject, so the backdrop is not empty or perfectly symmetrical. Choose them fresh for each scene: the same detail (a passer-by behind, a half-empty glass, keys on the table) in two scenes of one video reads as a formula, and viewers spot a formula faster than a flaw. A person in the background only where people would really be passing. Lived-in means used, not dirty: homes, kitchens and food look clean and cared for — the way a real family keeps them — so the viewer would eat there. No grime, stains, mould, rust, soot, peeling paint, greasy walls or filthy tiles unless the narration is about dirt.
 3. Real-world light from one named source, neutral by default: soft overcast daylight, open shade on a bright day, daylight through a window, ordinary indoor tubes. Warm low sun (golden hour, backlight) in at most ONE scene of a video — the same golden backlight in every scene is what gives AI pictures away; the light changes only when the place does. Accept real dynamic range: some shadow detail lost, a bright patch slightly blown out.
-4. A "person holding the camera" angle and framing: eye level or slightly tilted, like a friend across the table with a phone, never an ultra-low cinematic angle or dramatic drone shot. Slightly off-balance composition: subject off-centre, maybe a blurred shoulder or branch at the frame edge.
+4. A "person holding the camera" angle and framing: where someone could really stand or sit with a phone. Eye level is the usual one, but a video of nothing else is flat — across the scenes vary it the way a person filming would: a step back for the whole place, looking down at a table or into a pot, leaning in close on the detail the narration names, from a doorway or a seat. Not an angle only a crane, a drone or a camera lying on the ground gets. Composition slightly off-balance rather than centred and symmetrical.
 5. Real photographic qualities: moderate depth of field (35mm lens or a phone's normal mode), background only softly blurred, never fake heavy bokeh like a pasted backdrop. Neutral, slightly muted colours, true skin tones, colours as the eye sees them. Surfaces — skin, plastic, metal, paint — look the way they do on things in normal good condition: clean, their texture present but ordinary, as a phone camera records it. Name the camera feel: phone snapshot, f/2.2–f/5.6, light grain.
 6. True to the real thing: a machine part is shown where it really sits on the machine and in its real shape (a scooter's brake-fluid reservoir is the small box on the handlebar by the brake lever, not a jug on a workbench); the vehicle is the kind the narration talks about, the same one through the video unless the narration changes it; a vehicle that is moving has its rider or driver in the frame.`;
 
-/** Rewritten from the owner's samples so they obey the no-text/no-logo rule. */
+/** Rewritten from the owner's samples so they obey the no-text rule. */
 export const REALISM_EXAMPLES = [
   "Ảnh chụp lén cận cảnh chân thực một phụ nữ Việt Nam khoảng 25 tuổi ngồi ở quán cà phê vỉa hè Hà Nội. Áo phông cotton xanh navy, tóc đen buộc lỏng có vài sợi lòa xòa, hơi cúi đầu nhìn điện thoại trên tay, mím môi nhẹ. Nắng ban ngày hắt qua mái hiên, bóng đổ mềm trên mặt; da thật tự nhiên. Góc bàn gỗ với ly trà đá đã tan đá và vài tờ hóa đơn; người đi xe máy phía sau mờ chuyển động. Chất ảnh điện thoại, nhiễu hạt nhẹ, độ sâu trường ảnh vừa phải, f/2.2.",
   "Ảnh thực tế một đôi giày thể thao trắng không nhãn hiệu đặt tự nhiên trên sàn xi măng xám của một phòng gym bình dân. Giày đang dùng hằng ngày, còn tốt: dây buộc hơi lỏng, thân giày sạch. Đèn tuýp trên cao, ánh sáng trung tính, bóng đổ thật. Hậu cảnh vài quả tạ tay và góc túi tập đặt tự nhiên. Ngang tầm mắt nhìn xuống, nét tập trung vào đường may trên thân giày, phần còn lại mờ dần tự nhiên. Chất ảnh raw, màu không rực, thấy rõ thớ vải và vân cao su.",
@@ -34,19 +34,61 @@ export const AGE_RULE =
 export const AGE_RULE_VI =
   "Người và bàn tay trong ảnh là người trưởng thành khoảng 25–40 tuổi, da mịn khoẻ, trừ khi mô tả ở trên ghi tuổi khác hoặc nhân vật có ảnh tham chiếu.";
 
+/**
+ * Main people are pleasant to look at, in an everyday way. Told as concrete
+ * features: "đẹp", "xinh", "hoàn hảo" pull image models to one doll face.
+ */
+export const LOOK_RULE =
+  "Main people (whoever the narration is about or who acts in the foreground — not passers-by, not a close-up of hands): good-looking the way real people are. A woman has an attractive face — balanced features, bright eyes, healthy skin, very light make-up — and a well-proportioned, healthy figure with natural curves, in everyday clothes that fit her. A man has presence: upright posture, open shoulders, a calm, confident look, well groomed. Say it with concrete features, never with \"xinh\", \"đẹp\" or \"hoàn hảo\".";
+
+const FACES = ["mặt trái xoan", "mặt tròn đầy", "mặt hơi dài, gò má cao", "mặt góc cạnh nhẹ, cằm rõ", "mặt nhỏ, cằm thon", "mặt vuông mềm"];
+const EYES = ["mắt hai mí to", "mắt một mí dài", "mắt hơi xếch", "mắt tròn, lông mày đậm", "mắt sâu, lông mày thanh"];
+const MARKS = ["má lúm đồng tiền", "nốt ruồi nhỏ gần khoé môi", "tàn nhang rất nhẹ trên sống mũi", "răng khểnh khi cười", "sống mũi cao thanh", "môi dày vừa", "nốt ruồi nhỏ dưới đuôi mắt"];
+const SKIN = ["da trắng sáng", "da bánh mật", "da ngăm khoẻ", "da sáng hồng"];
+const HAIR_F = ["tóc đen dài thẳng buộc thấp", "tóc ngang vai uốn nhẹ", "tóc bob ngắn ngang cằm", "tóc dài búi lỏng sau gáy", "tóc nâu sẫm xoăn sóng dài", "tóc tém ngắn gọn", "tóc dài tết một bên"];
+const HAIR_M = ["tóc đen ngắn vuốt gọn", "tóc undercut chải ngược", "tóc hơi dài rẽ ngôi giữa", "tóc húi cua", "tóc xoăn nhẹ ngắn", "tóc ngắn, râu quai nón tỉa gọn"];
+const BUILD_F = ["dáng cao thanh", "dáng nhỏ nhắn cân đối", "dáng đầy đặn khoẻ khoắn", "dáng thể thao săn gọn"];
+const BUILD_M = ["dáng cao gầy", "dáng vạm vỡ vai rộng", "dáng tầm thước rắn rỏi", "dáng cao, săn chắc"];
+
+/**
+ * Faces for one video, chosen by code from the video's id: left to itself an
+ * image model draws the same woman and the same man in every video.
+ */
+export function videoLooks(seed: string): { women: string[]; men: string[] } {
+  // Every trait of every person is drawn on its own, and a video's second woman or man never repeats the first's.
+  const draw = (key: string) => {
+    let h = 2166136261;
+    for (const ch of `${String(seed ?? "")}:${key}`) h = Math.imul(h ^ ch.charCodeAt(0), 16777619) >>> 0;
+    return (h ^ (h >>> 15)) >>> 0;
+  };
+  const pair = (who: string, hair: string[], build: string[]) => {
+    const traits = [FACES, EYES, MARKS, SKIN, hair, build];
+    const first = traits.map((list, t) => draw(`${who}0:${t}`) % list.length);
+    const second = traits.map((list, t) => (first[t] + 1 + (draw(`${who}1:${t}`) % (list.length - 1))) % list.length);
+    return [first, second].map((ix) => ix.map((n, t) => traits[t][n]).join(", "));
+  };
+  return { women: pair("f", HAIR_F, BUILD_F), men: pair("m", HAIR_M, BUILD_M) };
+}
+
+/** The looks of this video's main people, for the art director. */
+export const looksBlock = (seed: string) => {
+  const l = videoLooks(seed);
+  return `${LOOK_RULE}\nEvery main person is a distinct individual, and this video's people do not look like another video's. Looks for THIS video (take one per main person and write it into that person's cast description with age and clothes; never the same one for two people):\n${l.women.map((w, i) => `- woman ${i + 1}: ${w}`).join("\n")}\n${l.men.map((m, i) => `- man ${i + 1}: ${m}`).join("\n")}`;
+};
+
 /** Full guide for the AI that writes the picture requests. */
 export const REALISM_GUIDE = `--- Realism guide: a candid everyday moment someone happened to catch, never a staged ad poster ---
 Write every request as ONE paragraph of 90–150 words covering these layers in order. Describe only what IS in the frame, in positive terms ("da mịn khoẻ", "bề mặt sạch", "ánh sáng ban ngày dịu") — an image model draws the words it reads, so a request never lists what to avoid ("không vết xước", "không chia đôi") and never dwells on scratches, dust, wrinkles or wear. Each request is ONE single photograph that fills the frame from one camera position:
 ${REALISM_LAYERS}
 ${AGE_RULE}
-Shop signs, papers and screens may appear but stay blurred or turned away: no readable text (Vietnamese text is added later). No brand names or logos. People are invented ordinary people, never a celebrity or identifiable real person.
+Shop signs, papers and screens may appear but stay blurred or turned away: no readable text (Vietnamese text is added later). Do not name a brand in a request; a maker's mark that would naturally sit on an object (a phone's back, a car's grille) may simply be there, small and incidental. People are invented ordinary people, never a celebrity or identifiable real person.
 When a scene cannot be a street-level moment (space, cells, a historical event, a diagram idea), keep layers 3–6: show it as a real photo someone could have taken (a lab bench, a museum display, a telescope at night, an archive photo) rather than a glossy render.
---- Sample requests (follow their structure and their Vietnamese wording style) ---
+--- Sample requests (follow their structure and their Vietnamese wording style; their props, places and angles are theirs — do not reuse them) ---
 ${REALISM_EXAMPLES.map((e, i) => `Sample ${i + 1}: ${e}`).join("\n")}`;
 
 /** Short version for prompts that write one line per scene. */
 export const REALISM_SHORT =
-  "one single full-frame photograph of a candid everyday moment: subject mid-action looking slightly off-camera, everyday clothes with natural creases, a lived-in, clean setting with small true-to-place clutter and a softly blurred passer-by, one named real light source, neutral by default (soft overcast daylight, open shade, window light; warm low sun in at most one scene), the real object in its real place and shape, a moving vehicle with its rider, eye-level phone-style angle with a slightly off-centre subject, moderate depth of field, neutral muted colours, true skin texture; people and hands are healthy adults of about 25–40 unless the narration says otherwise (never elderly, wrinkled hands). No readable text, logos or real people";
+  "one single full-frame photograph of a candid everyday moment: subject mid-action looking slightly off-camera, everyday clothes with natural creases, a lived-in, clean setting with one or two details true to that place (different from scene to scene), one named real light source, neutral by default (soft overcast daylight, open shade, window light; warm low sun in at most one scene), the real object in its real place and shape, a moving vehicle with its rider, an angle a person with a phone could really take (mostly eye level; some scenes wider, closer or looking down) with a slightly off-centre subject, moderate depth of field, neutral muted colours, true skin texture; people and hands are healthy adults of about 25–40 unless the narration says otherwise (never elderly, wrinkled hands). No readable text or real people";
 
 /**
  * Appended to what the image model is sent, as the last word on the look. All
@@ -54,7 +96,7 @@ export const REALISM_SHORT =
  * xước, không chia đôi" brought the scratches and the split frame.
  */
 export const REALISM_AVOID =
-  "Một ảnh chụp duy nhất phủ kín khung hình, từ một góc máy, như khoảnh khắc đời thường vô tình bắt gặp: ánh sáng ban ngày dịu và trung tính; da thật tự nhiên; hậu cảnh mờ nhẹ vẫn nhận ra nơi chốn; màu trung tính như mắt nhìn; người trong ảnh đang làm dở việc, nhìn lệch khỏi ống kính; bố cục hơi lệch tâm. Nhà cửa, bếp, đồ ăn, đồ vật và xe cộ sạch sẽ, gọn gàng, còn tốt như đang được dùng hằng ngày.";
+  "Một ảnh chụp duy nhất phủ kín khung hình, từ một góc máy, như khoảnh khắc đời thường vô tình bắt gặp: ánh sáng ban ngày dịu và trung tính; da thật tự nhiên; hậu cảnh mờ nhẹ vẫn nhận ra nơi chốn; màu trung tính như mắt nhìn; bố cục hơi lệch tâm. Người được mô tả ở trên thì đang làm dở việc, nhìn lệch khỏi ống kính. Nhà cửa, bếp, đồ ăn, đồ vật và xe cộ sạch sẽ, gọn gàng, còn tốt như đang được dùng hằng ngày.";
 
 /** For a series, whose look is its own art style: only what holds for any frame. */
 export const SINGLE_FRAME_VI = "Một khung hình duy nhất phủ kín khung, từ một góc máy.";

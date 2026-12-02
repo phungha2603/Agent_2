@@ -89,7 +89,7 @@ const entranceScale = (kind: "cut" | "zoom", t: number) => (kind === "zoom" ? 1.
 const CARD_MIN = 0.6;
 
 /** How long the takeaway card stays up (the captions are hidden meanwhile). */
-const TAKEAWAY_SEC = 2.5;
+const TAKEAWAY_SEC = 3;
 /** The video's main takeaway stays longer, so it is the line people remember. */
 const KEY_SEC = 3.5;
 

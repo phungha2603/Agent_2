@@ -5,19 +5,19 @@ import type { Character, Scene, SceneKind, Script, Series, VideoDuration, VideoF
 export const HOOK_WORDS = 14;
 
 /** The first seconds decide whether a viewer stays. */
-export const HOOK_RULE = `- Scene 1, first line: at most ${HOOK_WORDS} words, said in under 3 seconds — a counter-intuitive question, a surprising number, or a misconception the viewer holds. Never a greeting, never an announcement of the topic. Scene 1 always has onScreenText (it shows from second 0).`;
+export const HOOK_RULE = `- Scene 1, first line: the viewer decides within about 3 seconds, so it is short (around ${HOOK_WORDS} words or fewer) and gives a reason to stay. Choose the opening this topic calls for — a counter-intuitive question, a surprising number, a misconception the viewer holds, a moment dropped into mid-action, what the viewer stands to lose or gain, a plain bold statement — rather than the same kind every time. Never a greeting, never an announcement of the topic.`;
 
 /** The last seconds decide whether a viewer watches again or follows. */
-export const ENDING_RULE = `- Ending: the last scene closes the loop — one short line that answers the opening question or turns the opening misconception around, easy to remember. Tips, cautions and safety notes come before it, never as the last line. No call to like or subscribe.`;
+export const ENDING_RULE = `- Ending: the last line is the one the viewer leaves with — short and easy to remember. Most often it closes the loop (answers the opening question or turns the opening misconception around); a single image, a consequence or a question worth thinking about can do it too, when the opening has been answered before it. Tips, cautions and safety notes come before it, never as the last line. No call to like or subscribe.`;
 
 /** Written to be heard: what makes narration sound like a person talking, not a text being read. */
 export const SPOKEN_RULES = `- Write to be heard, not read: sentences of at most ~15 words, one idea each, short and longer ones mixed; talk to the viewer as "bạn"; a concrete everyday example comes before any definition; say numbers the way people say them.
 - No filler: never "Trong video này", "Như chúng ta đã biết", "Hãy cùng tìm hiểu", "vô cùng/cực kỳ quan trọng", "đóng vai trò quan trọng", "có thể nói rằng", greetings, or calls to like and subscribe.
-- Pattern interrupt: every 3–5 seconds something changes — a new fact, a question to the viewer, a contrast, a picture of another kind, or a short on-screen text.
+- Pattern interrupt: every 3–5 seconds something changes — a new fact, a question to the viewer, a contrast, or a picture of another kind.
 ${ENDING_RULE}`;
 
 /** The voice is synthesised: it breathes only where the punctuation says, and runs a list together. */
-export const BREATH_RULE = `- Punctuate for a synthetic voice: a comma or full stop wherever a person would take a breath — no stretch of more than ~12 words without one. Never list three or more things in one sentence: give each its own short sentence ("Phanh không được nghỉ. Nó nóng lên. Má phanh bám kém đi."). Where two words next to each other could be heard as one phrase ("Xe tay ga phanh động cơ yếu hơn" sounds like "ga phanh"), add a comma or reword ("Xe tay ga thì phanh động cơ yếu hơn").`;
+export const BREATH_RULE = `- Punctuate for a synthetic voice: a comma or full stop wherever a person would take a breath — no stretch of more than ~12 words without one. A synthetic voice runs a list together: keep a list of three or more things to short items with a comma after each, and give an item its own sentence when it is long or is the point. Do not chop everything into fragments either — a row of three-word sentences sounds as machine-made as one long one; mix short and longer sentences the way a person talks. Where two words next to each other could be heard as one phrase ("Xe tay ga phanh động cơ yếu hơn" sounds like "ga phanh"), add a comma or reword ("Xe tay ga thì phanh động cơ yếu hơn").`;
 const NO_PAUSE_WORDS = 14;
 const LIST_COMMAS = 3;
 
@@ -65,7 +65,6 @@ export function scriptLint(script: Script, target?: { format: VideoFormat; durat
   const first = script.scenes[0]?.lines[0]?.text ?? "";
   if (words(first) > HOOK_WORDS) issues.push({ scene: 1, text: `Câu mở đầu dài ${words(first)} từ (nên ≤ ${HOOK_WORDS}, khoảng 3 giây).` });
   if (GREETING.test(script.scenes[0]?.lines.map((l) => l.text).join(" ") ?? "")) issues.push({ scene: 1, text: "Cảnh 1 chào hỏi hoặc giới thiệu chủ đề thay vì vào thẳng điểm chạm." });
-  if (!script.scenes[0]?.onScreenText) issues.push({ scene: 1, text: "Cảnh 1 chưa có chữ nhấn hiện ngay từ giây đầu." });
   for (const [i, sc] of script.scenes.entries()) {
     const text = sc.lines.map((l) => l.text).join(" ");
     const lower = text.toLowerCase();
@@ -75,7 +74,7 @@ export function scriptLint(script: Script, target?: { format: VideoFormat; durat
       // Vietnamese words are single syllables: a dozen in one breath is natural, more reads as a rush.
       const run = sentence.split(/[,;:–—]/).find((part) => words(part) >= NO_PAUSE_WORDS);
       if (run) issues.push({ scene: i + 1, text: `${words(run)} từ liền không có dấu câu, giọng đọc sẽ dồn: "${run.trim().slice(0, 60)}…" — thêm dấu phẩy ở chỗ lấy hơi hoặc tách câu.` });
-      if ((sentence.match(/,/g) ?? []).length >= LIST_COMMAS) issues.push({ scene: i + 1, text: `Câu liệt kê nhiều vế, đọc lên như gạch đầu dòng: "${sentence.slice(0, 60)}…" — tách thành các câu ngắn.` });
+      if ((sentence.match(/,/g) ?? []).length >= LIST_COMMAS) issues.push({ scene: i + 1, text: `Câu liệt kê nhiều vế, giọng máy dễ đọc dồn: "${sentence.slice(0, 60)}…" — giữ nếu mỗi vế ngắn; vế nào dài thì cho thành câu riêng.` });
     }
   }
   return issues;
@@ -103,10 +102,10 @@ ${brief}
 ${JSON.stringify(script)}
 --- Estimated timing ---
 ${sceneTiming(script).map((t) => `Scene ${t.scene}: ${t.start}–${t.end} s`).join("\n")}
-${issues.length ? `--- Problems the checker found (all must be fixed) ---\n${issues.map((x) => `- ${x.scene ? `Scene ${x.scene}` : "Whole script"}: ${x.text}`).join("\n")}\n` : ""}${reviewerNotes ? `--- The final reviewer's required changes, not yet done (every one must be done first; where a fix is given word for word, use it unless it breaks a rule below) ---\n${reviewerNotes.slice(0, 6000)}\n` : ""}
+${issues.length ? `--- What a word-counting checker flagged (it cannot hear: fix what really hurts when read aloud, leave a flagged line that already sounds natural) ---\n${issues.map((x) => `- ${x.scene ? `Scene ${x.scene}` : "Whole script"}: ${x.text}`).join("\n")}\n` : ""}${reviewerNotes ? `--- The final reviewer's notes, not yet done (every numbered required change must be done first; where a fix is given word for word, use it unless it breaks a rule below; anything under "GỢI Ý" is a suggestion to take or leave) ---\n${reviewerNotes.slice(0, 6000)}\n` : ""}
 Tasks:
 1. Find the drop-off points: a stretch of more than ~5 s without a new fact, a surprise or a change; a slow setup; a definition before an example; a line that only repeats.
-2. Fix them in the script itself: tighten or cut lines, bring the most surprising fact earlier, add a concrete everyday example, break long sentences, add a short onScreenText where the eye needs a change.
+2. Fix them in the script itself: tighten or cut lines, bring the most surprising fact earlier, add a concrete everyday example, break long sentences.
 3. Keep every fact as the brief has it: no new claims, numbers or names. Keep the length within ±10 %, the scene order, the "music" line as it is, and each scene's "kind" and "visual" unless you merge or remove that scene.
 Rules:
 ${HOOK_RULE}
@@ -243,7 +242,7 @@ ${series ? '- The first scene opens on the concrete question or conflict within 
 ${BREATH_RULE}
 ${ONE_SUBJECT_RULE}
 - Each scene: 1–4 lines and one picture. visual: ${visual}${kinds}
-- onScreenText: the scene's key takeaway shown on one line in a small card at the top of the frame, at most 5 words (~28 characters) — a number with its unit or a short key phrase (e.g. "3 nguyên lý chính", "Chênh lệch 40%"), never a repeat of the whole line. ${series ? "Optional." : "Give it in at least half of the scenes, and always where a number is said."}
+- onScreenText: a small one-line card at the top of the frame, at most 5 words (~28 characters) — a number with its unit or a short key phrase (e.g. "3 nguyên lý chính", "Chênh lệch 40%"), never a repeat of the whole line. Optional: "" on most scenes. A card on every scene looks like a template; give one only where seeing it written helps — a number, a term to remember, the main takeaway.
 - title: at most 70 characters, honest — it must not promise what the video does not deliver.
 - description: 2–4 sentences, then 3–5 hashtags on the last line.
 - tags: 5–12 short tags. thumbnailText: at most 5 words, different from the title.

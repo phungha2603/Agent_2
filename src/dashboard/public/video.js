@@ -96,7 +96,7 @@ function renderVideo() {
             <textarea class="feedback-input" id="vid-topic" rows="2" placeholder="vd: Vì sao máy bay bay được&#10;Vì sao nước biển mặn"></textarea>
             <label class="panel-sub" for="vid-engine">Kiểu dựng</label>
             <select id="vid-engine"><option value="collab">AI phối hợp: Claude · Gemini · Muse</option><option value="lumreels">Motion graphics LumReels (chỉ 9:16)</option><option value="styled">Phim phong cách vẽ bằng code (Lemo-Opuscar)</option></select>
-            <div id="vid-collab" class="muted small" hidden>Claude viết nghiên cứu và bàn với Gemini đến khi thống nhất → Gemini và Muse cùng viết kịch bản, Claude duyệt → bạn duyệt kịch bản → Gemini (Neon) vẽ ảnh theo yêu cầu của Gemini, lỗi thì Muse vẽ → <b>bạn duyệt ảnh</b> → Muse dựng clip 10 giây mỗi cảnh → Claude lên kế hoạch dựng hoàn chỉnh → bạn xem rồi đăng. Mỗi clip Muse mất vài phút.</div>
+            <div id="vid-collab" class="muted small" hidden>Claude viết nghiên cứu và bàn với Gemini đến khi thống nhất → Gemini và Muse cùng viết kịch bản, Claude duyệt → bạn duyệt kịch bản → Gemini (Neon) vẽ ảnh theo yêu cầu của Gemini (không vẽ được thì video dừng và báo bạn, Muse không vẽ thay) → <b>bạn duyệt ảnh</b> → Muse dựng clip 10 giây mỗi cảnh → Claude lên kế hoạch dựng hoàn chỉnh → bạn xem rồi đăng. Mỗi clip Muse mất vài phút.</div>
             <div id="vid-styled" class="vid-styled" hidden>
               <label class="panel-sub">Phong cách <select id="vid-style"><option value="">Đang tải phong cách…</option></select></label>
               <div id="vid-style-blurb" class="muted small"></div>

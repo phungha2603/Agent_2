@@ -9,10 +9,10 @@ import type { ClipFlag, SceneAsset, Shot, VideoFormat } from "./types.js";
  * (a new phrase), so picture and speech change together.
  */
 
-export const SHOT_SEC: Record<VideoFormat, [number, number]> = { short: [2, 3.5], square: [2, 3.5], long: [3, 6] };
+export const SHOT_SEC: Record<VideoFormat, [number, number]> = { short: [2.5, 4.5], square: [2.5, 4.5], long: [3, 6] };
 /** How far a cut may move to land on a pause in the voice. */
 const SNAP_SEC = 0.6;
-const MIN_SHOT = 1.2;
+const MIN_SHOT = 1.8;
 const RATE: [number, number] = [0.9, 1.15];
 const ZOOM: [number, number] = [1, 1.6];
 

@@ -190,7 +190,7 @@ export function createIphoneGeminiImages(opts: IphoneGeminiOptions): GeminiWebIm
     const picker = await wait(`type == 'XCUIElementTypeButton' AND label BEGINSWITH '${want.family} '`, 10).catch(() => undefined);
     const mode = picker ? String(await call("GET", s(`/element/${picker}/attribute/label`))) : "";
     if (!want.level.some((l) => mode.endsWith(l))) {
-      throw new Error(`app Gemini không ở chế độ ${opts.model} (đang là: ${mode || "khác"}) — chọn lại trong app trên iPhone.`);
+      throw new DrawerUnavailable(`app Gemini không ở chế độ ${opts.model} (đang là: ${mode || "khác"}) — chọn lại trong app trên iPhone.`);
     }
     await tap("name == 'kROBInputAddAttachmentButtonAXID'");
     await tap("name == 'kROBInputChipButtonAXID_image_generation'");
@@ -247,6 +247,11 @@ export function createIphoneGeminiImages(opts: IphoneGeminiOptions): GeminiWebIm
     mode: `${want.family} ${want.level[0]}`,
     draw(prompt, dir, baseName, refs, signal) {
       const job = queue.then(() => drawOne(prompt, dir, baseName, refs, signal));
+      queue = job.catch(() => undefined);
+      return job;
+    },
+    check() {
+      const job = queue.then(ensure);
       queue = job.catch(() => undefined);
       return job;
     },

@@ -18,6 +18,20 @@ import { formatContext } from "./context.js";
  * streams), so onChunk is never called — the dashboard shows elapsed time
  * instead.
  */
+/**
+ * Muse answered that it cannot make videos for this account (its region):
+ * asking again on the same account gets the same answer, so nothing waits.
+ */
+export class MuseVideoBlocked extends Error {
+  constructor(reply: string) {
+    super(reply);
+    this.name = "MuseVideoBlocked";
+  }
+}
+// Measured 02/12/2026: "tính năng tạo video hiện không khả dụng cho tài khoản ở khu vực của bạn"; in a later turn "Video vẫn bị chặn".
+// Read before any file is looked for, so only words that cannot be a description of a finished clip.
+const VIDEO_BLOCKED = /video[^.\n]{0,80}(không khả dụng|bị chặn|isn['’]t available|not available|unavailable)|không tạo được video|khu vực của bạn|in your region/i;
+
 export function createMuseAgent(opts: { serverPath: string; profileDir?: string; timeoutSec?: number }): PoolAccount {
   let clientPromise: Promise<Client> | null = null;
   // A previous dead client's close() in flight — Chrome's user-data-dir
@@ -96,9 +110,10 @@ export function createMuseAgent(opts: { serverPath: string; profileDir?: string;
       try {
         let chat = await call("muse_chat", { prompt, new_thread: true, files: mopts.files, timeout_sec: chatSec }, chatSec);
         const thread = String(chat.threadUrl ?? "");
+        if (mopts.want === "video" && !chat.timedOut && VIDEO_BLOCKED.test(String(chat.reply ?? ""))) throw new MuseVideoBlocked(String(chat.reply).split("\n")[0].slice(0, 300));
         let files = await collectMedia(call, prompt, thread, mopts.dir, mopts.signal, { totalMs: chat.timedOut ? left() : MEDIA_WAIT_MS, want: mopts.want, wantMs: left() });
-        if (!files.length && !chat.timedOut) {
-          // Muse sometimes asks to confirm before generating: confirm once.
+        if (!files.length && !chat.timedOut && Date.now() - began < timeoutSec * 500) {
+          // Muse sometimes asks to confirm before generating: confirm once (not when most of the wait is already spent).
           chat = await call("muse_chat", { prompt: "Đồng ý. Tạo ngay đúng như mô tả trên, không cần hỏi thêm.", timeout_sec: chatSec }, chatSec);
           files = await collectMedia(call, prompt, thread, mopts.dir, mopts.signal, { totalMs: chat.timedOut ? left() : MEDIA_WAIT_MS, want: mopts.want, wantMs: left() });
         }
@@ -107,7 +122,7 @@ export function createMuseAgent(opts: { serverPath: string; profileDir?: string;
         if (!files.length) throw new Error(`Muse không trả về ảnh/video. Muse trả lời: ${reply.slice(0, 300) || "(trống)"}`);
         return { reply, files, threadUrl: thread };
       } catch (err) {
-        if (clientPromise === clientRef) {
+        if (clientPromise === clientRef && !(err instanceof MuseVideoBlocked)) {
           clientPromise = null;
           closing = clientRef.then((old) => old.close()).catch(() => {});
         }
@@ -401,20 +416,24 @@ export function createMusePoolAgent(pool: PoolAccount[], opts: { cooldownMs?: nu
   const busyViewers = new Set<string>();
   const waiters: (() => void)[] = [];
 
-  function tryTake(): number | undefined {
+  // Accounts that answered "no video for your region": passed over for clips for a while, still used for everything else.
+  const noVideoAt = new Map<number, number>();
+  const noVideo = { has: (i: number) => (noVideoAt.get(i) ?? -Infinity) > now() - 30 * 60_000, add: (i: number) => void noVideoAt.set(i, now()), clear: () => noVideoAt.clear() };
+
+  function tryTake(usable?: (i: number) => boolean): number | undefined {
     const free = pool
       .map((_, i) => i)
-      .filter((i) => !busy.has(i) && !excluded.has(i) && !busyViewers.has(viewerOf.get(i) ?? `#${i}`));
+      .filter((i) => !busy.has(i) && !excluded.has(i) && !busyViewers.has(viewerOf.get(i) ?? `#${i}`) && (usable?.(i) ?? true));
     if (!free.length) return undefined;
     const pick = free.find((i) => !cooling(i)) ?? free[0];
     busy.add(pick);
     busyViewers.add(viewerOf.get(pick) ?? `#${pick}`);
     return pick;
   }
-  async function acquire(): Promise<number> {
+  async function acquire(usable?: (i: number) => boolean): Promise<number> {
     await probe();
     for (;;) {
-      const i = tryTake();
+      const i = tryTake(usable);
       if (i !== undefined) return i;
       await new Promise<void>((resolve) => waiters.push(resolve));
     }
@@ -425,24 +444,44 @@ export function createMusePoolAgent(pool: PoolAccount[], opts: { cooldownMs?: nu
     for (const wake of waiters.splice(0)) wake();
   }
 
-  async function onAccount<T>(run: (account: PoolAccount) => Promise<T>): Promise<T> {
-    const index = await acquire();
+  async function onAccount<T>(run: (account: PoolAccount) => Promise<T>, usable?: (i: number) => boolean): Promise<T> {
+    const index = await acquire(usable);
     try {
       const res = await run(pool[index]);
       failedAt.delete(index);
       return res;
     } catch (err) {
-      if ((err as Error).name !== "AbortError") failedAt.set(index, now());
+      if (err instanceof MuseVideoBlocked) {
+        noVideo.add(index);
+        warn(`Muse ${pool[index].label ?? `account ${index + 1}`}: ${err.message}`);
+      } else if ((err as Error).name !== "AbortError") failedAt.set(index, now());
       throw err;
     } finally {
       release(index);
     }
   }
 
+  /** A clip goes to the next account when one says it can't make videos; when none can, that answer is thrown — and all are asked afresh next time. */
+  async function media(prompt: string, mopts: MuseMediaOptions): Promise<MuseMediaResult> {
+    if (mopts.want !== "video") return onAccount((a) => a.media!(prompt, mopts));
+    for (;;) {
+      await probe();
+      try {
+        return await onAccount((a) => a.media!(prompt, mopts), (i) => !noVideo.has(i));
+      } catch (err) {
+        if (!(err instanceof MuseVideoBlocked)) throw err;
+        if (pool.every((_, i) => excluded.has(i) || noVideo.has(i))) {
+          noVideo.clear();
+          throw err;
+        }
+      }
+    }
+  }
+
   return {
     role: "muse",
     send: (prompt: string, context: TaskContext, sendOpts?: SendOptions) => onAccount((a) => a.send(prompt, context, sendOpts)),
-    ...(pool.every((a) => a.media) ? { media: (prompt: string, mopts: MuseMediaOptions) => onAccount((a) => a.media!(prompt, mopts)), parallel: pool.length } : {}),
+    ...(pool.every((a) => a.media) ? { media, parallel: pool.length } : {}),
     async close(): Promise<void> {
       await Promise.all(pool.map((account) => account.close?.()));
     },
