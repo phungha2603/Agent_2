@@ -3,7 +3,7 @@ import type { ClipFlag, SceneAsset, Shot, VideoFormat } from "./types.js";
 /**
  * Cutting a scene into shots. An AI clip held for 10 s floats and warps;
  * a still pushed in slowly for a whole scene reads as a slideshow. Short
- * shots — 2–3.5 s on vertical/square, 3–6 s on horizontal — alternating a
+ * shots — 2.5–4.5 s on vertical/square, 3–6 s on horizontal — alternating a
  * window of a clip at natural speed with wide, medium and close crops of
  * the picture read as edited footage. Cuts land where the voice pauses
  * (a new phrase), so picture and speech change together.
@@ -14,6 +14,11 @@ export const SHOT_SEC: Record<VideoFormat, [number, number]> = { short: [2.5, 4.
 const SNAP_SEC = 0.6;
 const MIN_SHOT = 1.8;
 const RATE: [number, number] = [0.9, 1.15];
+/** A shot marked "hold": a clip window with one continuous action, kept whole and allowed a gentle slow-down. */
+export const HOLD_SEC = 7;
+const HOLD_RATE = 0.7;
+/** How many held shots a video may have: more and the rhythm stalls. */
+export const MAX_HOLDS = 2;
 const ZOOM: [number, number] = [1, 1.6];
 
 const clamp = (v: number, lo: number, hi: number) => Math.min(hi, Math.max(lo, v));
@@ -87,7 +92,8 @@ export function autoShots(a: SceneAsset, format: VideoFormat): Shot[] {
  * Unusable input falls back to the automatic cut.
  */
 export function normalizeShots(raw: unknown, total: number, clips: ClipInfo[], opts: { format?: VideoFormat; breaks?: number[] } = {}): Shot[] {
-  const [, maxSec] = SHOT_SEC[opts.format ?? "short"];
+  const [, usual] = SHOT_SEC[opts.format ?? "short"];
+  const cap = (s: Shot) => (s.hold ? Math.max(HOLD_SEC, usual) : usual);
   const list = (Array.isArray(raw) ? raw : []).filter((s): s is Record<string, any> => Boolean(s) && typeof s === "object");
   const shots: Shot[] = [];
   for (const s of list) {
@@ -98,7 +104,8 @@ export function normalizeShots(raw: unknown, total: number, clips: ClipInfo[], o
     const clip = Math.round(Number(s.clip ?? 0));
     const cut = s.cut === "punch" ? "punch" : s.cut === "cut" ? "cut" : undefined;
     if (s.source === "clip" && clips[clip]) {
-      shots.push({ sec, source: "clip", clip, from: Math.max(0, Number(s.from) || 0), rate: round(clamp(Number(s.rate) || 1, RATE[0], RATE[1])), zoom, focus, cut });
+      const hold = s.hold === true || undefined;
+      shots.push({ sec, source: "clip", clip, from: Math.max(0, Number(s.from) || 0), rate: round(clamp(Number(s.rate) || 1, hold ? HOLD_RATE : RATE[0], RATE[1])), zoom, focus, cut, ...(hold ? { hold } : {}) });
     } else {
       shots.push({ sec, source: "still", zoom, focus, cut });
     }
@@ -116,6 +123,7 @@ export function normalizeShots(raw: unknown, total: number, clips: ClipInfo[], o
   // A shot held too long stalls the rhythm: split it — a clip goes on from where it was, a still cuts in closer.
   for (let i = 0; i < shots.length; i++) {
     const s = shots[i];
+    const maxSec = cap(s);
     if (s.sec <= maxSec + 0.05) continue;
     const n = Math.ceil(s.sec / maxSec);
     const part = round(s.sec / n, 3);
@@ -136,7 +144,7 @@ export function normalizeShots(raw: unknown, total: number, clips: ClipInfo[], o
     for (const b of near) {
       const a = shots[i].sec + (b - at);
       const c = shots[i + 1].sec - (b - at);
-      if (a < MIN_SHOT || c < MIN_SHOT || a > maxSec + 0.6 || c > maxSec + 0.6) continue;
+      if (a < MIN_SHOT || c < MIN_SHOT || a > cap(shots[i]) + 0.6 || c > cap(shots[i + 1]) + 0.6) continue;
       shots[i].sec = round(a, 3);
       shots[i + 1].sec = round(c, 3);
       at = b;
@@ -151,12 +159,12 @@ export function normalizeShots(raw: unknown, total: number, clips: ClipInfo[], o
     const need = s.sec * (s.rate ?? 1);
     if (need > len) {
       // The window cannot cover the shot even from 0: show the still there instead.
-      Object.assign(s, { source: "still", clip: undefined, from: undefined, rate: undefined });
+      Object.assign(s, { source: "still", clip: undefined, from: undefined, rate: undefined, hold: undefined });
       continue;
     }
     s.from = Math.floor(Math.min(s.from ?? 0, len - need) * 100) / 100; // down, so the window never runs past the clip
     // Text or a logo in that stretch (an AI clip invents them): a crop of the picture instead, whatever the plan said.
-    if (hitsFlag(clips[s.clip!], s.from, s.from + need)) Object.assign(s, { source: "still", clip: undefined, from: undefined, rate: undefined, zoom: s.zoom && s.zoom > 1 ? s.zoom : 1.2 });
+    if (hitsFlag(clips[s.clip!], s.from, s.from + need)) Object.assign(s, { source: "still", clip: undefined, from: undefined, rate: undefined, hold: undefined, zoom: s.zoom && s.zoom > 1 ? s.zoom : 1.2 });
   }
   shots[0].cut = undefined;
   return shots;

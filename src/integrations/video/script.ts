@@ -1,4 +1,3 @@
-import { REALISM_SHORT } from "./realism.js";
 import { briefControls } from "./brief.js";
 import type { Character, Scene, SceneKind, Script, Series, VideoDuration, VideoFormat, VideoJob } from "./types.js";
 
@@ -23,8 +22,8 @@ const NO_PAUSE_WORDS = 14;
 const LIST_COMMAS = 3;
 
 /** One picture carries a whole scene, so a scene that talks about two things shows the wrong one for half of it. */
-export const ONE_SUBJECT_RULE = `- One subject per scene: a scene has one picture, so all its lines are about the same concrete thing (one vehicle, one part, one place). When the narration moves to another thing — from a scooter to an automatic car, from the brake lever to the brake disc — that starts a new scene with its own "visual". The "visual" shows exactly the thing that scene's lines name, never the thing from the scene before.`;
-export const ONE_SUBJECT_VI = `mỗi cảnh chỉ nói về một vật cụ thể (một loại xe, một bộ phận, một nơi) và "visual" vẽ đúng vật đó — lời chuyển sang vật khác (từ xe tay ga sang ô tô số tự động) thì phải tách thành cảnh mới có hình riêng`;
+export const ONE_SUBJECT_RULE = `- One subject per scene: a scene has one picture, so all its lines are about the same concrete thing (one vehicle, one part, one place). When the narration moves to another thing — from a scooter to an automatic car, from the brake lever to the brake disc — that starts a new scene with its own "visual". The "visual" shows exactly the thing that scene's lines name, never the thing from the scene before. The exception is a scene of kind "compare" or "process": its lines may set two things against each other, because its picture is a diagram or one real frame that holds both (two scooters parked side by side).`;
+export const ONE_SUBJECT_VI = `mỗi cảnh chỉ nói về một vật cụ thể (một loại xe, một bộ phận, một nơi) và "visual" vẽ đúng vật đó — lời chuyển sang vật khác (từ xe tay ga sang ô tô số tự động) thì phải tách thành cảnh mới có hình riêng; riêng cảnh loại "compare" hoặc "process" được nói về hai vật, vì hình của nó là sơ đồ hoặc một khung có cả hai`;
 
 const LONG_SENTENCE = 22;
 export const CLICHES = [
@@ -105,8 +104,8 @@ ${JSON.stringify(script)}
 ${sceneTiming(script).map((t) => `Scene ${t.scene}: ${t.start}–${t.end} s`).join("\n")}
 ${issues.length ? `--- What a word-counting checker flagged (it cannot hear: fix what really hurts when read aloud, leave a flagged line that already sounds natural) ---\n${issues.map((x) => `- ${x.scene ? `Scene ${x.scene}` : "Whole script"}: ${x.text}`).join("\n")}\n` : ""}${reviewerNotes ? `--- The final reviewer's notes, not yet done (every numbered required change must be done first; where a fix is given word for word, use it unless it breaks a rule below; anything under "GỢI Ý" is a suggestion to take or leave) ---\n${reviewerNotes.slice(0, 6000)}\n` : ""}
 Tasks:
-1. Find the drop-off points: a stretch of more than ~5 s without a new fact, a surprise or a change; a slow setup; a definition before an example; a line that only repeats.
-2. Fix them in the script itself: tighten or cut lines, bring the most surprising fact earlier, add a concrete everyday example, break long sentences.
+1. Read it through as that viewer and mark only the places where you would really leave: a slow setup, a line that only repeats, an idea explained before anything concrete, a long stretch with nothing new. The rules below are goals, not a checklist: a line that breaks a rule of thumb and still holds the viewer stays as it is.
+2. Fix those places in the script itself (tighten or cut lines, bring the most surprising fact earlier, add a concrete everyday example, break a sentence that is hard to follow aloud) and leave the rest word for word. A script that already holds needs no change: answer it unchanged and say so in NOTES.
 3. Keep every fact as the brief has it: no new claims, numbers or names. Keep the length within ±10 %, the scene order, the "music" line as it is, and each scene's "kind" and "visual" unless you merge or remove that scene.
 Rules:
 ${HOOK_RULE}
@@ -151,8 +150,8 @@ const FRAME: Record<VideoFormat, string> = { short: "vertical 9:16", long: "hori
 export const WORDS: Record<VideoDuration, [number, number]> = { "30s": [85, 100], "60s": [180, 200], "3-5m": [620, 1000], "6-8m": [1250, 1600] };
 
 const SPAN: Record<VideoDuration, string> = {
-  "30s": `about 30 seconds: ${WORDS["30s"].join("–")} spoken words in total, 4–6 scenes`,
-  "60s": `about 60 seconds: ${WORDS["60s"].join("–")} spoken words in total, 8–12 scenes`,
+  "30s": `about 30 seconds: ${WORDS["30s"].join("–")} spoken words in total, 3–6 scenes`,
+  "60s": `about 60 seconds: ${WORDS["60s"].join("–")} spoken words in total, 6–12 scenes`,
   "3-5m": `3–5 minutes: ${WORDS["3-5m"].join("–")} spoken words in total, 25–45 scenes`,
   "6-8m": `6–8 minutes: ${WORDS["6-8m"].join("–")} spoken words in total, 45–70 scenes`,
 };
@@ -221,7 +220,7 @@ export function scriptPrompt(opts: {
   const speakers = series ? `"narrator" or exactly one of: ${series.characters.map((c) => JSON.stringify(c.name)).join(", ")}` : `always "narrator"`;
   const visual = series
     ? `an English image prompt for this scene's single frame: setting, which characters (by name), their pose and expression, camera angle, lighting. Do not describe the characters' looks or the art style — those are added automatically.`
-    : `an English image prompt (40–80 words) for one photographic frame: subject and what they are doing, setting, light source, camera angle. Make it ${REALISM_SHORT}.`;
+    : `an English note (20–40 words) of what this scene's single picture shows: the subject and what it is doing, where, and the hour when the narration implies one. Only the content, something one real photograph can hold, with no readable text in it — the photographic look is the art director's job later.`;
   // Explainers label each scene by what its picture does: compare/process scenes can become HyperFrames diagrams.
   const kinds = series
     ? ""

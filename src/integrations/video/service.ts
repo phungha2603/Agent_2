@@ -2537,7 +2537,7 @@ export class VideoService extends EventEmitter {
       // An edit sends the current picture first, with the note; everything else in it stays.
       const old = sc.redoEdit && sc.redo && sc.image && (await exists(path.join(dir, sc.image))) ? path.join(dir, sc.image) : undefined;
       const request = old ? `${sc.request}\nĐây là bản sửa ảnh đính kèm thứ nhất: ${sc.redo}. Giữ nguyên bố cục, góc máy, ánh sáng, nhân vật, đồ vật và mọi chi tiết khác; chỉ đổi đúng chỗ được yêu cầu.` : sc.request!;
-      const prompt = museImagePrompt(this.clean(job, request), state.style, job.format, refs.map((r) => r.item), !series);
+      const prompt = museImagePrompt(this.clean(job, request, this.spoken(job, i)), state.style, job.format, refs.map((r) => r.item), !series);
       const files = [...(old ? [old] : []), ...refs.map((r) => r.file)];
       sc.image = await this.collabImage(job, prompt, signal, files);
       // A split frame or collage is plain to see and never usable: draw it once more before anyone has to look.
@@ -2615,7 +2615,7 @@ export class VideoService extends EventEmitter {
       for (const [k, motion] of motions.entries()) {
         if (parts[k] && (await exists(path.join(dir, parts[k])))) continue;
         this.log(job, `Muse dựng clip cảnh ${i + 1}${motions.length > 1 ? ` (góc ${k + 1}/${motions.length})` : ""} — vài phút…`);
-        const prompt = museClipPrompt(this.clean(job, motion), job.format);
+        const prompt = museClipPrompt(this.clean(job, motion, this.spoken(job, i)), job.format);
         parts[k] = await this.museFile(job, "video", prompt, `muse-clip-${hash(sc.image!, motion)}`, signal, path.join(dir, sc.image!));
         // Muse always makes 10 s, but trust the file, not the promise.
         lens[k] = (await tools.duration(path.join(dir, parts[k]))) ?? CLIP_SEC;
@@ -2624,7 +2624,7 @@ export class VideoService extends EventEmitter {
         still[k] = (await this.isStill(tools, path.join(dir, parts[k])));
         if (still[k] && !signal.aborted) {
           this.log(job, `Clip cảnh ${i + 1}${motions.length > 1 ? ` góc ${k + 1}` : ""} gần như đứng yên — Muse làm lại với chuyển động rõ hơn…`);
-          const again = await this.museFile(job, "video", museClipPrompt(`${this.clean(job, motion)} ${MORE_MOTION}`, job.format), `muse-clip-${hash(sc.image!, motion, "more")}`, signal, path.join(dir, sc.image!));
+          const again = await this.museFile(job, "video", museClipPrompt(`${this.clean(job, motion, this.spoken(job, i))} ${MORE_MOTION}`, job.format), `muse-clip-${hash(sc.image!, motion, "more")}`, signal, path.join(dir, sc.image!));
           const sec = (await tools.duration(path.join(dir, again))) ?? CLIP_SEC;
           const stillAgain = await this.isStill(tools, path.join(dir, again));
           if (!stillAgain) [parts[k], lens[k], still[k]] = [again, sec, false];
@@ -2692,8 +2692,13 @@ export class VideoService extends EventEmitter {
   }
 
   /** An AI-written prompt without the words that make pictures look generated; what was removed is logged. */
-  private clean(job: JobWithSource, text: string): string {
-    const { text: out, removed } = sanitizePrompt(text);
+  /** What a scene is about, for the prompt cleaner: a glossy word the topic or the narration uses is the subject. */
+  private spoken(job: JobWithSource, scene: number): string {
+    return [job.topic, ...(job.script?.scenes[scene]?.lines.map((l) => l.text) ?? [])].join(" ");
+  }
+
+  private clean(job: JobWithSource, text: string, about = ""): string {
+    const { text: out, removed } = sanitizePrompt(text, about);
     if (removed.length) this.log(job, `Bỏ từ làm ảnh trông "AI" khỏi yêu cầu: ${removed.join(", ")}.`);
     return out;
   }

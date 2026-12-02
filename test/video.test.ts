@@ -1277,6 +1277,56 @@ describe("collab engine (Claude · Gemini · Muse)", async () => {
     const ask = motionRequestsPrompt(job, "brief", script, [{ scene: 1, image: "ly trà", seconds: 5 }]);
     expect(ask).toContain("locked off");
     expect(ask).toContain("Do not ask for an orbit");
+    // Every clip request says where it ends and what stays fixed: a clip with no stated ending drifts.
+    expect(ask).toContain("the end state");
+    expect(ask).toContain("what stays fixed");
+    expect(ask).toContain("shots of 2.5–4.5 seconds");
+  });
+
+  it("keeps a glossy word that is the video's subject, and gives a mark to only some faces", async () => {
+    const { sanitizePrompt, videoLooks, REALISM_EXAMPLES } = await import("../src/integrations/video/realism.js");
+    expect(sanitizePrompt("Ảnh cinematic một chiếc TV 4K HDR trong phòng khách", "Vì sao TV 4K HDR đắt hơn?").text).toBe("Ảnh một chiếc TV 4K HDR trong phòng khách");
+    expect(sanitizePrompt("Một chiếc TV 4K trong phòng khách", "Vì sao trời xanh").text).toBe("Một chiếc TV trong phòng khách");
+    const marks = /lúm đồng tiền|nốt ruồi|tàn nhang|răng khểnh|sống mũi cao|môi dày/;
+    const women = Array.from({ length: 40 }, (_, i) => videoLooks(`vid-${i}`).women[0]);
+    const marked = women.filter((w) => marks.test(w)).length;
+    expect(marked).toBeGreaterThan(8);
+    expect(marked).toBeLessThan(32);
+    // The samples no longer carry the motif the guide warns against.
+    expect(REALISM_EXAMPLES.join(" ")).not.toMatch(/người đi (xe máy|bộ)|trà đá/);
+  });
+
+  it("asks for two tiers from every script critic, and lets a compare scene hold two things", async () => {
+    const { scriptCritiquePrompt, scriptReviewPrompt } = await import("../src/integrations/video/collab.js");
+    const { polishPrompt, scriptPrompt } = await import("../src/integrations/video/script.js");
+    const job: any = { topic: "t", format: "short", duration: "60s", feedback: [] };
+    const script: any = { title: "t", scenes: [] };
+    const critique = scriptCritiquePrompt(job, "b", script);
+    expect(critique.indexOf("PHẢI SỬA")).toBeGreaterThan(-1);
+    expect(critique.indexOf("GỢI Ý")).toBeGreaterThan(critique.indexOf("PHẢI SỬA"));
+    expect(critique).not.toContain("3–5 giây");
+    expect(polishPrompt(job, script, "b", [])).toContain("goals, not a checklist");
+    expect(scriptReviewPrompt(job, "b", script)).toContain('except a scene of kind "compare"');
+    const write = scriptPrompt({ job, brief: "b" });
+    expect(write).toContain("6–12 scenes");
+    expect(write).toContain("20–40 words");
+    expect(write).not.toContain("moderate depth of field"); // the look is the art director's job, not the writer's
+  });
+
+  it("lets the editor hold a few clip shots past the usual length", async () => {
+    const { parseEditPlan: parse } = await import("../src/integrations/video/collab.js");
+    const held = (key?: boolean) => ({ key, onScreenText: key ? "Ý chính" : "", shots: [{ sec: 6.5, source: "clip", clip: 0, from: 0, rate: 0.7, hold: true }, { sec: 3, source: "still", zoom: 1.3 }] });
+    const plan = parse(
+      JSON.stringify({ scenes: [{ scene: 1, ...held() }, { scene: 2, ...held(true) }, { scene: 3, ...held() }], thumbnail: { scene: 1, text: "x" } }),
+      [1, 2, 3].map(() => ({ seconds: 9.5, clips: [10] })),
+      "x",
+    );
+    // Scene 1: held whole, but slow motion is for the key scene only.
+    expect(plan.scenes[0].shots[0]).toMatchObject({ source: "clip", hold: true, rate: 0.9 });
+    expect(plan.scenes[0].shots[0].sec).toBeGreaterThan(6);
+    expect(plan.scenes[1].shots[0]).toMatchObject({ hold: true, rate: 0.7 });
+    // The third hold is over the limit: cut to the usual length again.
+    expect(plan.scenes[2].shots.every((s) => !s.hold && s.sec <= 4.55)).toBe(true);
   });
 
   it("makes the editor's shots playable: lengths add up, windows stay inside their clip, no slow motion", () => {

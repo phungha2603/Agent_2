@@ -9,19 +9,19 @@
 export const REALISM_STYLE_VI =
   "ảnh chụp đời thường kiểu phóng sự bằng điện thoại hoặc ống 35mm, màu trung tính hơi trầm, da thật tự nhiên, nhiễu hạt nhẹ";
 
-/** The five layers every request must cover, in this order. */
-export const REALISM_LAYERS = `1. Subject mid-action with a natural expression: caught doing something unfinished (sipping a half-drunk drink, adjusting a collar, chin resting on a hand with visible weight), looking slightly off-camera, squinting in the sun, lips pressed or a half smile. Never standing straight, staring into the lens with a model smile. Everyday clothes in good condition: natural creases at elbows/waist, a slightly crooked collar, visible fabric weave (cotton, linen, denim).
+/** The six layers every request must cover. */
+export const REALISM_LAYERS = `1. Subject mid-action with a natural expression: by default caught doing something unfinished, eyes on what they are doing or slightly off-camera, the face doing what faces do (squinting in the sun, lips pressed, a half smile) — a posed model smile into the lens is what an ad looks like. A person may look straight into the lens in one or two scenes of a video, where the narration speaks directly to the viewer. Everyday clothes in good condition, with one small detail that suits that person and that moment (a rolled sleeve, a crease at the elbow, a collar sitting slightly off) — a different one from person to person.
 2. A lived-in setting true to the place: one or two small details that would really be there — for this place, this hour, this person — and something of the place behind the subject, so the backdrop is not empty or perfectly symmetrical. Choose them fresh for each scene: the same detail (a passer-by behind, a half-empty glass, keys on the table) in two scenes of one video reads as a formula, and viewers spot a formula faster than a flaw. A person in the background only where people would really be passing. Lived-in means used, not dirty: homes, kitchens and food look clean and cared for — the way a real family keeps them — so the viewer would eat there. No grime, stains, mould, rust, soot, peeling paint, greasy walls or filthy tiles unless the narration is about dirt.
-3. Real-world light from one named source, neutral by default: soft overcast daylight, open shade on a bright day, daylight through a window, ordinary indoor tubes. Warm low sun (golden hour, backlight) in at most ONE scene of a video — the same golden backlight in every scene is what gives AI pictures away; the light changes only when the place does. Accept real dynamic range: some shadow detail lost, a bright patch slightly blown out.
-4. A "person holding the camera" angle and framing: where someone could really stand or sit with a phone. Eye level is the usual one, but a video of nothing else is flat — across the scenes vary it the way a person filming would: a step back for the whole place, looking down at a table or into a pot, leaning in close on the detail the narration names, from a doorway or a seat. Not an angle only a crane, a drone or a camera lying on the ground gets. Composition slightly off-balance rather than centred and symmetrical.
-5. Real photographic qualities: moderate depth of field (35mm lens or a phone's normal mode), background only softly blurred, never fake heavy bokeh like a pasted backdrop. Neutral, slightly muted colours, true skin tones, colours as the eye sees them. Surfaces — skin, plastic, metal, paint — look the way they do on things in normal good condition: clean, their texture present but ordinary, as a phone camera records it. Name the camera feel: phone snapshot, f/2.2–f/5.6, light grain.
+3. Real-world light from one named source, at the hour the narration implies. By day it is neutral by default: soft overcast daylight, open shade on a bright day, daylight through a window. In the evening or at night it is the lamps that would really be on: a ceiling tube, a desk lamp, street lamps, a shop front. Warm low sun (golden hour, backlight) in at most ONE scene of a video — the same golden backlight in every scene is what gives AI pictures away; the light changes only when the place or the hour does. Accept real dynamic range: some shadow detail lost, a bright patch slightly blown out.
+4. A "person holding the camera" angle and framing: where someone could really stand or sit with a phone. Eye level is the usual one, but a video of nothing else is flat — across the scenes vary it the way a person filming would: a step back for the whole place, looking down at a table or into a pot, leaning in close on the detail the narration names, from a doorway or a seat. A high view comes from a place a person can stand: a balcony, a footbridge, an upstairs window, a hillside. An angle only a drone or a crane gets is for a scene whose narration is about the whole view (traffic across a junction, the shape of a coastline). Composition slightly off-balance rather than centred and symmetrical.
+5. Real photographic qualities: moderate depth of field (35mm lens or a phone's normal mode), background only softly blurred, never fake heavy bokeh like a pasted backdrop. Neutral, slightly muted colours, true skin tones, colours as the eye sees them. Surfaces — skin, plastic, metal, paint — look the way they do on things in normal good condition: clean, their texture present but ordinary, as a phone camera records it. The camera feel (phone or 35mm, grain) lives in the shared style; a request names a lens or an aperture only when its framing depends on it.
 6. True to the real thing: a machine part is shown where it really sits on the machine and in its real shape (a scooter's brake-fluid reservoir is the small box on the handlebar by the brake lever, not a jug on a workbench); the vehicle is the kind the narration talks about, the same one through the video unless the narration changes it; a vehicle that is moving has its rider or driver in the frame.`;
 
 /** Rewritten from the owner's samples so they obey the no-text rule. */
 export const REALISM_EXAMPLES = [
-  "Ảnh chụp lén cận cảnh chân thực một phụ nữ Việt Nam khoảng 25 tuổi ngồi ở quán cà phê vỉa hè Hà Nội. Áo phông cotton xanh navy, tóc đen buộc lỏng có vài sợi lòa xòa, hơi cúi đầu nhìn điện thoại trên tay, mím môi nhẹ. Nắng ban ngày hắt qua mái hiên, bóng đổ mềm trên mặt; da thật tự nhiên. Góc bàn gỗ với ly trà đá đã tan đá và vài tờ hóa đơn; người đi xe máy phía sau mờ chuyển động. Chất ảnh điện thoại, nhiễu hạt nhẹ, độ sâu trường ảnh vừa phải, f/2.2.",
-  "Ảnh thực tế một đôi giày thể thao trắng không nhãn hiệu đặt tự nhiên trên sàn xi măng xám của một phòng gym bình dân. Giày đang dùng hằng ngày, còn tốt: dây buộc hơi lỏng, thân giày sạch. Đèn tuýp trên cao, ánh sáng trung tính, bóng đổ thật. Hậu cảnh vài quả tạ tay và góc túi tập đặt tự nhiên. Ngang tầm mắt nhìn xuống, nét tập trung vào đường may trên thân giày, phần còn lại mờ dần tự nhiên. Chất ảnh raw, màu không rực, thấy rõ thớ vải và vân cao su.",
-  "Khoảnh khắc đường phố chân thực, ngang tầm mắt, một người đàn ông khoảng 35 tuổi đạp chiếc xe đạp chở giỏ rau và vài túi nilon trên con phố nhỏ ở TP.HCM giờ tan tầm. Đội mũ lưỡi trai, áo sơ mi caro, nhìn về phía trước. Trời râm sáng, ánh sáng dịu và đều trên mặt đường nhựa dưới tán cây. Xung quanh đông xe máy, vài người đi bộ hơi mờ, biển hiệu cửa hàng phía sau mờ nhòe không đọc được chữ. Nhiễu hạt nhẹ, f/5.6 bắt nét cả khung cảnh nhưng vẫn có mờ chuyển động tự nhiên, màu trung tính hơi trầm.",
+  "Buổi tối trong gian bếp một nhà phố, người đàn ông khoảng 35 tuổi, áo thun xám xắn tay, đang nghiêng người khuấy nồi canh trên bếp ga, mắt nhìn vào nồi. Đèn tuýp trắng trên trần là nguồn sáng duy nhất, bóng đổ rõ dưới kệ treo; ô cửa sổ sau lưng đã tối. Mặt bếp inox sạch, cạnh bếp là rổ rau vừa rửa còn đọng nước. Máy đứng ở cửa bếp nhìn vào, ngang tầm ngực, người lệch về bên trái khung. Hơi nước bốc lên từ nồi.",
+  "Cận cảnh một chiếc má phanh đĩa xe máy đã mòn gần hết, nằm trên tấm giẻ xanh sạch ở bàn thợ. Buổi sáng, ánh sáng trời từ cửa xưởng bên phải hắt vào, bóng đổ mềm sang trái. Lớp bố phanh mỏng và nhẵn bóng, tấm thép lưng xỉn màu, mép hơi vát vì mòn lệch. Máy nhìn chếch từ trên xuống ở khoảng cách một cánh tay, nét vào mép lớp bố, mặt bàn gỗ phía sau mờ dần.",
+  "Từ ban công tầng ba nhìn xuống một ngã tư nhỏ ở Đà Nẵng giữa trưa trời nhiều mây: dòng xe máy đang rẽ trái, một chiếc xe buýt xanh chờ ở vạch dừng. Ánh sáng tán đều, bóng dưới gầm xe nhạt. Lan can sắt của ban công lọt vào mép dưới khung, hơi mờ. Mặt đường nhựa khô, hàng cây hai bên che bớt mặt tiền các ngôi nhà. Toàn cảnh nét từ gần tới xa, xe đang chạy hơi nhoè chuyển động.",
 ];
 
 /**
@@ -29,10 +29,10 @@ export const REALISM_EXAMPLES = [
  * words "texture", "worn", "used" pull that way), so every request states one.
  */
 export const AGE_RULE =
-  "People and hands: unless the narration is about someone older or younger, every person — and every hand in a close-up — is a healthy adult of about 25–40 with smooth, healthy skin. State that in the request and in the cast description (e.g. \"bàn tay một người đàn ông khoảng 30 tuổi, da mịn khoẻ\").";
+  "Main people and hands: unless the narration is about someone older or younger, each main person — and every hand in a close-up — is a healthy adult of about 25–40 with smooth, healthy skin. State that in the request and in the cast description (e.g. \"bàn tay một người đàn ông khoảng 30 tuổi, da mịn khoẻ\"). People in the background are whoever would really be there — children, the old, any age — each with an age when the request mentions them.";
 /** The same, as the last line Muse or Gemini reads before drawing. */
 export const AGE_RULE_VI =
-  "Người và bàn tay trong ảnh là người trưởng thành khoảng 25–40 tuổi, da mịn khoẻ, trừ khi mô tả ở trên ghi tuổi khác hoặc nhân vật có ảnh tham chiếu.";
+  "Nhân vật chính và bàn tay cận cảnh là người trưởng thành khoảng 25–40 tuổi, da mịn khoẻ, trừ khi mô tả ở trên ghi tuổi khác hoặc nhân vật có ảnh tham chiếu.";
 
 /**
  * Main people are pleasant to look at, in an everyday way. Told as concrete
@@ -65,7 +65,9 @@ export function videoLooks(seed: string): { women: string[]; men: string[] } {
     const traits = [FACES, EYES, MARKS, SKIN, hair, build];
     const first = traits.map((list, t) => draw(`${who}0:${t}`) % list.length);
     const second = traits.map((list, t) => (first[t] + 1 + (draw(`${who}1:${t}`) % (list.length - 1))) % list.length);
-    return [first, second].map((ix) => ix.map((n, t) => traits[t][n]).join(", "));
+    // A dimple or a mole on every single face is a pattern of its own: about half the people get one.
+    const marked = (k: number) => draw(`${who}${k}:mark`) % 2 === 0;
+    return [first, second].map((ix, k) => ix.map((n, t) => (traits[t] === MARKS && !marked(k) ? "" : traits[t][n])).filter(Boolean).join(", "));
   };
   return { women: pair("f", HAIR_F, BUILD_F), men: pair("m", HAIR_M, BUILD_M) };
 }
@@ -78,7 +80,7 @@ export const looksBlock = (seed: string) => {
 
 /** Full guide for the AI that writes the picture requests. */
 export const REALISM_GUIDE = `--- Realism guide: a candid everyday moment someone happened to catch, never a staged ad poster ---
-Write every request as ONE paragraph of 90–150 words covering these layers in order. Describe only what IS in the frame, in positive terms ("da mịn khoẻ", "bề mặt sạch", "ánh sáng ban ngày dịu") — an image model draws the words it reads, so a request never lists what to avoid ("không vết xước", "không chia đôi") and never dwells on scratches, dust, wrinkles or wear. Each request is ONE single photograph that fills the frame from one camera position:
+Write every request as ONE paragraph of 60–150 words that covers these layers, in whatever order reads naturally for that scene — requests that all follow one skeleton give pictures that all look alike. Describe only what IS in the frame, in positive terms ("da mịn khoẻ", "bề mặt sạch", "ánh sáng ban ngày dịu") — an image model draws the words it reads, so a request never lists what to avoid ("không vết xước", "không chia đôi") and never dwells on scratches, dust, wrinkles or wear. Each request is ONE single photograph that fills the frame from one camera position:
 ${REALISM_LAYERS}
 ${AGE_RULE}
 Your request is all the image model knows about the light, the hour, the state of things and where people look: nothing is added after it to set them. So every request names its light source and time of day (a night street under sodium lamps, a kitchen under a tube light in the evening, when that is what the narration is about) and the condition of what it shows (worn brake pads look worn when the narration is about wear).
@@ -86,10 +88,6 @@ Shop signs, papers and screens may appear but stay blurred or turned away: no re
 When a scene cannot be a street-level moment (space, cells, a historical event, a diagram idea), keep layers 3–6: show it as a real photo someone could have taken (a lab bench, a museum display, a telescope at night, an archive photo) rather than a glossy render.
 --- Sample requests (follow their structure and their Vietnamese wording style; their props, places and angles are theirs — do not reuse them) ---
 ${REALISM_EXAMPLES.map((e, i) => `Sample ${i + 1}: ${e}`).join("\n")}`;
-
-/** Short version for prompts that write one line per scene. */
-export const REALISM_SHORT =
-  "one single full-frame photograph of a candid everyday moment: subject mid-action looking slightly off-camera, everyday clothes with natural creases, a lived-in, clean setting with one or two details true to that place (different from scene to scene), one named real light source, neutral by default (soft overcast daylight, open shade, window light; warm low sun in at most one scene), the real object in its real place and shape, a moving vehicle with its rider, an angle a person with a phone could really take (mostly eye level; some scenes wider, closer or looking down) with a slightly off-centre subject, moderate depth of field, neutral muted colours, true skin texture; people and hands are healthy adults of about 25–40 unless the narration says otherwise (never elderly, wrinkled hands). No readable text or real people";
 
 /**
  * Appended to what the image model is sent, as the last word on the look. All
@@ -151,15 +149,27 @@ export const GLOSSY_WORDS = [
   "tuyệt đẹp",
 ];
 
+/**
+ * Glossy words that can also be what the video is about (a 4K television, HDR
+ * photos, a cinema): kept when the topic or the scene's narration says them.
+ */
+const SUBJECT_WORDS = new Set(["8k", "4k", "hdr", "bokeh", "glossy", "điện ảnh", "siêu thực", "hoàn hảo", "huyền ảo", "ánh sáng studio", "studio lighting", "volumetric"]);
+
 const NEGATION = /(?:^|[\s,(])(no|not|without|avoid|never|non|không|tránh|đừng|chẳng|chứ không|không có)\s+(?:[\p{L}-]+\s+){0,2}$/iu;
 const escapeRe = (w: string) => w.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 
-/** The prompt without glossy words (negated ones kept), and which words went. */
-export function sanitizePrompt(text: string): { text: string; removed: string[] } {
+const wordRe = (w: string) => new RegExp(`(?<![\\p{L}\\p{N}])${escapeRe(w)}(?![\\p{L}\\p{N}])`, "giu");
+
+/**
+ * The prompt without glossy words (negated ones kept), and which words went.
+ * `about` = the topic and the scene's narration: a word they use is the subject, not gloss.
+ */
+export function sanitizePrompt(text: string, about = ""): { text: string; removed: string[] } {
   const removed: string[] = [];
   let out = text;
   for (const w of [...GLOSSY_WORDS].sort((a, b) => b.length - a.length)) {
-    const re = new RegExp(`(?<![\\p{L}\\p{N}])${escapeRe(w)}(?![\\p{L}\\p{N}])`, "giu");
+    if (SUBJECT_WORDS.has(w) && wordRe(w).test(about)) continue;
+    const re = wordRe(w);
     out = out.replace(re, (m, offset: number, all: string) => {
       if (NEGATION.test(all.slice(Math.max(0, offset - 40), offset))) return m;
       removed.push(m.toLowerCase());
@@ -184,7 +194,7 @@ export function sanitizePrompt(text: string): { text: string; removed: string[] 
  * MOTION_SIMPLE), not to the video model.
  */
 export const MOTION_REALISM =
-  "Chuyển động như ngoài đời: tốc độ thật, đúng trọng lực và vật lý; mỗi chuyển động có lý do (theo người, theo vật đang nói tới). Máy quay chỉ làm đúng một kiểu như mô tả ở trên, đều tay từ đầu đến cuối clip. Người, khuôn mặt và đồ vật giữ nguyên hình dạng, cấu tạo và số lượng như trong ảnh từ đầu đến cuối clip; bàn tay chỉ đặt lên, bóp, nhả, ấn hoặc đưa tới.";
+  "Chuyển động như ngoài đời: tốc độ thật, đúng trọng lực và vật lý; mỗi chuyển động có lý do (theo người, theo vật đang nói tới). Máy quay chỉ làm đúng một kiểu như mô tả ở trên, đều tay từ đầu đến cuối clip. Người, khuôn mặt và đồ vật giữ nguyên hình dạng, cấu tạo và số lượng như trong ảnh từ đầu đến cuối clip.";
 
 /** The camera of a clip, chosen per clip by the writer: handheld shake on every clip was a formula of its own. */
 export const MOTION_CAMERA =
@@ -195,7 +205,7 @@ export const MOTION_CAMERA =
  * (unbuckling a helmet strap, unscrewing a cap), so those are never asked for.
  */
 export const MOTION_SIMPLE =
-  "Never ask for an action that changes an object's shape or parts — opening, unbuckling, unscrewing, taking off, putting on, assembling, peeling: the model morphs the object and the frames ghost. When the narration describes such an action, the clip shows the moment just before or just after it (a hand resting on the buckle; the cap already off, lying beside), with simple motion only: a hand squeezes, releases, presses or reaches; a wheel turns; steam, smoke, water, wind; a person or vehicle passes.";
+  "Never ask for an action that changes an object's shape or parts — opening, unbuckling, unscrewing, taking off, putting on, assembling, peeling: the model morphs the object and the frames ghost. When the narration describes such an action, the clip shows the moment just before or just after it (a hand resting on the buckle; the cap already off, lying beside), with simple motion only: a hand squeezes, releases, presses or reaches; a wheel turns; steam, smoke, water, wind; a person or vehicle passes. The one exception: when doing that action is what the narration teaches (a how-to step the viewer must see done), ONE clip of that scene may try it — a single simple action, finished within the first 3–4 seconds, the hands and the part large and clear — and the scene's other clips, if it has any, stay with the moment before or after, so the editor has something safe to cut to.";
 
 /** Added to a clip request whose first try barely moved. */
 export const MORE_MOTION =

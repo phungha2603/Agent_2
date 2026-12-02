@@ -109,6 +109,8 @@ export interface Shot {
   focus?: { x: number; y: number };
   /** punch = a quick zoom-in cut onto a detail; cut = a plain cut. */
   cut?: "cut" | "punch";
+  /** clip only: one continuous action worth watching whole — may run past the usual shot length (a few per video). */
+  hold?: boolean;
 }
 
 /** A stretch of a clip the text check flagged (letters, numbers, logos). */
