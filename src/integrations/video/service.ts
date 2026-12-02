@@ -10,7 +10,7 @@ import { MORE_MOTION, lockedOff, sanitizePrompt } from "./realism.js";
 import { autoShots, clipsOf, normalizeShots, speechBreaks } from "./shots.js";
 import type { MusicProvider } from "./music.js";
 import type { GeminiWebImages } from "./geminiWeb.js";
-import { CLIP_SEC, castIdOf, editPlan, imageRequests, motionRequests, museClipPrompt, museImagePrompt, researchDebate, reviewScript, reviewEdit, scriptDebate, type CastItem, type CollabCtx, type CollabState, type EditPlan, type EditScene } from "./collab.js";
+import { CLIP_SEC, anglePicturePrompt, castIdOf, turnsFace, editPlan, imageRequests, motionRequests, museClipPrompt, museImagePrompt, researchDebate, reviewScript, reviewEdit, scriptDebate, type CastItem, type CollabCtx, type CollabState, type EditPlan, type EditScene } from "./collab.js";
 import { STILL_SCORE, STILL_SCORE_LOCKED, createClipTools, type ClipTools } from "./clipTools.js";
 import { UserError } from "../../orchestrator/scheduler.js";
 import { writeFileAtomic } from "../../store/atomicWrite.js";
@@ -606,7 +606,7 @@ export class VideoService extends EventEmitter {
       if (!sc) continue;
       sc.fixNote = `${FIX_KINDS[it.kind]}: ${it.fix}`;
       if (it.kind === "image_edit" || it.kind === "image_redraw") Object.assign(sc, { redo: it.fix, redoEdit: it.kind === "image_edit" || undefined });
-      else if (it.kind === "clip") Object.assign(sc, { clipNote: it.fix, clipKey: undefined, motions: undefined, motion: undefined, parts: [], clip: undefined });
+      else if (it.kind === "clip") Object.assign(sc, { clipNote: it.fix, clipKey: undefined, motions: undefined, motion: undefined, angles: undefined, angleImages: undefined, parts: [], clip: undefined });
       else if (it.kind === "edit") {
         const note = `Cảnh ${it.scene}: ${it.fix}`;
         if (!(state.editNotes ??= []).includes(note)) state.editNotes.push(note);
@@ -2509,7 +2509,7 @@ export class VideoService extends EventEmitter {
         const sc = state.scenes[i];
         try {
           const hf = await this.hyperframesSceneClip(job, script.scenes[i], i, voiced[i].durationSec, dir, signal, sc.redo);
-          Object.assign(sc, { image: hf.image, clip: hf.clip, clipSec: hf.clipSec, clipKey: hf.image, parts: [hf.clip], clipLens: [hf.clipSec], motions: [], motion: undefined, graphic: true, redo: undefined });
+          Object.assign(sc, { image: hf.image, clip: hf.clip, clipSec: hf.clipSec, clipKey: hf.image, parts: [hf.clip], clipLens: [hf.clipSec], motions: [], motion: undefined, angles: undefined, angleImages: undefined, graphic: true, redo: undefined });
           await this.save();
         } catch (e) {
           if (!signal.aborted) graphicErrors.push({ scene: i + 1, error: `Sơ đồ HyperFrames: ${(e as Error).message}` });
@@ -2601,9 +2601,9 @@ export class VideoService extends EventEmitter {
     // Motions are written once per picture; a retry keeps them and the clips already made.
     const toPlan = need.filter((i) => !state.scenes[i].motions?.length || state.scenes[i].clipKey !== state.scenes[i].image);
     if (toPlan.length) {
-      const plans = await motionRequests(job, job.research ?? "", job.script!, toPlan.map((i) => ({ scene: i + 1, image: state.scenes[i].request ?? "", seconds: job.scenes![i].durationSec, note: state.scenes[i].clipNote })), ctx);
+      const plans = await motionRequests(job, job.research ?? "", job.script!, toPlan.map((i) => ({ scene: i + 1, image: state.scenes[i].request ?? "", seconds: job.scenes![i].durationSec, note: state.scenes[i].clipNote })), ctx, Boolean(this.deps.geminiWeb));
       if (signal.aborted) return;
-      for (const p of plans) Object.assign(state.scenes[p.scene - 1], { motions: p.motions, motion: p.motions[0], parts: [], clipLens: [], clip: undefined, clipSec: undefined });
+      for (const p of plans) Object.assign(state.scenes[p.scene - 1], { motions: p.motions, motion: p.motions[0], angles: p.angles, angleImages: undefined, parts: [], clipLens: [], clip: undefined, clipSec: undefined });
       await this.save();
     }
     let made = 0;
@@ -2612,11 +2612,23 @@ export class VideoService extends EventEmitter {
       const motions = sc.motions?.length ? sc.motions : [sc.motion ?? "Chuyển động tự nhiên"];
       const parts = (sc.parts ??= []);
       const lens = (sc.clipLens ??= []);
-      for (const [k, motion] of motions.entries()) {
+      for (let k = 0; k < motions.length; k++) {
+        const motion = motions[k];
         if (parts[k] && (await exists(path.join(dir, parts[k])))) continue;
+        // A clip from a second camera starts from that camera's own picture; without the picture there is no such clip.
+        const start = await this.clipStart(job, i, k, signal);
+        if (signal.aborted) return;
+        if (!start) {
+          for (const list of [motions, sc.angles, sc.angleImages, parts, lens, sc.clipStill]) if (list && list.length > k) list.splice(k, 1);
+          k--;
+          await this.save();
+          continue;
+        }
         this.log(job, `Muse dựng clip cảnh ${i + 1}${motions.length > 1 ? ` (góc ${k + 1}/${motions.length})` : ""} — vài phút…`);
-        const prompt = museClipPrompt(this.clean(job, motion, this.spoken(job, i)), job.format);
-        parts[k] = await this.museFile(job, "video", prompt, `muse-clip-${hash(sc.image!, motion)}`, signal, path.join(dir, sc.image!));
+        const face = await this.faceRef(job, i, motion);
+        const attach = face ? [path.join(dir, start), face.file] : path.join(dir, start);
+        const prompt = museClipPrompt(this.clean(job, motion, this.spoken(job, i)), job.format, face?.who);
+        parts[k] = await this.museFile(job, "video", prompt, `muse-clip-${hash(start, motion)}`, signal, attach);
         // Muse always makes 10 s, but trust the file, not the promise.
         lens[k] = (await tools.duration(path.join(dir, parts[k]))) ?? CLIP_SEC;
         // A clip where nothing moves reads as a slideshow: Muse gets one more try with the motion spelt out.
@@ -2624,7 +2636,7 @@ export class VideoService extends EventEmitter {
         still[k] = await this.isStill(tools, path.join(dir, parts[k]), motion);
         if (still[k] && !signal.aborted) {
           this.log(job, `Clip cảnh ${i + 1}${motions.length > 1 ? ` góc ${k + 1}` : ""} gần như đứng yên — Muse làm lại với chuyển động rõ hơn…`);
-          const again = await this.museFile(job, "video", museClipPrompt(`${this.clean(job, motion, this.spoken(job, i))} ${MORE_MOTION}`, job.format), `muse-clip-${hash(sc.image!, motion, "more")}`, signal, path.join(dir, sc.image!));
+          const again = await this.museFile(job, "video", museClipPrompt(`${this.clean(job, motion, this.spoken(job, i))} ${MORE_MOTION}`, job.format, face?.who), `muse-clip-${hash(start, motion, "more")}`, signal, attach);
           const sec = (await tools.duration(path.join(dir, again))) ?? CLIP_SEC;
           const stillAgain = await this.isStill(tools, path.join(dir, again), motion);
           if (!stillAgain) [parts[k], lens[k], still[k]] = [again, sec, false];
@@ -2664,14 +2676,64 @@ export class VideoService extends EventEmitter {
 
   /** What Claude edits from: narration and the measured clip of each scene. */
   private editScenes(job: JobWithSource): EditScene[] {
-    return job.scenes!.map((a, i) => ({ seconds: a.durationSec, breaks: speechBreaks(a.captions), clips: this.sceneClips(job, i).map((c) => ({ sec: c.sec, motion: c.motion, bad: c.bad, still: c.still })) }));
+    return job.scenes!.map((a, i) => ({ seconds: a.durationSec, breaks: speechBreaks(a.captions), clips: this.sceneClips(job, i).map((c) => ({ sec: c.sec, motion: c.motion, bad: c.bad, still: c.still, angle: c.angle })) }));
   }
 
   /** A collab scene's clips (one per camera move) with their measured length. */
-  private sceneClips(job: JobWithSource, i: number): { file: string; sec: number; motion?: string; bad?: ClipFlag[]; still?: boolean }[] {
+  private sceneClips(job: JobWithSource, i: number): { file: string; sec: number; motion?: string; bad?: ClipFlag[]; still?: boolean; angle?: string }[] {
     const sc = job.collab!.scenes[i];
     const parts = sc?.parts?.length ? sc.parts : sc?.clip ? [sc.clip] : [];
-    return parts.map((file, k) => ({ file, sec: sc.clipLens?.[k] ?? CLIP_SEC, motion: sc.motions?.[k] ?? (k === 0 ? sc.motion : undefined), bad: sc.clipFlags?.[k]?.length ? sc.clipFlags[k] : undefined, still: sc.clipStill?.[k] || undefined }));
+    return parts.map((file, k) => ({ file, sec: sc.clipLens?.[k] ?? CLIP_SEC, motion: sc.motions?.[k] ?? (k === 0 ? sc.motion : undefined), bad: sc.clipFlags?.[k]?.length ? sc.clipFlags[k] : undefined, still: sc.clipStill?.[k] || undefined, angle: sc.angleImages?.[k] ? sc.angles?.[k] : undefined }));
+  }
+
+  /**
+   * The picture clip `k` of a scene starts from: the approved one, or — when
+   * the clip was planned from a second camera position — that position's own
+   * picture, drawn from the approved one (attached, so people, things and
+   * light stay) and cleaned of text like any other. Undefined = the second
+   * picture could not be made, so that clip is left out: its request
+   * describes a frame the approved picture does not show.
+   */
+  private async clipStart(job: JobWithSource, i: number, k: number, signal: AbortSignal): Promise<string | undefined> {
+    const sc = job.collab!.scenes[i];
+    const dir = this.jobDir(job.id);
+    const angle = sc.angles?.[k];
+    if (!angle) return sc.image!;
+    const have = sc.angleImages?.[k];
+    if (have && (await exists(path.join(dir, have)))) return have;
+    if (!this.deps.geminiWeb) return undefined;
+    try {
+      this.log(job, `Gemini ${this.deps.geminiWeb.mode} vẽ góc máy thứ hai cho cảnh ${i + 1} (clip ${k + 1}) từ ảnh đã duyệt…`);
+      let file = await this.collabImage(job, anglePicturePrompt(this.clean(job, angle, this.spoken(job, i)), job.collab!.style, job.format), signal, [path.join(dir, sc.image!)]);
+      const check = this.deps.textCheck;
+      let seen = check ? await check(path.join(dir, file)) : undefined;
+      if (seen && !seen.ok && seen.boxes?.length && this.deps.imageFix && !seen.split) {
+        const clean = `clean-${file.replace(/\.[a-z0-9]+$/i, "")}.png`;
+        await this.deps.imageFix.inpaint(path.join(dir, file), path.join(dir, clean), seen.boxes, signal);
+        seen = await check!(path.join(dir, clean));
+        file = clean;
+      }
+      if (seen && (!seen.ok || seen.split)) throw new Error(seen.split ? "ảnh bị chia khung" : `ảnh còn chữ/logo (${seen.note})`);
+      (sc.angleImages ??= [])[k] = file;
+      await this.save();
+      return file;
+    } catch (e) {
+      if (signal.aborted) return undefined;
+      this.log(job, `⚠ Cảnh ${i + 1}: không có ảnh góc máy thứ hai (${(e as Error).message.slice(0, 200)}) — bỏ clip đó, cảnh dùng các clip còn lại và khung cắt ảnh.`);
+      return undefined;
+    }
+  }
+
+  /** A series character's portrait, for a clip that turns that character's face: Muse keeps a face it is shown better than one it has to guess. */
+  private async faceRef(job: JobWithSource, i: number, motion: string): Promise<{ who: string; file: string } | undefined> {
+    if (!job.seriesId || !turnsFace(motion)) return undefined;
+    const series = this.series.find((x) => x.id === job.seriesId);
+    const uses = job.collab!.scenes[i].uses ?? [];
+    const people = (series?.characters ?? []).filter((c) => c.refImage && uses.includes(castIdOf(c.name)));
+    // With two characters in the frame one portrait cannot say whose face it is.
+    if (people.length !== 1) return undefined;
+    const file = path.join(this.seriesDir(series!.id), people[0].refImage!);
+    return (await exists(file)) ? { who: people[0].name, file } : undefined;
   }
 
   /** `request` = what the clip was asked to do: a locked-off camera moves little by design. */

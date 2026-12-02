@@ -111,11 +111,12 @@ export function createMuseAgent(opts: { serverPath: string; profileDir?: string;
         let chat = await call("muse_chat", { prompt, new_thread: true, files: mopts.files, timeout_sec: chatSec }, chatSec);
         const thread = String(chat.threadUrl ?? "");
         if (mopts.want === "video" && !chat.timedOut && VIDEO_BLOCKED.test(String(chat.reply ?? ""))) throw new MuseVideoBlocked(String(chat.reply).split("\n")[0].slice(0, 300));
-        let files = await collectMedia(call, prompt, thread, mopts.dir, mopts.signal, { totalMs: chat.timedOut ? left() : MEDIA_WAIT_MS, want: mopts.want, wantMs: left() });
+        const marker: string | undefined = typeof chat.marker === "string" ? chat.marker : undefined;
+        let files = await collectMedia(call, prompt, thread, mopts.dir, mopts.signal, { totalMs: chat.timedOut ? left() : MEDIA_WAIT_MS, want: mopts.want, wantMs: left(), marker });
         if (!files.length && !chat.timedOut && Date.now() - began < timeoutSec * 500) {
           // Muse sometimes asks to confirm before generating: confirm once (not when most of the wait is already spent).
           chat = await call("muse_chat", { prompt: "Đồng ý. Tạo ngay đúng như mô tả trên, không cần hỏi thêm.", timeout_sec: chatSec }, chatSec);
-          files = await collectMedia(call, prompt, thread, mopts.dir, mopts.signal, { totalMs: chat.timedOut ? left() : MEDIA_WAIT_MS, want: mopts.want, wantMs: left() });
+          files = await collectMedia(call, prompt, thread, mopts.dir, mopts.signal, { totalMs: chat.timedOut ? left() : MEDIA_WAIT_MS, want: mopts.want, wantMs: left(), marker });
         }
         if (!files.length && chat.timedOut) throw new Error(`Muse chưa tạo xong sau ${Math.round((Date.now() - began) / 1000)} giây.`);
         const reply = String(chat.reply ?? "");
@@ -317,7 +318,7 @@ export async function collectMedia(
   thread: string,
   dir: string,
   signal?: AbortSignal,
-  wait: { totalMs?: number; pollMs?: number; want?: "image" | "video"; wantMs?: number; retryMs?: number } = {},
+  wait: { totalMs?: number; pollMs?: number; want?: "image" | "video"; wantMs?: number; retryMs?: number; marker?: string } = {},
 ): Promise<MuseMediaFile[]> {
   const { readFile, unlink } = await import("node:fs/promises");
   const head = squash(prompt).slice(0, 120);
@@ -326,8 +327,11 @@ export async function collectMedia(
     const chat = await call("muse_read_chat", { max: 60 }, 120);
     const msgs: { role?: string; text?: string; media?: string[] }[] = Array.isArray(chat?.messages) ? chat.messages : [];
     let at = -1;
+    // The bridge's own tag on the message is exact. The prompt's first words are not: every clip request
+    // opens with the same fixed sentence, so they only tell "the last such request" — another clip's, when ours never arrived.
+    const mine = (m: { role?: string; text?: string }) => m.role === "user" && (wait.marker ? (m.text ?? "").includes(wait.marker) : squash(m.text ?? "").startsWith(head));
     msgs.forEach((m, i) => {
-      if (m.role === "user" && squash(m.text ?? "").startsWith(head)) at = i;
+      if (mine(m)) at = i;
     });
     return new Set(at === -1 ? [] : msgs.slice(at + 1).filter((m) => m.role === "assistant").flatMap((m) => m.media ?? []));
   };

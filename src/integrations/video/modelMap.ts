@@ -91,6 +91,7 @@ export function videoModelMap(m: ModelInputs): ModelRow[] {
     { stage: "Âm thanh", step: "Giọng đọc", styles: ALL, who: "VieNeu-TTS", model: m.tts === "vieneu" ? "VieNeu-TTS-v3-Turbo" : "Giọng giả (mock)", via: "Trên máy", env: "VIENEU_DIR", on: m.tts === "vieneu" },
     { stage: "Âm thanh", step: "Nhạc nền", styles: ALL, who: "ACE-Step", model: "acestep-v15-turbo", via: "Trên máy", fallback: m.music.stock ? "Nhạc CC0 từ Openverse" : undefined, env: "ACESTEP_DIR", on: m.music.ai },
 
+    { stage: "Clip và dựng", step: "Ảnh góc máy thứ hai (cảnh nhiều clip), vẽ từ ảnh đã duyệt", styles: COLLAB, ...drawer, fallback: "Không vẽ được hoặc còn chữ → bỏ clip đó, cảnh dùng các clip còn lại", on: Boolean(m.collab) && Boolean(m.geminiWeb) },
     { stage: "Clip và dựng", step: "Clip 10 giây từ ảnh", styles: COLLAB, who: "Muse", ...muse, fallback: "Clip ít chuyển động → làm lại 1 lần", on: Boolean(m.collab) && m.muse },
     { stage: "Clip và dựng", step: "Sơ đồ động (HyperFrames)", styles: EXPLAINER, who: "Claude", model: m.hyperframes ?? "—", via: "Claude CLI có công cụ", env: "VIDEO_HYPERFRAMES_MODEL", on: Boolean(m.hyperframes) },
     { stage: "Clip và dựng", step: "Motion graphics", styles: "LumReels", who: "LumReels", model: m.lumreels === "auto" ? "Tự chọn (Opus cho 3D, Sonnet cho 2D)" : (m.lumreels ?? "—"), via: "LumReels trên máy", env: "LUMREELS_MODEL", on: Boolean(m.lumreels) },

@@ -51,6 +51,10 @@ export interface CollabScene {
   motion?: string;
   /** One motion per Muse clip when the scene needs several (the first equals `motion`). */
   motions?: string[];
+  /** Per clip: the second camera position that clip starts from, when it has its own picture. */
+  angles?: (string | undefined)[];
+  /** Per clip: the picture drawn for `angles`; a clip without one starts from `image`. */
+  angleImages?: (string | undefined)[];
   /** The scene's Muse clips in order; `clip` is them joined (or the only one). */
   parts?: string[];
   clip?: string;
@@ -471,21 +475,27 @@ Answer with exactly one \`\`\`json block:
 }
 
 /**
- * How many 10-second Muse clips a scene needs: one gives up to ~12 s of
- * shots (with crops of the picture in between); a longer scene gets more
- * clips of the same picture, each a different camera move, at most 3.
+ * How many 10-second Muse clips a scene needs: a clip written as three timed
+ * beats gives three windows to cut to, so one covers up to ~14 s of shots
+ * (with crops of the picture in between) and each further clip ~12 s more,
+ * at most 3.
  */
 export function clipsNeeded(narrationSec: number): number {
-  return narrationSec <= 12 ? 1 : Math.min(MAX_CLIPS, Math.ceil(narrationSec / 9.5));
+  return narrationSec <= 14 ? 1 : Math.min(MAX_CLIPS, Math.ceil(narrationSec / 12));
 }
 
 export interface MotionPlan {
   scene: number;
-  /** One camera move per clip, all from the approved picture. */
+  /** One request per clip. */
   motions: string[];
+  /** Per clip: where a second camera stands, when that clip starts from its own picture instead of the approved one (never the first clip). */
+  angles?: (string | undefined)[];
 }
 
-export function motionRequestsPrompt(job: VideoJob, brief: string, script: Script, scenes: { scene: number; image: string; seconds: number; note?: string }[]): string {
+/** A viewpoint that reads as a new angle is a camera somewhere else, not the same frame moved a little. */
+const ANGLE_RULE = `A scene with more than one clip may give its later clips their own picture: "angles" lists, per clip, null (the clip starts from the approved picture) or one Vietnamese sentence of 15–35 words saying where a second camera stands at the same moment and what fills its frame — "Máy đứng sát bên trái xe, ngang tầm tay lái: cận hai bàn tay trên tay lái và cần phanh, thấy một phần tay áo." The art model redraws the approved picture from there with the same people, clothes, objects, place and light, and that clip begins on the new picture, so its request describes the start as the new viewpoint shows it. The first entry is always null. Choose a viewpoint that is clearly another camera (close on the thing the narration names, a step back for the whole place, from the other side) and that shows only things the approved picture or its request already has; describe what is in the frame, nothing to avoid. Cutting between two real viewpoints looks like two cameras, where two moves over one picture look like one frame drifting two ways — so a scene with two or more clips usually has at least one angle.`;
+
+export function motionRequestsPrompt(job: VideoJob, brief: string, script: Script, scenes: { scene: number; image: string; seconds: number; note?: string }[], angles = false): string {
   return `MOTION REQUESTS: The owner approved Muse's pictures for a Vietnamese video. Muse turns a picture into a clip of exactly ${CLIP_SEC} seconds (image → video; the length cannot be changed). The editor never plays a clip whole: it cuts each scene into shots of ${SHOT_SEC[job.format][0]}–${SHOT_SEC[job.format][1]} seconds, using the most natural moments of the clips between crops of the picture. A long scene gets several clips of the same picture, each a different camera move, so the editor can cut between angles.
 Topic: ${job.topic}
 --- Claude's research brief ---
@@ -506,9 +516,9 @@ For each scene write "clips": one request per clip, in natural Vietnamese — on
 4. the last beat ends on a stated resting state ("…rồi dừng lại, tay đặt yên trên tay lái");
 5. the lock line, written for this picture: what must stay, by name and not described again, each with what it must not do, and one landmark of the background — "Giữ đúng gương mặt, mũ và áo khoác; người lái ngồi nguyên trên yên, không quay mặt về ống kính, không đổi xe. Hộ lan đỏ trắng và vách núi giữ nguyên." What a request neither shows at the start nor locks, the model treats as free to change (a guardrail left out of the lock line changed colour halfway).
 The beats and the lock line are never left out. ${MOTION_CAMERA} ${MOTION_PEOPLE} ${MOTION_LITERAL} A camera move alone is not enough: something in the picture itself must visibly move (steam, water, hands, people, leaves); if the picture has nothing that moves, add a natural action (a hand reaches in, steam starts to rise, a person walks past). ${MOTION_SIMPLE}
-Muse is sent this line with every request, so write requests that fit it and do not repeat it: ${MOTION_REALISM}
+Muse is sent this line with every request, so write requests that fit it and do not repeat it: ${MOTION_REALISM}${angles ? `\n${ANGLE_RULE}` : ""}
 Answer with exactly one \`\`\`json block:
-{"scenes": [{"scene": 1, "clips": ["..."]}]}`;
+{"scenes": [{"scene": 1, "clips": ["..."]${angles ? ', "angles": [null]' : ""}}]}`;
 }
 
 export function parseMotions(text: string, want: { scene: number; seconds: number }[]): MotionPlan[] {
@@ -520,7 +530,10 @@ export function parseMotions(text: string, want: { scene: number; seconds: numbe
     const motions = raw.map((m) => (typeof m === "string" ? m.trim() : "")).filter(Boolean);
     const min = clipsNeeded(w.seconds);
     if (motions.length < min) throw new Error(`scene ${w.scene} needs ${min} clips in "clips", got ${motions.length}`);
-    return { scene: w.scene, motions: motions.slice(0, Math.min(MAX_CLIPS, min + 1)) };
+    const kept = motions.slice(0, Math.min(MAX_CLIPS, min + 1));
+    const said: unknown[] = Array.isArray(x?.angles) ? x.angles : [];
+    const angles = kept.map((_, k) => (k > 0 && typeof said[k] === "string" && said[k].trim().length > 8 ? (said[k] as string).trim() : undefined));
+    return { scene: w.scene, motions: kept, ...(angles.some(Boolean) ? { angles } : {}) };
   });
 }
 
@@ -531,9 +544,9 @@ export async function imageRequests(job: VideoJob, brief: string, script: Script
   return value;
 }
 
-export async function motionRequests(job: VideoJob, brief: string, script: Script, scenes: { scene: number; image: string; seconds: number; note?: string }[], ctx: CollabCtx): Promise<MotionPlan[]> {
+export async function motionRequests(job: VideoJob, brief: string, script: Script, scenes: { scene: number; image: string; seconds: number; note?: string }[], ctx: CollabCtx, angles = false): Promise<MotionPlan[]> {
   ctx.log(`Gemini viết yêu cầu chuyển động cho ${scenes.length} cảnh (cảnh dài được nhiều clip nối tiếp)…`);
-  const prompt = motionRequestsPrompt(job, brief, script, scenes);
+  const prompt = motionRequestsPrompt(job, brief, script, scenes, angles);
   const first = await askJson(ctx, "gemini", prompt, job.topic, (t) => parseMotions(t, scenes));
   ctx.record({ stage: "motion", who: "gemini", text: first.text });
   const issues = first.value.flatMap((p) => p.motions.flatMap((m, k) => motionIssues(m).map((x) => `scene ${p.scene}, clip ${k + 1}: ${x}`)));
@@ -559,16 +572,30 @@ export const museImagePrompt = (request: string, style: string | undefined, form
     refs.length ? `Ảnh đính kèm là ảnh tham chiếu của: ${refs.map((r) => r.what).join("; ")}. Giữ đúng hình dạng, màu sắc, chi tiết và độ cũ của chúng như trong ảnh đính kèm; chỉ bố cục, góc máy và bối cảnh theo yêu cầu ở trên. Không chép nguyên ảnh đính kèm.\n` : ""
   }${realism ? REALISM_AVOID : SINGLE_FRAME_VI}\n${AGE_RULE_VI}\n${NO_TEXT_VI} Không hỏi lại, tạo luôn.`;
 
-export const museClipPrompt = (request: string, format: VideoFormat) =>
-  `Tạo 1 video ${CLIP_SEC} giây, tỉ lệ ${ASPECT[format]}, từ ảnh đính kèm. Giữ nguyên bố cục, màu và các vật trong ảnh.\nChuyển động: ${request}\n${MOTION_REALISM}\nClip im lặng, chỉ có hình của ảnh đính kèm. Không hỏi lại, tạo luôn.`;
+/**
+ * `face`: who the second attached picture is a portrait of. Measured
+ * 02/12/2026: Muse keeps the portrait out of the clip and the face a person
+ * turns towards the camera comes out as that person's.
+ */
+export const museClipPrompt = (request: string, format: VideoFormat, face?: string) =>
+  face
+    ? `Tạo 1 video ${CLIP_SEC} giây, tỉ lệ ${ASPECT[format]}. Ảnh đính kèm thứ nhất là khung hình đầu tiên của clip: giữ nguyên bố cục, màu và các vật trong ảnh đó. Ảnh đính kèm thứ hai chỉ là ảnh tham chiếu gương mặt của ${face}: gương mặt trong clip phải đúng như ảnh đó; ảnh thứ hai không xuất hiện trong clip.\nChuyển động: ${request}\n${MOTION_REALISM}\nClip im lặng, chỉ có hình của ảnh thứ nhất. Không hỏi lại, tạo luôn.`
+    : `Tạo 1 video ${CLIP_SEC} giây, tỉ lệ ${ASPECT[format]}, từ ảnh đính kèm. Giữ nguyên bố cục, màu và các vật trong ảnh.\nChuyển động: ${request}\n${MOTION_REALISM}\nClip im lặng, chỉ có hình của ảnh đính kèm. Không hỏi lại, tạo luôn.`;
+
+/** A clip request that turns a face: the moment a reference portrait earns its upload. */
+export const turnsFace = (request: string) => /quay (đầu|mặt|lại|sang|người)|ngoảnh|ngoái|ngẩng (đầu|mặt|lên)|nhìn (về phía|sang|lên|thẳng vào) /i.test(request);
+
+/** The second camera's picture of a scene: the approved picture (attached) seen from somewhere else. */
+export const anglePicturePrompt = (angle: string, style: string | undefined, format: VideoFormat) =>
+  `Tạo đúng 1 ảnh, tỉ lệ ${ASPECT[format]}.\nẢnh chụp cùng khoảnh khắc trong ảnh đính kèm, từ một vị trí máy khác: cùng người, cùng quần áo, cùng đồ vật, cùng nơi chốn, cùng ánh sáng và giờ trong ngày như ảnh đính kèm.\n${angle}\n${style ? `Phong cách ảnh: ${style}.\n` : ""}${SINGLE_FRAME_VI}\n${NO_TEXT_VI} Không hỏi lại, tạo luôn.`;
 
 // ---------------- the cut: Claude ----------------
 
 const PLAN_FIELDS = `For each scene choose:
 - shots: cut the scene into shots of ${SHOT_SEC.short[0]}–${SHOT_SEC.short[1]} s (vertical/square) or ${SHOT_SEC.long[0]}–${SHOT_SEC.long[1]} s (horizontal); their "sec" add up to the narration length. Put each cut on one of the scene's voice pauses, so the picture changes when a new phrase starts (the code moves a cut up to 0.6 s to the nearest pause anyway).
   Continuity inside the video: the same subject and setting stay the same through one experiment or example; do not change subject, setting and light all at once without a transition. Next to a clip window with strong motion, prefer a "punch" crop of the same subject over a plain cut to an unrelated still. An AI clip held long usually shows its drift, so short shots are the rule. The exception is "hold": true on a clip shot — one continuous action that is worth watching whole and stays clean all the way (up to ${HOLD_SEC} s; rate down to 0.7 only on the scene marked "key"). At most ${MAX_HOLDS} in a video. Two kinds:
-  {"sec": 2.8, "source": "clip", "clip": 0, "from": 3.0, "rate": 1} — a window of the scene's clip #0 starting at second 3. A clip's request (listed with the clip above) says what happens in which seconds ("0–4 giây: … 4–7 giây: …"): each of those beats is a ready window — start a shot where a beat starts, and give the beat the narration is talking about to the words that say it. A clip listed without seconds: its first seconds are usually cleanest. Skip warping or floating parts; never the same window twice; rate 0.9–1.15 (slow motion only on a held shot, as above).
-  {"sec": 2.5, "source": "still", "zoom": 1.35, "focus": {"x": 40, "y": 30}} — the approved picture cropped: zoom 1 = the whole frame, up to 1.6 = a close-up around focus (percent from left/top, on the subject the narration names).
+  {"sec": 2.8, "source": "clip", "clip": 0, "from": 3.0, "rate": 1} — a window of the scene's clip #0 starting at second 3. A clip's request (listed with the clip above) says what happens in which seconds ("0–4 giây: … 4–7 giây: …"): each of those beats is a ready window — start a shot where a beat starts, and give the beat the narration is talking about to the words that say it. A clip listed without seconds: its first seconds are usually cleanest. A clip marked SECOND CAMERA shows the same moment from another position: cutting to it is a real change of angle, so use it where the narration turns to what that camera shows, and prefer it to one more crop. Skip warping or floating parts; never the same window twice; rate 0.9–1.15 (slow motion only on a held shot, as above).
+  {"sec": 2.5, "source": "still", "zoom": 1.35, "focus": {"x": 40, "y": 30}} — the approved picture cropped (always the first camera's view): zoom 1 = the whole frame, up to 1.6 = a close-up around focus (percent from left/top, on the subject the narration names).
   Mix wide, medium and close like several cameras. "cut": "punch" on a shot makes a quick zoom-in cut onto a detail; "cut": "cut" a plain cut.
 - transition into this scene: "cut" (default — a straight cut; scene 1 is always "cut" so the first frame is a picture) or "zoom" (the new picture settles in from slightly closer; for diving into a detail or a clear turn of topic, at most a few times per video). There is no crossfade or slide: two pictures blended over each other look auto-edited.
 - captionPosition: "bottom", or "top" when the subject or the busy part of the picture is at the bottom.
@@ -588,11 +615,11 @@ export interface EditScene {
   /** Where the voice starts a new phrase (seconds into the scene): the natural places to cut. */
   breaks?: number[];
   /** The scene's clips: measured length, the camera move each was made with, stretches with text/logos. */
-  clips: { sec: number; motion?: string; bad?: ClipFlag[]; still?: boolean }[];
+  clips: { sec: number; motion?: string; bad?: ClipFlag[]; still?: boolean; angle?: string }[];
 }
 
 const sceneLine = (script: Script, s: EditScene, i: number) =>
-  `Scene ${i + 1}: narration ${s.seconds.toFixed(2)} s — "${script.scenes[i].lines.map((l) => l.text).join(" ")}"${s.breaks?.length ? `\n  voice pauses (cut here): ${s.breaks.map((b) => b.toFixed(1)).join(", ")} s` : ""}${s.clips.map((c, k) => `\n  clip #${k}: ${c.sec.toFixed(1)} s${c.motion ? ` — ${c.motion}` : ""}${c.still ? "\n    ALMOST NO MOTION: use at most one short window of it; build the rest from crops of the picture at clearly different framings" : ""}${(c.bad ?? []).map((b) => `\n    NEVER USE ${b.from.toFixed(1)}–${b.to.toFixed(1)} s: ${b.note}`).join("")}`).join("")}${script.scenes[i].onScreenText ? `\n  writer's on-screen text: ${script.scenes[i].onScreenText}` : ""}`;
+  `Scene ${i + 1}: narration ${s.seconds.toFixed(2)} s — "${script.scenes[i].lines.map((l) => l.text).join(" ")}"${s.breaks?.length ? `\n  voice pauses (cut here): ${s.breaks.map((b) => b.toFixed(1)).join(", ")} s` : ""}${s.clips.map((c, k) => `\n  clip #${k}: ${c.sec.toFixed(1)} s${c.angle ? ` — SECOND CAMERA (its own picture: ${c.angle})` : ""}${c.motion ? ` — ${c.motion}` : ""}${c.still ? "\n    ALMOST NO MOTION: use at most one short window of it; build the rest from crops of the picture at clearly different framings" : ""}${(c.bad ?? []).map((b) => `\n    NEVER USE ${b.from.toFixed(1)}–${b.to.toFixed(1)} s: ${b.note}`).join("")}`).join("")}${script.scenes[i].onScreenText ? `\n  writer's on-screen text: ${script.scenes[i].onScreenText}` : ""}`;
 
 export function editPlanPrompt(job: VideoJob, script: Script, scenes: EditScene[], notes: string[] = []): string {
   return `EDIT PLAN: You are the editor who finishes a Vietnamese explainer video. You have, per scene: the narration (already recorded, its length fixed), the approved picture, and the clips Muse made from it (measured lengths and camera moves below). You cut each scene into short shots of clip windows and picture crops.

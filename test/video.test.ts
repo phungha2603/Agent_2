@@ -1404,6 +1404,70 @@ describe("collab engine (Claude · Gemini · Muse)", async () => {
     expect(plan.scenes[1].shots.length).toBeGreaterThan(3); // no shots planned: cut automatically, ~3 s each
     expect([clipsNeeded(8), clipsNeeded(12), clipsNeeded(16), clipsNeeded(60)]).toEqual([1, 1, 2, 3]);
     expect(() => parseMotions('{"scenes":[{"scene":1,"clips":["a"]}]}', [{ scene: 1, seconds: 18 }])).toThrow(/needs 2 clips/);
+    // A clip of three timed beats gives three windows: one clip carries up to 14 s, each further one ~12 s more.
+    expect([clipsNeeded(14), clipsNeeded(15), clipsNeeded(24), clipsNeeded(25)]).toEqual([1, 2, 2, 3]);
+  });
+
+  it("plans a second camera for a later clip, never for the first, and attaches a portrait only when a face turns", async () => {
+    const { parseMotions, motionRequestsPrompt, museClipPrompt, turnsFace, anglePicturePrompt } = await import("../src/integrations/video/collab.js");
+    const answer = JSON.stringify({ scenes: [{ scene: 1, clips: ["a", "b"], angles: ["Máy ở đâu đó rất gần tay lái", "Máy đứng sát bên trái xe, cận hai bàn tay trên tay lái"] }] });
+    expect(parseMotions(answer, [{ scene: 1, seconds: 18 }])[0].angles).toEqual([undefined, "Máy đứng sát bên trái xe, cận hai bàn tay trên tay lái"]);
+    expect(parseMotions('{"scenes":[{"scene":1,"clips":["a","b"]}]}', [{ scene: 1, seconds: 18 }])[0].angles).toBeUndefined();
+    const job = { topic: "Phanh", format: "short", feedback: [] } as any;
+    const script = { scenes: [{ lines: [{ speaker: "narrator", text: "Bóp phanh." }], visual: "brake" }] } as any;
+    const want = [{ scene: 1, image: "tay lái", seconds: 18 }];
+    // Angles are only asked for when a drawer can redraw the approved picture.
+    expect(motionRequestsPrompt(job, "brief", script, want, true)).toContain('"angles": [null]');
+    expect(motionRequestsPrompt(job, "brief", script, want)).not.toContain('"angles"');
+    expect(anglePicturePrompt("Máy đứng sát bên trái xe.", "ảnh đời thường", "short")).toContain("cùng người, cùng quần áo");
+    expect(turnsFace("0–4 giây: người lái quay đầu sang trái")).toBe(true);
+    expect(turnsFace("0–4 giây: các ngón tay siết cần phanh")).toBe(false);
+    expect(museClipPrompt("x", "short", "Bé Na")).toContain("ảnh tham chiếu gương mặt của Bé Na");
+    expect(museClipPrompt("x", "short")).toContain("từ ảnh đính kèm");
+  });
+
+  it("draws the second camera's picture from the approved one and starts that clip from it; a picture that cannot be drawn drops the clip", async () => {
+    const motions = (prompt: string) =>
+      prompt.startsWith("MOTION REQUESTS:")
+        ? JSON.stringify({ scenes: [1, 2, 3].map((n) => ({ scene: n, clips: n === 3 ? ["0–4 giây: mây trôi. 4–7 giây: nắng lên. 7–10 giây: dừng.", "0–4 giây: lá rung. 4–7 giây: lá lặng. 7–10 giây: dừng."] : ["0–4 giây: mây trôi. 4–7 giây: nắng lên. 7–10 giây: dừng."], angles: n === 3 ? [null, "Máy đứng dưới tán cây nhìn lên, cận chùm lá trên nền trời xanh"] : [null] })) })
+        : undefined;
+    const renderer: Renderer = { async render(jobDir) { return { video: path.join(jobDir, "final.mp4"), thumbnail: path.join(jobDir, "thumbnail.png") }; } };
+    for (const failAngle of [false, true]) {
+      const a = collabAgents({ long: true, answer: (who, prompt) => (who === "gemini" ? motions(prompt) : undefined) });
+      const drawn: { prompt: string; refs: string[] }[] = [];
+      const geminiWeb = {
+        name: "Gemini web",
+        mode: "Neon Cao",
+        async draw(prompt: string, dir: string, baseName: string, refs: string[]) {
+          drawn.push({ prompt, refs });
+          if (failAngle && prompt.includes("vị trí máy khác")) throw new Error("từ chối");
+          await writeFile(path.join(dir, `${baseName}.png`), "png");
+          return `${baseName}.png`;
+        },
+        async close() {},
+      };
+      const { svc } = await service({ claude: a.claude, gemini: a.gemini, muse: a.muse, renderer, geminiWeb, geminiWebRetrySec: 0, geminiWebAttempts: 1, collab: { claudeModel: "m", geminiModel: "g", rounds: 1 } });
+      const job: any = await svc.createExplainer({ topic: "Vì sao trời xanh", engine: "collab", format: "short" });
+      await until(() => job.stage === "script_review");
+      await svc.decideScript(job.id, "approve");
+      await until(() => job.stage === "image_review");
+      await svc.decideImages(job.id, "approve");
+      await until(() => job.stage === "final_review");
+      const sc = job.collab.scenes[2];
+      const angle = drawn.find((d) => d.prompt.includes("vị trí máy khác"))!;
+      expect(angle.refs).toEqual([path.join(svc.jobDir(job.id), sc.image)]); // drawn from the approved picture
+      expect(a.prompts.find((p) => p.startsWith("MOTION REQUESTS:"))).toContain('"angles"');
+      const clips = a.mediaCalls.filter((c) => c.prompt.startsWith("Tạo 1 video"));
+      if (failAngle) {
+        expect(clips).toHaveLength(3); // the second-camera clip is left out
+        expect(sc.motions).toHaveLength(1);
+        expect(sc.parts).toHaveLength(1);
+      } else {
+        expect(clips).toHaveLength(4);
+        expect(clips.find((c) => c.prompt.includes("lá rung"))!.files).toEqual([path.join(svc.jobDir(job.id), sc.angleImages[1])]);
+        expect(a.prompts.find((p) => p.startsWith("EDIT PLAN:"))).toContain("SECOND CAMERA");
+      }
+    }
   });
 
   it("gives a long scene clips from different angles, cuts shots from their real length, then lets Claude fix the render from its frames", async () => {
@@ -1826,6 +1890,38 @@ describe("collab engine (Claude · Gemini · Muse)", async () => {
     expect(files.map((f) => f.kind)).toEqual(["video"]);
     const left = await import("node:fs/promises").then((fs) => fs.readdir(dir));
     expect(left).toEqual(["3.bin"]);
+  });
+
+  it("finds its own message by the bridge's tag, not by the words every clip request opens with", async () => {
+    const { collectMedia } = await import("../src/agents/muse.js");
+    const { museClipPrompt } = await import("../src/integrations/video/collab.js");
+    const dir = await mkdtemp(path.join(os.tmpdir(), "muse-tag-"));
+    const mine = museClipPrompt("Máy đặt cố định. 0–4 giây: lá rung.", "short");
+    const other = museClipPrompt("Máy đặt cố định. 0–4 giây: tay siết phanh.", "short");
+    const mp4 = Buffer.concat([Buffer.from([0, 0, 0, 0x18]), Buffer.from("ftypmp42"), Buffer.alloc(20_000)]);
+    // Our message never arrived: the thread only holds another clip's request, which opens with the same 120 characters.
+    const thread = (withMine: boolean) => [
+      { role: "user", text: `${other}\n\n[muse-request:other]` },
+      { role: "assistant", text: "", media: ["blob:other"] },
+      ...(withMine ? [{ role: "user", text: `${mine}\n\n[muse-request:mine]` }, { role: "assistant", text: "", media: ["blob:mine"] }] : []),
+    ];
+    const run = async (withMine: boolean) => {
+      const call = async (name: string) => {
+        if (name === "muse_open_chat") return { ok: true };
+        if (name === "muse_read_chat") return { messages: thread(withMine) };
+        const urls = thread(withMine).flatMap((m: any) => m.media ?? []);
+        const saved = [];
+        for (const [i, url] of urls.entries()) {
+          const file = path.join(dir, `${withMine}-${i}.bin`);
+          await writeFile(file, mp4);
+          saved.push({ url, file, bytes: mp4.length });
+        }
+        return { urls, downloads: { saved } };
+      };
+      return collectMedia(call, mine, "", dir, undefined, { pollMs: 1, totalMs: 5, marker: "[muse-request:mine]" });
+    };
+    expect(await run(false)).toEqual([]); // not another clip's video
+    expect((await run(true)).map((f) => path.basename(f.path))).toEqual(["true-1.bin"]);
   });
 
   it("debates, waits for the CEO at the script and the pictures, then animates and cuts", async () => {
