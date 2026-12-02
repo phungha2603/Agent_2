@@ -10,8 +10,8 @@ import path from "node:path";
  * instrumental piece on this Mac (MLX), as long as the video, from a mood
  * description — original music, so nothing for Content ID to match. With
  * `dir` set its REST server is started on demand (update check off, the
- * language model off: instrumental music does not need it) and stopped
- * with the dashboard.
+ * language model off: instrumental music does not need it) and stopped as
+ * soon as no piece is waiting: idle it held 17 GB, and a video needs it once.
  *
  * Openverse (api.openverse.org, no key) is the fallback: CC0 music only, so
  * no credit is owed; the source is still recorded for the rights checklist.
@@ -49,6 +49,7 @@ export function createAcestepMusic(opts: { baseUrl?: string; dir?: string; start
   let starting: Promise<void> | null = null;
   // One piece at a time: the GPU is shared with VieNeu.
   let chain: Promise<unknown> = Promise.resolve();
+  let waiting = 0;
 
   const healthy = () => f(`${base}/health`, { signal: AbortSignal.timeout(2000) }).then((r) => r.ok, () => false);
 
@@ -72,6 +73,17 @@ export function createAcestepMusic(opts: { baseUrl?: string; dir?: string; start
       throw new Error("ACE-Step không sẵn sàng sau thời gian chờ.");
     })().finally(() => (starting = null));
     await starting;
+  }
+
+  /** Stops the server this provider started and waits until it is gone, so the next piece starts a fresh one. */
+  async function stopServer(): Promise<void> {
+    const c = child;
+    if (!c) return;
+    await new Promise<void>((resolve) => {
+      const giveUp = setTimeout(resolve, 20_000);
+      c.once("exit", () => (clearTimeout(giveUp), resolve()));
+      c.kill("SIGTERM");
+    });
   }
 
   async function call<T>(p: string, body: unknown): Promise<T> {
@@ -122,8 +134,9 @@ export function createAcestepMusic(opts: { baseUrl?: string; dir?: string; start
   return {
     kind: "acestep",
     make(input, signal) {
+      waiting++;
       const job = chain.then(() => compose(input, signal));
-      chain = job.catch(() => {});
+      chain = job.catch(() => {}).then(() => (--waiting === 0 ? stopServer() : undefined));
       return job;
     },
     close() {

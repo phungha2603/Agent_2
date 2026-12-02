@@ -38,7 +38,7 @@ export interface TtsProvider {
  * `voicesDir` and enrolled again whenever the server doesn't know the name
  * (first use after a restart).
  */
-export function createVieneuTts(opts: { baseUrl?: string; dir?: string; voicesDir: string; apiKey?: string; startTimeoutSec?: number }): TtsProvider {
+export function createVieneuTts(opts: { baseUrl?: string; dir?: string; voicesDir: string; apiKey?: string; startTimeoutSec?: number; idleSec?: number }): TtsProvider {
   const base = (opts.baseUrl ?? "http://127.0.0.1:8765").replace(/\/$/, "");
   const auth: Record<string, string> = opts.apiKey ? { Authorization: `Bearer ${opts.apiKey}` } : {};
   let child: ChildProcess | null = null;
@@ -48,6 +48,39 @@ export function createVieneuTts(opts: { baseUrl?: string; dir?: string; voicesDi
   const removed = new Set<string>();
 
   const healthy = () => fetch(`${base}/health`, { signal: AbortSignal.timeout(2000) }).then((r) => r.ok, () => false);
+
+  // The server this provider started is stopped after a while unused (it held 1.4 GB for hours between videos).
+  const idleMs = (opts.idleSec ?? 600) * 1000;
+  let busy = 0;
+  let idleTimer: NodeJS.Timeout | undefined;
+  let stopping: Promise<void> | null = null;
+
+  function stopIdle(): void {
+    const c = child;
+    if (busy || !c) return;
+    stopping = new Promise<void>((resolve) => {
+      const giveUp = setTimeout(resolve, 20_000);
+      c.once("exit", () => (clearTimeout(giveUp), resolve()));
+      c.kill("SIGTERM");
+    }).finally(() => (stopping = null));
+  }
+
+  /** Runs one request against the server; the idle clock starts when the last one ends. */
+  async function use<T>(run: () => Promise<T>): Promise<T> {
+    busy++;
+    clearTimeout(idleTimer);
+    try {
+      // A server on its way out still answers /health: wait until it is gone, then start a fresh one.
+      await stopping;
+      await ensureServer();
+      return await run();
+    } finally {
+      if (--busy === 0 && child) {
+        idleTimer = setTimeout(stopIdle, idleMs);
+        idleTimer.unref();
+      }
+    }
+  }
 
   async function ensureServer(): Promise<void> {
     if (await healthy()) return;
@@ -101,8 +134,7 @@ export function createVieneuTts(opts: { baseUrl?: string; dir?: string; voicesDi
 
   return {
     kind: "vieneu",
-    async synthesize(text, voice, outPath, sopts) {
-      await ensureServer();
+    synthesize: (text, voice, outPath, sopts) => use(async () => {
       const clip = voice ? await clipFor(voice) : undefined;
       if (clip && !enrolled.has(voice)) await enroll(voice, await readFile(clip), path.extname(clip).slice(1));
       let res = await withRetry(async () => {
@@ -121,9 +153,8 @@ export function createVieneuTts(opts: { baseUrl?: string; dir?: string; voicesDi
       if (!pcm.data.length) throw new Error("VieNeu trả về âm thanh rỗng");
       await mkdir(path.dirname(outPath), { recursive: true });
       await writeFile(outPath, encodeWav(pcm));
-    },
-    async voices() {
-      await ensureServer();
+    }),
+    voices: () => use(async () => {
       const res = await fetch(`${base}/v1/voices`, { headers: auth });
       if (!res.ok) throw new Error(`VieNeu voices lỗi ${res.status}`);
       const body = (await res.json()) as { data?: { id: string; gender?: string; description?: string }[] };
@@ -133,14 +164,13 @@ export function createVieneuTts(opts: { baseUrl?: string; dir?: string; voicesDi
         .filter((v) => !own.has(v.id) && !removed.has(v.id))
         .map((v) => ({ name: v.id, gender: (v.gender ?? "").toUpperCase(), label: v.description || undefined }));
       return [...[...own].map((name) => ({ name, gender: "", label: "Giọng nhái" })), ...preset];
-    },
-    async addVoice(name, clip, ext) {
-      await ensureServer();
+    }),
+    addVoice: (name, clip, ext) => use(async () => {
       await enroll(name, clip, ext);
       await mkdir(opts.voicesDir, { recursive: true });
       await writeFile(path.join(opts.voicesDir, `${name}.${ext}`), clip);
       removed.delete(name);
-    },
+    }),
     async removeVoice(name) {
       const clip = await clipFor(name);
       if (!clip) throw new Error(`"${name}" không phải giọng nhái.`);
@@ -150,6 +180,7 @@ export function createVieneuTts(opts: { baseUrl?: string; dir?: string; voicesDi
     },
     clipPath: clipFor,
     close() {
+      clearTimeout(idleTimer);
       child?.kill("SIGTERM");
     },
   };

@@ -26,6 +26,8 @@ export function createImageFix(opts: { uv?: string; timeoutSec?: number } = {}):
   const uv = opts.uv ?? "uv";
   const run = (args: string[], signal?: AbortSignal) =>
     new Promise<any>((resolve, reject) => {
+      // Stopped while waiting for its turn: the listener below would never fire.
+      if (signal?.aborted) return reject(new Error("đã dừng"));
       let out = "";
       let err = "";
       const p = spawn(uv, ["run", "--quiet", "--script", WORKER, ...args], { stdio: ["ignore", "pipe", "pipe"] });

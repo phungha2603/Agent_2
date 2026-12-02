@@ -25,7 +25,7 @@ import urllib.request
 
 import numpy as np
 import torch
-from PIL import Image, ImageFilter
+from PIL import Image, ImageDraw, ImageFilter
 from spandrel import ModelLoader
 
 warnings.filterwarnings("ignore")
@@ -63,30 +63,95 @@ def to_image(t):
     return Image.fromarray((t.squeeze(0).permute(1, 2, 0).clamp(0, 1).cpu().numpy() * 255).round().astype(np.uint8))
 
 
+# LaMa's memory grows with the area it is shown (measured: 512² px 4.4 GB, 768² 9 GB,
+# a whole 1536×2752 picture 51 GB), so it only sees each box with its surroundings,
+# at most LAMA_SIDE px a side. A 256 px crop left marks; 512 matched the whole-picture result.
+LAMA_MARGIN = 192
+LAMA_MIN = 512
+LAMA_SIDE = 512
+
+
+def lama_regions(rects, w, h):
+    """One crop per box (boxes whose crops overlap share one): the box, LAMA_MARGIN around it, at least LAMA_MIN a side."""
+    out = []
+    for x0, y0, x1, y1 in rects:
+        # Exactly LAMA_MIN for a small box: one pixel more and the crop would be resampled for nothing.
+        gx = max(2 * LAMA_MARGIN, LAMA_MIN - (x1 - x0))
+        gy = max(2 * LAMA_MARGIN, LAMA_MIN - (y1 - y0))
+        r = [x0 - gx // 2, y0 - gy // 2, x1 + gx - gx // 2, y1 + gy - gy // 2]
+        # Pushed back inside the picture rather than cut, so a logo in a corner keeps its full context.
+        if r[0] < 0:
+            r[2] -= r[0]
+            r[0] = 0
+        if r[1] < 0:
+            r[3] -= r[1]
+            r[1] = 0
+        if r[2] > w:
+            r[0] -= r[2] - w
+            r[2] = w
+        if r[3] > h:
+            r[1] -= r[3] - h
+            r[3] = h
+        out.append([max(0, r[0]), max(0, r[1]), r[2], r[3]])
+    merged = True
+    while merged:
+        merged = False
+        for i in range(len(out)):
+            for j in range(i + 1, len(out)):
+                a, b = out[i], out[j]
+                if a[0] < b[2] and b[0] < a[2] and a[1] < b[3] and b[1] < a[3]:
+                    out[i] = [min(a[0], b[0]), min(a[1], b[1]), max(a[2], b[2]), max(a[3], b[3])]
+                    del out[j]
+                    merged = True
+                    break
+            if merged:
+                break
+    return out
+
+
+def lama_patch(net, img, mask):
+    """Inpaints one crop; a crop larger than LAMA_SIDE is worked on smaller and scaled back."""
+    w, h = img.size
+    k = min(1.0, LAMA_SIDE / max(w, h))
+    sw, sh = max(8, round(w * k)), max(8, round(h * k))
+    small = img.resize((sw, sh), Image.LANCZOS) if k < 1 else img
+    smask = mask.resize((sw, sh), Image.BILINEAR) if k < 1 else mask
+    # LaMa wants sides divisible by 8.
+    pw, ph = (8 - sw % 8) % 8, (8 - sh % 8) % 8
+    padded = Image.new("RGB", (sw + pw, sh + ph))
+    padded.paste(small)
+    pmask = Image.new("L", (sw + pw, sh + ph), 0)
+    pmask.paste(smask)
+    m = (torch.from_numpy(np.asarray(pmask, dtype=np.float32) / 255.0)[None, None] > 0.5).float()
+    image = torch.from_numpy(np.asarray(padded, dtype=np.float32) / 255.0).permute(2, 0, 1).unsqueeze(0)
+    with torch.no_grad():
+        result = to_image(net(image, m)).crop((0, 0, sw, sh))
+    return result.resize((w, h), Image.LANCZOS) if k < 1 else result
+
+
 def inpaint(src, out, boxes):
     img = Image.open(src).convert("RGB")
     w, h = img.size
     mask = Image.new("L", (w, h), 0)
-    px = mask.load()
+    draw = ImageDraw.Draw(mask)
+    rects = []
     # Boxes are [ymin, xmin, ymax, xmax] on a 0–1000 scale (Gemini's detection format), padded a little.
+    pad_x, pad_y = 0.015 * w, 0.015 * h
     for b in boxes:
         y0, x0, y1, x1 = [max(0, min(1000, float(v))) for v in b]
-        pad_x, pad_y = 0.015 * w, 0.015 * h
-        for y in range(int(max(0, y0 / 1000 * h - pad_y)), int(min(h, y1 / 1000 * h + pad_y))):
-            for x in range(int(max(0, x0 / 1000 * w - pad_x)), int(min(w, x1 / 1000 * w + pad_x))):
-                px[x, y] = 255
+        r = (int(max(0, x0 / 1000 * w - pad_x)), int(max(0, y0 / 1000 * h - pad_y)), int(min(w, x1 / 1000 * w + pad_x)), int(min(h, y1 / 1000 * h + pad_y)))
+        if r[2] <= r[0] or r[3] <= r[1]:
+            continue
+        draw.rectangle((r[0], r[1], r[2] - 1, r[3] - 1), fill=255)
+        rects.append(r)
     mask = mask.filter(ImageFilter.MaxFilter(9))
-    # LaMa wants sides divisible by 8.
-    pw, ph = (8 - w % 8) % 8, (8 - h % 8) % 8
-    padded = Image.new("RGB", (w + pw, h + ph))
-    padded.paste(img)
-    pmask = Image.new("L", (w + pw, h + ph), 0)
-    pmask.paste(mask)
-    m = (torch.from_numpy(np.asarray(pmask, dtype=np.float32) / 255.0)[None, None] > 0.5).float()
-    image = torch.from_numpy(np.asarray(padded, dtype=np.float32) / 255.0).permute(2, 0, 1).unsqueeze(0)
-    with torch.no_grad():
-        result = model("lama")(image, m)
-    to_image(result).crop((0, 0, w, h)).save(out)
+    net = model("lama") if rects else None
+    # Only the masked pixels change: everything else stays the drawer's own.
+    soft = mask.filter(ImageFilter.GaussianBlur(2))
+    for region in lama_regions(rects, w, h):
+        patch = lama_patch(net, img.crop(region), mask.crop(region))
+        img.paste(patch, region[:2], soft.crop(region))
+    img.save(out)
     return {"ok": True, "size": [w, h]}
 
 

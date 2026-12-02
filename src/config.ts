@@ -29,6 +29,7 @@ import { createPublisher } from "./integrations/video/publish.js";
 import { createRemotionRenderer } from "./integrations/video/render.js";
 import { createGeminiTextCheck } from "./integrations/video/textCheck.js";
 import { createImageFix } from "./integrations/video/imageFix.js";
+import { createHeavyLock, heavy } from "./integrations/video/heavy.js";
 import { createReaVideo } from "./integrations/video/aiLook.js";
 import { createAcestepMusic, createOpenverseMusic } from "./integrations/video/music.js";
 import { createLumreels } from "./integrations/video/lumreels.js";
@@ -317,6 +318,9 @@ function requireEnv(name: string): string {
 export function buildVideoDeps(muse?: MuseAgent): VideoDeps {
   const writer = (process.env.VIDEO_WRITER ?? (provider("GEMINI_PROVIDER") === "real" && claudeProvider() !== "mock" ? "real" : "mock")).toLowerCase();
   const dataDir = path.resolve(process.cwd(), "data/video");
+  // The render, rea-video, the picture fixes and the composer take turns: each fills the machine on its own.
+  const lock = createHeavyLock();
+  const rea = reaVideo();
   let gemini: Agent | null = null;
   let claude: Agent | null = null;
   if (writer === "real") {
@@ -363,7 +367,7 @@ export function buildVideoDeps(muse?: MuseAgent): VideoDeps {
     geminiWebImageTokens: num("GEMINI_WEB_IMAGE_TOKENS", 1290),
     claude,
     tts,
-    renderer: createRemotionRenderer(),
+    renderer: heavy(lock, createRemotionRenderer({ concurrency: Number(process.env.VIDEO_RENDER_CONCURRENCY) || undefined }), "render", "thumbnail"),
     publisher: createPublisher({
       youtube: ytId && ytSecret ? { clientId: ytId, clientSecret: ytSecret, tokenFile: youtubeTokenFile() } : undefined,
       facebook: fbPage && fbToken ? { pageId: fbPage, pageToken: fbToken, graphVersion: process.env.FACEBOOK_GRAPH_VERSION || undefined } : undefined,
@@ -383,7 +387,7 @@ export function buildVideoDeps(muse?: MuseAgent): VideoDeps {
     musicDir: process.env.VIDEO_MUSIC_DIR || undefined,
     music: {
       // ACE-Step composes per video (local, MIT); Openverse CC0 is the fallback, no key.
-      ai: process.env.ACESTEP_DIR || process.env.ACESTEP_URL ? createAcestepMusic({ baseUrl: process.env.ACESTEP_URL || undefined, dir: process.env.ACESTEP_DIR || undefined }) : undefined,
+      ai: process.env.ACESTEP_DIR || process.env.ACESTEP_URL ? heavy(lock, createAcestepMusic({ baseUrl: process.env.ACESTEP_URL || undefined, dir: process.env.ACESTEP_DIR || undefined }), "make") : undefined,
       stock: process.env.VIDEO_MUSIC_STOCK === "none" ? undefined : createOpenverseMusic(),
     },
     muse: muse?.media ? muse : undefined,
@@ -393,12 +397,12 @@ export function buildVideoDeps(muse?: MuseAgent): VideoDeps {
         ? createGeminiTextCheck({ apiKeys: geminiApiKeys(), model: process.env.VIDEO_IMAGE_CHECK_MODEL || process.env.GEMINI_MODEL || "gemini-3.5-flash-lite" })
         : undefined,
     // LaMa paints out the text the check found; Real-ESRGAN sharpens small pictures (uv runs both). VIDEO_IMAGE_FIX=off skips.
-    imageFix: process.env.VIDEO_IMAGE_FIX === "off" ? undefined : createImageFix(),
+    imageFix: process.env.VIDEO_IMAGE_FIX === "off" ? undefined : heavy(lock, createImageFix(), "inpaint", "upscale", "upscaleMany"),
     // Ambience and spot sounds under the voice: data/video/sfx first, then Openverse CC0. VIDEO_SFX=off for none, =local to never search online.
     sfx: process.env.VIDEO_SFX === "off" ? undefined : createSfxLibrary({ dir: path.join(dataDir, "sfx"), online: process.env.VIDEO_SFX !== "local", log: (t) => console.warn(t) }),
     // rea-video: the AI-look check of each render and reference-video breakdowns. VIDEO_REA=off skips;
     // VIDEO_REA_VLM=on lets Gemini watch the shots too (uploads them to Google).
-    reaVideo: reaVideo(),
+    reaVideo: rea ? heavy(lock, rea, "decompose") : undefined,
     // Compare/process scenes as HyperFrames motion graphics, written by Claude with tools (CLI only).
     hyperframes: hyperframesDeps(),
     // awesome-opus5-5-videos: prompts Claude can draw on when it writes a scene or a film as code.

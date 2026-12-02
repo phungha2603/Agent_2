@@ -55,6 +55,8 @@ export function createReaVideo(opts: { bin?: string; geminiKey?: string; geminiM
   return {
     decompose(video, outDir, o = {}) {
       return new Promise((resolve, reject) => {
+        // Stopped while waiting for its turn: the listener below would never fire.
+        if (o.signal?.aborted) return reject(new Error("đã dừng"));
         let err = "";
         const args = ["decompose", video, "-o", outDir, "--lang", "en", ...(vlm ? ["--vlm"] : [])];
         const env = { ...process.env, ...(vlm ? { GEMINI_API_KEY: opts.geminiKey, ...(opts.geminiModel ? { REA_GEMINI_MODEL: opts.geminiModel } : {}) } : {}) };

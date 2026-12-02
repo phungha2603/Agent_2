@@ -851,6 +851,121 @@ describe("Auto Video: background music sources", () => {
     expect(moods).toEqual(["warm acoustic guitar, slow"]);
     await expect(svc.setMusicMood(job.id, "x")).rejects.toThrow(/trước khi dựng/);
   });
+  it("runs heavy local jobs one at a time, whichever provider they belong to", async () => {
+    const { createHeavyLock, heavy } = await import("../src/integrations/video/heavy.js");
+    const lock = createHeavyLock();
+    let running = 0;
+    let most = 0;
+    const work = (ms: number, fail = false) => async (label: string) => {
+      most = Math.max(most, ++running);
+      await new Promise((r) => setTimeout(r, ms));
+      running--;
+      if (fail) throw new Error(label);
+      return label;
+    };
+    const a = heavy(lock, { kind: "a", render: work(30), light: work(30) }, "render");
+    const b = heavy(lock, { decompose: work(10, true), inpaint: work(5) }, "decompose", "inpaint");
+    const done = await Promise.allSettled([a.render("render"), b.decompose("rea"), b.inpaint("fix")]);
+    expect(done.map((d) => (d.status === "fulfilled" ? d.value : `x ${d.reason.message}`))).toEqual(["render", "x rea", "fix"]);
+    expect(most).toBe(1);
+    expect(a.kind).toBe("a");
+    // Methods that were not named stay outside the lock.
+    await Promise.all([a.render("r"), a.light("l")]);
+    expect(most).toBe(2);
+  });
+  it("stops the ACE-Step server it started once no piece is waiting, and starts it again for the next", async () => {
+    const { createAcestepMusic } = await import("../src/integrations/video/music.js");
+    const { createServer } = await import("node:net");
+    const { chmod } = await import("node:fs/promises");
+    const dir = await mkdtemp(path.join(os.tmpdir(), "ace-"));
+    const port = await new Promise<number>((resolve) => {
+      const s = createServer().listen(0, "127.0.0.1", () => {
+        const p = (s.address() as { port: number }).port;
+        s.close(() => resolve(p));
+      });
+    });
+    // A stand-in for `uv run acestep-api`: answers the task API and records each start.
+    await writeFile(
+      path.join(dir, "server.mjs"),
+      `import http from "node:http"; import fs from "node:fs";
+fs.appendFileSync(${JSON.stringify(path.join(dir, "pids"))}, process.pid + "\\n");
+const port = Number(process.argv[process.argv.indexOf("--port") + 1]);
+const send = (res, data) => res.end(JSON.stringify({ data, code: 200, error: null }));
+http.createServer((req, res) => {
+  if (req.url === "/health") return send(res, {});
+  if (req.url === "/release_task") return send(res, { task_id: "t" });
+  if (req.url === "/query_result") return send(res, [{ task_id: "t", status: 1, result: JSON.stringify([{ file: "/a.mp3" }]) }]);
+  res.end("MP3");
+}).listen(port, "127.0.0.1");`,
+    );
+    await writeFile(path.join(dir, "uv"), `#!/bin/sh\nexec ${JSON.stringify(process.execPath)} ${JSON.stringify(path.join(dir, "server.mjs"))} "$@"\n`);
+    await chmod(path.join(dir, "uv"), 0o755);
+    const oldPath = process.env.PATH;
+    process.env.PATH = `${dir}${path.delimiter}${oldPath}`;
+    const alive = (pid: number) => {
+      try {
+        return process.kill(pid, 0);
+      } catch {
+        return false;
+      }
+    };
+    const pids = async () => (await readFile(path.join(dir, "pids"), "utf8")).trim().split("\n").map(Number);
+    try {
+      const ace = createAcestepMusic({ baseUrl: `http://127.0.0.1:${port}`, dir });
+      // Two pieces asked for together share one server; it goes only after the second.
+      const both = await Promise.all([ace.make({ mood: "a", seconds: 10, outBase: path.join(dir, "m1") }), ace.make({ mood: "b", seconds: 10, outBase: path.join(dir, "m2") })]);
+      expect(await readFile(both[1].file, "utf8")).toBe("MP3");
+      await ace.make({ mood: "c", seconds: 10, outBase: path.join(dir, "m3") });
+      const started = await pids();
+      expect(started).toHaveLength(2);
+      expect(alive(started[0])).toBe(false);
+      await expect.poll(() => alive(started[1]), { timeout: 5000 }).toBe(false);
+    } finally {
+      process.env.PATH = oldPath;
+    }
+  }, 30_000);
+  it("stops the VieNeu server it started after a while unused, and starts it again when asked", async () => {
+    const { createServer } = await import("node:net");
+    const { chmod } = await import("node:fs/promises");
+    const dir = await mkdtemp(path.join(os.tmpdir(), "vieneu-idle-"));
+    const port = await new Promise<number>((resolve) => {
+      const s = createServer().listen(0, "127.0.0.1", () => {
+        const p = (s.address() as { port: number }).port;
+        s.close(() => resolve(p));
+      });
+    });
+    // A stand-in for `uv run python -m apps.openai_speech`: lists no voices and records each start.
+    await writeFile(
+      path.join(dir, "server.mjs"),
+      `import http from "node:http"; import fs from "node:fs";
+fs.appendFileSync(${JSON.stringify(path.join(dir, "pids"))}, process.pid + "\\n");
+http.createServer((req, res) => res.end(JSON.stringify({ data: [] }))).listen(Number(process.env.PORT), "127.0.0.1");`,
+    );
+    await writeFile(path.join(dir, "uv"), `#!/bin/sh\nexec ${JSON.stringify(process.execPath)} ${JSON.stringify(path.join(dir, "server.mjs"))}\n`);
+    await chmod(path.join(dir, "uv"), 0o755);
+    const oldPath = process.env.PATH;
+    process.env.PATH = `${dir}${path.delimiter}${oldPath}`;
+    const alive = (pid: number) => {
+      try {
+        return process.kill(pid, 0);
+      } catch {
+        return false;
+      }
+    };
+    const pids = async () => (await readFile(path.join(dir, "pids"), "utf8")).trim().split("\n").map(Number);
+    const tts = createVieneuTts({ baseUrl: `http://127.0.0.1:${port}`, dir, voicesDir: path.join(dir, "voices"), idleSec: 0.3 });
+    try {
+      expect(await tts.voices()).toEqual([]);
+      const [first] = await pids();
+      expect(alive(first)).toBe(true);
+      await expect.poll(() => alive(first), { timeout: 5000 }).toBe(false);
+      expect(await tts.voices()).toEqual([]);
+      expect(await pids()).toHaveLength(2);
+    } finally {
+      tts.close?.();
+      process.env.PATH = oldPath;
+    }
+  }, 30_000);
   it("talks to ACE-Step's task API and to Openverse audio", async () => {
     const { createAcestepMusic, createOpenverseMusic } = await import("../src/integrations/video/music.js");
     const dir = await mkdtemp(path.join(os.tmpdir(), "music-"));
