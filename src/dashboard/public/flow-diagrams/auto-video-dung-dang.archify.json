@@ -11,7 +11,7 @@
       "url": "https://github.com/phungha2603/Agent_2.git",
       "provider": "github",
       "link_mode": "local-only",
-      "revision": "a241dbd420a3371790ab35f164a2796318db36e0"
+      "revision": "a7d7de60662c614f7e0312154fda66ae7743cd29"
     },
     "translations": {
       "page.title": "{title}",
@@ -145,7 +145,7 @@
       "sources": [
         {
           "path": "src/integrations/video/collab.ts",
-          "line": 496,
+          "line": 516,
           "label": "imageRequests"
         }
       ]
@@ -160,7 +160,7 @@
       "sources": [
         {
           "path": "src/integrations/video/service.ts",
-          "line": 2312,
+          "line": 2331,
           "label": "drawPicture"
         },
         {
@@ -171,12 +171,12 @@
       ]
     },
     {
-      "id": "museDraw",
-      "lane": "muse",
+      "id": "drawStop",
+      "lane": "ceo",
       "col": 2,
-      "type": "messagebus",
-      "label": "Muse vẽ thay",
-      "sublabel": "khi iPhone lỗi 5 lần hoặc mất kết nối"
+      "type": "external",
+      "label": "Video dừng, báo CEO",
+      "sublabel": "Muse không vẽ thay; sửa xong bấm Chạy lại"
     },
     {
       "id": "textFix",
@@ -188,12 +188,12 @@
       "sources": [
         {
           "path": "src/integrations/video/service.ts",
-          "line": 1513,
+          "line": 1783,
           "label": "checkImages"
         },
         {
           "path": "src/integrations/video/service.ts",
-          "line": 1546,
+          "line": 1818,
           "label": "paintOutText"
         }
       ]
@@ -208,7 +208,7 @@
       "sources": [
         {
           "path": "src/integrations/video/service.ts",
-          "line": 747,
+          "line": 1011,
           "label": "decideImages"
         }
       ]
@@ -223,7 +223,7 @@
       "sources": [
         {
           "path": "src/integrations/video/collab.ts",
-          "line": 503,
+          "line": 523,
           "label": "motionRequests"
         }
       ]
@@ -238,7 +238,7 @@
       "sources": [
         {
           "path": "src/integrations/video/service.ts",
-          "line": 2220,
+          "line": 2588,
           "label": "animate"
         }
       ]
@@ -253,7 +253,7 @@
       "sources": [
         {
           "path": "src/integrations/video/collab.ts",
-          "line": 629,
+          "line": 665,
           "label": "editPlan"
         }
       ]
@@ -268,7 +268,7 @@
       "sources": [
         {
           "path": "src/integrations/video/service.ts",
-          "line": 1594,
+          "line": 1867,
           "label": "renderNow"
         }
       ]
@@ -283,7 +283,7 @@
       "sources": [
         {
           "path": "src/integrations/video/collab.ts",
-          "line": 664,
+          "line": 700,
           "label": "reviewEdit"
         }
       ]
@@ -298,7 +298,7 @@
       "sources": [
         {
           "path": "src/integrations/video/service.ts",
-          "line": 1839,
+          "line": 2157,
           "label": "seoJob"
         }
       ]
@@ -313,12 +313,12 @@
       "sources": [
         {
           "path": "src/integrations/video/service.ts",
-          "line": 852,
+          "line": 1116,
           "label": "decideFinal"
         },
         {
           "path": "src/integrations/video/service.ts",
-          "line": 1926,
+          "line": 2244,
           "label": "publishJob"
         }
       ]
@@ -344,8 +344,8 @@
     },
     {
       "from": "draw",
-      "to": "museDraw",
-      "label": "lỗi 5 lần",
+      "to": "drawStop",
+      "label": "mất kết nối",
       "variant": "security",
       "role": "error"
     },
@@ -354,11 +354,6 @@
       "to": "textFix",
       "label": "ảnh",
       "variant": "emphasis"
-    },
-    {
-      "from": "museDraw",
-      "to": "textFix",
-      "variant": "default"
     },
     {
       "from": "textFix",
