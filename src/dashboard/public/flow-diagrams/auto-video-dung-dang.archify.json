@@ -11,7 +11,7 @@
       "url": "https://github.com/phungha2603/Agent_2.git",
       "provider": "github",
       "link_mode": "local-only",
-      "revision": "5a01c7537e0892a9eb9d2cc4cdd38c7c0d2ad491"
+      "revision": "fe00fc9f53010799207fe3df648f88fa9dd35b96"
     },
     "translations": {
       "page.title": "{title}",
@@ -160,7 +160,7 @@
       "sources": [
         {
           "path": "src/integrations/video/service.ts",
-          "line": 2331,
+          "line": 2335,
           "label": "drawPicture"
         },
         {
@@ -188,12 +188,12 @@
       "sources": [
         {
           "path": "src/integrations/video/service.ts",
-          "line": 1783,
+          "line": 1787,
           "label": "checkImages"
         },
         {
           "path": "src/integrations/video/service.ts",
-          "line": 1818,
+          "line": 1822,
           "label": "paintOutText"
         }
       ]
@@ -208,7 +208,7 @@
       "sources": [
         {
           "path": "src/integrations/video/service.ts",
-          "line": 1011,
+          "line": 1015,
           "label": "decideImages"
         }
       ]
@@ -238,12 +238,12 @@
       "sources": [
         {
           "path": "src/integrations/video/service.ts",
-          "line": 2588,
+          "line": 2592,
           "label": "animate"
         },
         {
           "path": "src/integrations/video/service.ts",
-          "line": 2697,
+          "line": 2701,
           "label": "clipStart"
         }
       ]
@@ -273,7 +273,7 @@
       "sources": [
         {
           "path": "src/integrations/video/service.ts",
-          "line": 1867,
+          "line": 1871,
           "label": "renderNow"
         }
       ]
@@ -303,7 +303,7 @@
       "sources": [
         {
           "path": "src/integrations/video/service.ts",
-          "line": 2157,
+          "line": 2161,
           "label": "seoJob"
         }
       ]
@@ -318,12 +318,12 @@
       "sources": [
         {
           "path": "src/integrations/video/service.ts",
-          "line": 1116,
+          "line": 1120,
           "label": "decideFinal"
         },
         {
           "path": "src/integrations/video/service.ts",
-          "line": 2244,
+          "line": 2248,
           "label": "publishJob"
         }
       ]

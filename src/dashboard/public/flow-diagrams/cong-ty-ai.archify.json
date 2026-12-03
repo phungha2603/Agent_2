@@ -11,7 +11,7 @@
       "url": "https://github.com/phungha2603/Agent_2.git",
       "provider": "github",
       "link_mode": "local-only",
-      "revision": "5eb55657ba148c3ebb22d5a66ebc23a3bc5c875f"
+      "revision": "fe00fc9f53010799207fe3df648f88fa9dd35b96"
     },
     "translations": {
       "page.title": "{title}",
@@ -155,7 +155,7 @@
       "sources": [
         {
           "path": "src/orchestrator/planner.ts",
-          "line": 476,
+          "line": 480,
           "label": "tier strong"
         }
       ]
@@ -419,7 +419,7 @@
       "items": [
         "Gemini mạnh (Neon) qua Antigravity: thẩm định kế hoạch + architecture",
         "Gemini nhẹ (flash-lite, API free): ý tưởng, review code, nén ngữ cảnh cho Claude",
-        "Sửa hoặc build hỏng quá số lần cho phép: task dừng, báo bạn"
+        "Sửa hoặc build hỏng quá số lần cho phép: task dừng, báo bạn; bấm Thử lại thì task hết vòng thẩm định architecture quay về thiết kế, task khác quay về viết code"
       ]
     }
   ]
