@@ -2314,7 +2314,7 @@ export class VideoService extends EventEmitter {
     return {
       claude,
       gemini,
-      muse,
+      muse: { ...muse, send: (prompt, context, opts) => muse.send(prompt, context, { ...opts, talkOnly: true }) },
       ...collab,
       geminiSession: geminiSessionOf(job.id),
       visual: this.deps.strong && collab.visualModel ? async (prompt) => (await this.deps.strong!.ask(prompt, signal, undefined, { model: collab.visualModel })).text : undefined,

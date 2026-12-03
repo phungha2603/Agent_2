@@ -2129,7 +2129,31 @@ describe("collab engine (Claude · Gemini · Muse)", async () => {
     await listed.media!("clip", { dir: "/tmp", want: "video" });
     await listed.media!("clip", { dir: "/tmp", want: "video" });
     expect(asked).toEqual(["b:video", "b:video"]);
-    expect([listed.parallel, listed.clipParallel]).toEqual([2, 1]);
+    expect([listed.parallel, listed.clipParallel]).toEqual([1, 1]);
+    // The work is split: that account talks, the others make pictures and clips — and only the browsers of the side asked are opened.
+    const opened: string[] = [];
+    const talked: string[] = [];
+    const split = createMusePoolAgent(
+      ["talk", "clip1", "clip2"].map((label) => ({
+        ...account(label, () => false),
+        identity: async () => (opened.push(label), { loggedIn: true, viewerId: label }),
+        send: async () => (talked.push(label), { role: "muse" as const, content: "" }),
+      })),
+      { warn: () => {}, noVideo: [0] },
+    );
+    asked.length = 0;
+    await split.send("hi", {} as any, { talkOnly: true });
+    await split.send("hi", {} as any, { talkOnly: true });
+    expect(talked).toEqual(["talk", "talk"]);
+    expect(opened).toEqual(["talk"]);
+    await Promise.all([split.media!("clip", { dir: "/tmp", want: "video" }), split.media!("clip", { dir: "/tmp", want: "video" }), split.media!("pic", { dir: "/tmp", want: "image" })]);
+    expect(asked).toHaveLength(3);
+    expect(asked.every((x) => !x.startsWith("talk"))).toBe(true);
+    expect(opened.sort()).toEqual(["clip1", "clip2", "talk"]);
+    // Chat that is not a video's script discussion (the company's code) may use any account.
+    talked.length = 0;
+    await Promise.all([1, 2, 3].map(() => split.send("code", {} as any)));
+    expect(talked.sort()).toEqual(["clip1", "clip2", "talk"]);
     // Listing every account would leave none for clips: the list is ignored.
     expect(createMusePoolAgent([account("a", () => false)], { warn: () => {}, noVideo: [0] }).clipParallel).toBe(1);
 

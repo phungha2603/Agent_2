@@ -93,6 +93,8 @@ export interface SendOptions {
   model?: string;
   /** Gemini: "strong" sends this call to GEMINI_MODEL_STRONG through Antigravity instead of the API keys. */
   tier?: "strong";
+  /** Muse pool: keep this chat on the accounts set aside for talking (those that cannot make videos), leaving the clip accounts' browsers closed. */
+  talkOnly?: boolean;
   /** Gemini strong calls: calls with the same key continue one Antigravity conversation (e.g. "video-<id>"). */
   session?: string;
 }

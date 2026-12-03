@@ -364,9 +364,11 @@ export async function collectMedia(
   const previews = await until((n) => n > 0);
   if (!previews.size) return [];
   const wantBy = Date.now() + (wait.wantMs ?? 0);
-  for (;;) {
-    await call("muse_open_chat", { target: thread || "https://muse.ai/" }, 120);
-    const ours = await until((n) => n >= previews.size);
+  for (let pass = 0; ; pass++) {
+    // A reloaded page shows a clip's poster some seconds before the clip itself: every other pass reads the
+    // page as it stands instead of reloading, or each look would come just too early again.
+    if (pass % 2 === 0) await call("muse_open_chat", { target: thread || "https://muse.ai/" }, 120);
+    const ours = pass % 2 === 0 ? await until((n) => n >= previews.size) : await ownMedia();
     const out = ours.size ? await download(ours) : [];
     if (!wait.want || out.some((f) => f.kind === wait.want) || Date.now() >= wantBy || signal?.aborted) return out;
     await Promise.all(out.map((f) => unlink(f.path).catch(() => {})));
@@ -391,10 +393,20 @@ export function createMusePoolAgent(pool: PoolAccount[], opts: { cooldownMs?: nu
   // a profile that isn't logged in is left out.
   const viewerOf = new Map<number, string>();
   const excluded = new Set<number>();
-  let probed: Promise<void> | null = null;
-  const probe = () =>
-    (probed ??= (async () => {
-      for (let i = 0; i < pool.length; i++) {
+  // Only the accounts a request may use are checked, so a browser nobody needs is never opened.
+  const probes = new Map<string, Promise<void>>();
+  const probe = (ids: number[] = pool.map((_, i) => i)) => {
+    const key = ids.join(",");
+    if (!probes.has(key)) probes.set(key, check(ids));
+    return probes.get(key)!;
+  };
+  const checked = new Set<number>();
+  let checking: Promise<void> = Promise.resolve();
+  const check = (ids: number[]) =>
+    (checking = checking.then(async () => {
+      for (const i of ids) {
+        if (checked.has(i)) continue;
+        checked.add(i);
         const name = pool[i].label ?? `account ${i + 1}`;
         try {
           const id = await pool[i].identity?.();
@@ -409,7 +421,7 @@ export function createMusePoolAgent(pool: PoolAccount[], opts: { cooldownMs?: nu
           warn(`Muse ${name}: could not check its login (${(err as Error).message.slice(0, 120)}) — kept, treated as its own account.`);
         }
       }
-      if (excluded.size === pool.length) excluded.clear(); // nothing usable: let the real error surface
+      if (ids.every((i) => excluded.has(i))) for (const i of ids) excluded.delete(i); // nothing usable: let the real error surface
       const byViewer = new Map<string, number[]>();
       for (const [i, v] of viewerOf) byViewer.set(v, [...(byViewer.get(v) ?? []), i]);
       for (const ids of byViewer.values()) {
@@ -417,7 +429,7 @@ export function createMusePoolAgent(pool: PoolAccount[], opts: { cooldownMs?: nu
           warn(`Muse ${ids.map((i) => pool[i].label ?? `account ${i + 1}`).join(" and ")} are the same Muse user — they will never run at the same time.`);
         }
       }
-    })());
+    }));
 
   const busy = new Set<number>();
   const busyViewers = new Set<string>();
@@ -442,7 +454,7 @@ export function createMusePoolAgent(pool: PoolAccount[], opts: { cooldownMs?: nu
     return pick;
   }
   async function acquire(usable?: (i: number) => boolean): Promise<number> {
-    await probe();
+    await probe(pool.map((_, i) => i).filter((i) => usable?.(i) ?? true));
     for (;;) {
       const i = tryTake(usable);
       if (i !== undefined) return i;
@@ -472,11 +484,16 @@ export function createMusePoolAgent(pool: PoolAccount[], opts: { cooldownMs?: nu
     }
   }
 
+  // With accounts set aside as unable to make videos, a video's work is split: those hold its script discussion
+  // (send with talkOnly), the others make pictures and clips — each request opens only the browsers of its own side.
+  // Other chat (the company's code) may use any account.
+  const talks = (i: number) => !neverVideo.size || neverVideo.has(i);
+  const makes = (i: number) => !neverVideo.has(i);
+
   /** A clip goes to the next account when one says it can't make videos; when none can, that answer is thrown — and all are asked afresh next time. */
   async function media(prompt: string, mopts: MuseMediaOptions): Promise<MuseMediaResult> {
-    if (mopts.want !== "video") return onAccount((a) => a.media!(prompt, mopts));
+    if (mopts.want !== "video") return onAccount((a) => a.media!(prompt, mopts), makes);
     for (;;) {
-      await probe();
       try {
         return await onAccount((a) => a.media!(prompt, mopts), (i) => !neverVideo.has(i) && !noVideo.has(i));
       } catch (err) {
@@ -491,8 +508,8 @@ export function createMusePoolAgent(pool: PoolAccount[], opts: { cooldownMs?: nu
 
   return {
     role: "muse",
-    send: (prompt: string, context: TaskContext, sendOpts?: SendOptions) => onAccount((a) => a.send(prompt, context, sendOpts)),
-    ...(pool.every((a) => a.media) ? { media, parallel: pool.length, clipParallel: pool.length - neverVideo.size } : {}),
+    send: (prompt: string, context: TaskContext, sendOpts?: SendOptions) => onAccount((a) => a.send(prompt, context, sendOpts), sendOpts?.talkOnly ? talks : undefined),
+    ...(pool.every((a) => a.media) ? { media, parallel: pool.length - neverVideo.size, clipParallel: pool.length - neverVideo.size } : {}),
     async close(): Promise<void> {
       await Promise.all(pool.map((account) => account.close?.()));
     },
