@@ -89,10 +89,6 @@ function renderVideo() {
     el.innerHTML = `
       <div class="vid-grid">
         <div class="panel vid-wide vid-todo" id="vid-todo"></div>
-        <div class="vid-wide vid-quota-row">
-          <div class="vid-quota" id="vid-claude" role="group" aria-label="Hạn mức Claude"></div>
-          <div class="vid-quota" id="vid-agy" role="group" aria-label="Hạn mức Gemini (Antigravity)"></div>
-        </div>
         <div class="vid-wide vid-toolbar">
           <button class="btn btn-primary" data-action="vid-create" data-what="explainer">${ico("plus")}Video giải thích</button>
           <button class="btn" data-action="vid-create" data-what="series">${ico("plus")}Phim AI dài tập</button>
@@ -230,12 +226,6 @@ function renderVideo() {
   const c = d.config;
   // Each service: working or not, and how to set it up; YouTube/Facebook are connected later, so they are not counted as problems.
   const item = (ok, label, hint, later = false) => ({ ok, label, hint, later });
-  const quotaOpen = $("#vid-claude .vid-quota-more")?.open;
-  $("#vid-claude").innerHTML = renderClaudePanel(d);
-  if (quotaOpen) $("#vid-claude .vid-quota-more").open = true;
-  const agyOpen = $("#vid-agy .vid-quota-more")?.open;
-  $("#vid-agy").innerHTML = renderAgyPanel(d);
-  if (agyOpen) $("#vid-agy .vid-quota-more").open = true;
   renderTodo(d);
   renderFilter(d);
   renderPerf(d);
@@ -319,7 +309,7 @@ function renderVideo() {
   for (const job of d.jobs) {
     seen.add(job.id);
     let card = jobsBox.querySelector(`[data-vjob="${CSS.escape(job.id)}"]`);
-    const key = `${job.updatedAt}|${job.claudeUsage?.calls ?? 0}|${job.agyUsage?.calls ?? 0}|${(job.webUsage?.images ?? 0) + (job.webUsage?.failed ?? 0)}|${d.running === job.id}|${d.queued.indexOf(job.id)}|${JSON.stringify(d.eta?.[job.id] ?? null)}|${JSON.stringify(c)}`;
+    const key = `${job.updatedAt}|${d.running === job.id}|${d.queued.indexOf(job.id)}|${JSON.stringify(d.eta?.[job.id] ?? null)}|${JSON.stringify(c)}`;
     if (!card) {
       card = document.createElement("div");
       card.className = "vid-job";
@@ -698,121 +688,6 @@ function mdLite(text) {
   return out.map((x) => (Array.isArray(x) ? `<ul>${x.join("")}</ul>` : x)).join("");
 }
 
-/** Share of the weekly limit a video used: the change in the account's weekly use from its first Claude call to its latest. */
-const weekShare = (u) => (u?.week ? Math.max(0, u.week.carried + u.week.last - u.week.start) : undefined);
-const pct = (x) => (x === undefined ? "—" : x < 0.01 ? "<1%" : `${Math.round(x * 100)}%`);
-const resetText = (unix) => {
-  const at = new Date(unix * 1000);
-  const days = ["CN", "T2", "T3", "T4", "T5", "T6", "T7"];
-  return `${days[at.getDay()]} ${at.toLocaleTimeString("vi-VN", { hour: "2-digit", minute: "2-digit" })}`;
-};
-const meter = (x) => `<span class="vid-meter${x >= 0.9 ? " hot" : x >= 0.7 ? " warm" : ""}"><span style="width:${Math.min(100, Math.round(x * 100))}%"></span></span>`;
-
-/** Top of the page: the account's weekly Claude limit, this video's share, and what is left in videos. */
-function renderClaudePanel(d) {
-  const q = d.claudeQuota;
-  const week = q?.sevenDay;
-  const five = q?.fiveHour;
-  const done = d.jobs.filter((j) => j.claudeUsage?.calls && weekShare(j.claudeUsage) !== undefined && !VID_RUNNING.includes(j.stage)).slice(0, 10);
-  const avgShare = done.length ? done.reduce((n, j) => n + weekShare(j.claudeUsage), 0) / done.length : undefined;
-  const avgTok = done.length ? done.reduce((n, j) => n + j.claudeUsage.inputTokens + j.claudeUsage.outputTokens, 0) / done.length : undefined;
-  const left = week && avgShare ? Math.max(0, Math.floor((1 - week.utilization) / avgShare)) : undefined;
-  const row = (j) => `<tr><td class="vid-claude-name">${esc(vidTitle(j, d))}</td><td>${fmtTok(j.claudeUsage.inputTokens + j.claudeUsage.outputTokens)}</td><td>${pct(weekShare(j.claudeUsage))}</td></tr>`;
-  const how = "% tuần của một video = mức tuần tăng thêm từ lượt Claude đầu tiên đến lượt cuối của video đó (Claude báo theo bước 1%). Dùng Claude ở việc khác cùng lúc cũng bị tính vào. Gemini và Muse không tính.";
-  // One line, read like a level meter: the week's use, when it resets, and what that means in videos.
-  return `<span class="vid-quota-label">Claude tuần này</span>
-    ${week ? `${meter(week.utilization)}<span class="vid-quota-num">${pct(week.utilization)}</span><span class="vid-quota-meta">reset ${esc(resetText(week.resetsAt))}${five ? ` · 5 giờ ${pct(five.utilization)}` : ""}</span>` : `<span class="vid-quota-meta">chưa có số, hiện sau lượt gọi Claude đầu tiên</span>`}
-    ${avgShare !== undefined ? `<span class="vid-quota-meta">mỗi video ~${pct(avgShare)} (${fmtTok(avgTok)} token)${left !== undefined ? ` · còn khoảng <b>${left} video</b>` : ""}</span>` : ""}
-    <details class="vid-quota-more"><summary title="${esc(how)}">Chi tiết</summary>
-      <div class="vid-quota-pop">
-        <p class="small muted">${esc(how)}</p>
-        ${done.length ? `<table class="vid-usage-table"><thead><tr><th>Video</th><th>Token</th><th>% tuần</th></tr></thead><tbody>${done.map(row).join("")}</tbody></table>` : `<p class="small muted">Chưa có video nào được đo xong.</p>`}
-      </div>
-    </details>`;
-}
-
-/** Claude tokens this video has used so far (every run and retry); Gemini and Muse are not counted. */
-const vidTok = (u) => `${fmtTok(u.inputTokens)} vào · ${fmtTok(u.outputTokens)} ra · ${u.calls} lượt${u.costUsd ? ` · ≈ ${fmtCost(u.costUsd)}` : ""}`;
-function claudeUsageLine(job) {
-  const u = job.claudeUsage;
-  const share = weekShare(u);
-  return u?.calls ? `<div class="small vid-usage" title="Token vào gồm cả phần Claude đọc lại từ cache. Số tiền là giá API tương đương do Claude CLI báo: gói thuê bao không tính theo lượt.">Claude: <b>${fmtTok(u.inputTokens + u.outputTokens)}</b> token${share !== undefined ? ` · <b>${pct(share)}</b> giới hạn tuần` : ""} <span class="muted">(${esc(vidTok(u))})</span></div>` : "";
-}
-function claudeUsageDetails(job) {
-  const u = job.claudeUsage;
-  if (!u?.calls) return "";
-  const rows = Object.entries(u.byStage)
-    .sort((a, b) => b[1].inputTokens + b[1].outputTokens - (a[1].inputTokens + a[1].outputTokens))
-    .map(([stage, t]) => `<tr><td>${esc((VID_STAGE[stage] ?? ["", stage])[1])}</td><td>${fmtTok(t.inputTokens)}</td><td>${fmtTok(t.outputTokens)}</td><td>${t.calls}</td><td>${t.costUsd ? fmtCost(t.costUsd) : "—"}</td></tr>`)
-    .join("");
-  return `<details class="small"><summary>Token Claude theo bước</summary><table class="vid-usage-table"><thead><tr><th>Bước</th><th>Vào</th><th>Ra</th><th>Lượt</th><th>≈ giá API</th></tr></thead><tbody>${rows}</tbody></table></details>`;
-}
-
-// ---- Antigravity (strong Gemini through agy): its limits report finer steps than Claude's 1 % ----
-const pctFine = (x) => (x === undefined ? "—" : `${(x * 100).toFixed(x < 0.1 ? 2 : 1)}%`);
-const agyShare = (w) => (w ? Math.max(0, w.carried + w.last - w.start) : undefined);
-const isoReset = (iso) => {
-  const at = new Date(iso);
-  const days = ["CN", "T2", "T3", "T4", "T5", "T6", "T7"];
-  return Number.isNaN(at.getTime()) ? "" : `${days[at.getDay()]} ${at.toLocaleTimeString("vi-VN", { hour: "2-digit", minute: "2-digit" })}`;
-};
-const AGY_HOW =
-  "Token đếm chính xác từng lượt. % là ước lượng: hạn mức Gemini của gói Antigravity giảm đi từ ngay trước lượt Antigravity đầu tiên đến ngay sau lượt cuối của video. /usage của Antigravity trả lời từ nhiều bản sao lệch nhau (đo 01/12/2026: chênh tới ~0,7%), nên % một video có thể sai cỡ đó. Dùng Antigravity ở nơi khác cùng lúc (app Antigravity, thẩm định của Công ty AI) cũng bị tính vào. Vẽ ảnh trên gemini.google.com không nằm trong hạn mức này.";
-const agyTok = (u) => u.inputTokens + u.cachedTokens + u.outputTokens;
-
-/** Top of the page: the Antigravity plan's Gemini limits and what a video takes of them. */
-function renderAgyPanel(d) {
-  const q = d.agyQuota;
-  const done = d.jobs.filter((j) => j.agyUsage?.week && !VID_RUNNING.includes(j.stage)).slice(0, 10);
-  const avg = done.length ? done.reduce((n, j) => n + agyShare(j.agyUsage.week), 0) / done.length : undefined;
-  const avgTok = done.length ? done.reduce((n, j) => n + agyTok(j.agyUsage), 0) / done.length : undefined;
-  const left = q && avg ? Math.max(0, Math.floor(q.weekly.remaining / avg)) : undefined;
-  const row = (j) => `<tr><td class="vid-claude-name">${esc(vidTitle(j, d))}</td><td>${fmtTok(agyTok(j.agyUsage))}</td><td>${pctFine(agyShare(j.agyUsage.week))}</td><td>${pctFine(agyShare(j.agyUsage.fiveHour))}</td></tr>`;
-  return `<span class="vid-quota-label">Gemini tuần này</span>
-    ${q ? `${meter(1 - q.weekly.remaining)}<span class="vid-quota-num">${pctFine(1 - q.weekly.remaining)}</span><span class="vid-quota-meta">reset ${esc(isoReset(q.weekly.resetsAt))} · 5 giờ ${pctFine(1 - q.fiveHour.remaining)}</span>` : `<span class="vid-quota-meta">chưa có số, hiện sau lượt Antigravity đầu tiên của một video</span>`}
-    ${avg !== undefined ? `<span class="vid-quota-meta">mỗi video ~${pctFine(avg)} (ước lượng, ${fmtTok(avgTok)} token)${left !== undefined ? ` · còn khoảng <b>${left} video</b>` : ""}</span>` : ""}
-    <details class="vid-quota-more"><summary title="${esc(AGY_HOW)}">Chi tiết</summary>
-      <div class="vid-quota-pop">
-        <p class="small muted">${esc(AGY_HOW)}</p>
-        ${done.length ? `<table class="vid-usage-table"><thead><tr><th>Video</th><th>Token</th><th>% tuần</th><th>% 5 giờ</th></tr></thead><tbody>${done.map(row).join("")}</tbody></table>` : `<p class="small muted">Chưa có video nào được đo xong.</p>`}
-      </div>
-    </details>`;
-}
-
-function agyUsageLine(job) {
-  const u = job.agyUsage;
-  if (!u?.calls) return "";
-  const week = agyShare(u.week);
-  return `<div class="small vid-usage" title="${esc(AGY_HOW)}">Antigravity: <b>${fmtTok(agyTok(u))}</b> token${week !== undefined ? ` · ~<b>${pctFine(week)}</b> tuần · ~${pctFine(agyShare(u.fiveHour))} 5 giờ (ước lượng)` : ""} <span class="muted">(${fmtTok(u.inputTokens)} vào mới + ${fmtTok(u.cachedTokens)} từ cache · ${fmtTok(u.outputTokens)} ra, trong đó ${fmtTok(u.thinkingTokens)} suy nghĩ · ${u.calls} lượt)</span></div>`;
-}
-function agyUsageDetails(job) {
-  const u = job.agyUsage;
-  if (!u?.calls) return "";
-  const rows = Object.entries(u.byStage)
-    .sort((a, b) => agyTok(b[1]) - agyTok(a[1]))
-    .map(([stage, t]) => `<tr><td>${esc((VID_STAGE[stage] ?? ["", stage])[1])}</td><td>${fmtTok(t.inputTokens)}</td><td>${fmtTok(t.cachedTokens)}</td><td>${fmtTok(t.outputTokens)}</td><td>${fmtTok(t.thinkingTokens)}</td><td>${t.calls}</td></tr>`)
-    .join("");
-  return `<details class="small"><summary>Token Antigravity theo bước</summary><table class="vid-usage-table"><thead><tr><th>Bước</th><th>Vào mới</th><th>Cache</th><th>Ra</th><th>Suy nghĩ</th><th>Lượt</th></tr></thead><tbody>${rows}</tbody></table></details>`;
-}
-
-// ---- Gemini pictures (iPhone app or gemini.google.com: no token report, estimated) and the video's total ----
-const WEB_HOW =
-  "App Gemini trên iPhone và gemini.google.com đều không báo token. Ước lượng: đầu vào = độ dài prompt ÷ 4 + 258 token mỗi ảnh tham chiếu (cả lần lỗi); đầu ra = 1.290 token mỗi ảnh vẽ được (mức Google công bố cho ảnh Gemini 1024×1024, ảnh lớn hơn có thể tốn hơn; đổi bằng GEMINI_WEB_IMAGE_TOKENS). Hạn mức vẽ ảnh của gói Gemini không đọc được.";
-function webUsageLine(job) {
-  const u = job.webUsage;
-  if (!u || !(u.images + u.failed)) return "";
-  return `<div class="small vid-usage" title="${esc(WEB_HOW)}">${esc(u.via || "Gemini web")}: <b>${u.images}</b> ảnh${u.failed ? ` · ${u.failed} lần lỗi` : ""} · ~<b>${fmtTok(u.inputTokens + u.outputTokens)}</b> token <span class="muted">(ước lượng: ~${fmtTok(u.inputTokens)} vào · ~${fmtTok(u.outputTokens)} ra · ${Math.round(u.seconds / 60)} phút vẽ)</span></div>`;
-}
-/** Every token the video used that we can count: Claude and Antigravity exactly, Gemini pictures estimated. */
-function totalUsageLine(job) {
-  const c = job.claudeUsage?.calls ? job.claudeUsage.inputTokens + job.claudeUsage.outputTokens : 0;
-  const a = job.agyUsage?.calls ? agyTok(job.agyUsage) : 0;
-  const w = job.webUsage ? job.webUsage.inputTokens + job.webUsage.outputTokens : 0;
-  const parts = [c && `Claude ${fmtTok(c)}`, a && `Antigravity ${fmtTok(a)}`, w && `${job.webUsage.via || "Gemini web"} ~${fmtTok(w)}`].filter(Boolean);
-  if (parts.length < 2) return "";
-  return `<div class="small vid-usage" title="Gồm Claude và Antigravity (đếm chính xác), ảnh Gemini (ước lượng). Chưa gồm Gemini nhẹ (flash-lite: dò chữ, SEO) và Muse.">Tổng token video: <b>${w ? "~" : ""}${fmtTok(c + a + w)}</b> <span class="muted">(${esc(parts.join(" + "))})</span></div>`;
-}
-
 /** Where to post, privacy and an optional time to go public; only for platforms the video is not on yet. */
 function publishBlock(job, d) {
   const id = esc(job.id);
@@ -948,10 +823,6 @@ function renderJobCard(job, d) {
       <b class="vid-title" data-action="vid-toggle" data-job="${id}">${job.script ? esc(job.seo?.title ?? job.script.title) : head}</b>
       <div class="muted small">${series ? "" : "Giải thích · "}${job.lumreels ? `LumReels ${esc(job.lumreels.templateId)} · ` : ""}${job.engine === "collab" ? "AI phối hợp · " : ""}${job.styled ? `Phim phong cách ${esc(job.styled.name)} · ` : ""}${job.sceneGraphics === "hyperframes" ? "Sơ đồ HyperFrames · " : ""}${job.reference ? "Theo video mẫu · " : ""}${esc(VID_FMT[job.format] ?? job.format)} · ${esc(VID_DUR[vidDuration(job)])}${job.audience ? ` · ${esc(VID_AUDIENCE[job.audience])}` : ""}${job.sources ? " · có tài liệu" : ""}${job.words ? ` · ${job.words} từ` : ""} · ${esc(new Date(job.createdAt).toLocaleString("vi-VN"))}</div>
       ${renderSteps(job)}
-      ${totalUsageLine(job)}
-      ${claudeUsageLine(job)}
-      ${agyUsageLine(job)}
-      ${webUsageLine(job)}
       ${where || etaText ? `<div class="small">${esc([where + work, etaText].filter(Boolean).join(" · "))}</div>` : ""}
       <div class="vid-actions">
         ${VID_REVIEWABLE.includes(job.stage) ? `<button class="btn btn-small-inline btn-primary" data-action="vid-review" data-job="${id}">${esc(VID_NEED[job.stage])}</button>` : ""}
@@ -969,8 +840,6 @@ function renderJobCard(job, d) {
       ${retryFrom}
       ${body}
       ${collab?.debate?.length ? renderDebate(collab.debate) : ""}
-      ${claudeUsageDetails(job)}
-      ${agyUsageDetails(job)}
       ${stageTimesBlock(job)}
       <details class="small" ${VID_RUNNING.includes(job.stage) ? "open" : ""}><summary>Nhật ký</summary>${log}</details>
     </div>`;

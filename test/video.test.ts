@@ -668,74 +668,6 @@ describe("Auto Video: less AI-looking, more gripping", () => {
     expect(lint("Khi bạn rà phanh liên tục xuống một con dốc dài, phanh nóng lên.")).toBe("");
   });
 
-  it("counts the Claude tokens each video uses, per stage, and nothing from Gemini", async () => {
-    const claude: Agent = {
-      role: "claude",
-      send: async (p) => ({
-        role: "claude",
-        content: p.startsWith("SCRIPT POLISH:") ? "NOTES:\n- ổn\n```json\n" + JSON.stringify(goodScript) + "\n```" : JSON.stringify(goodScript),
-        usage: { inputTokens: 1000, outputTokens: 200, costUsd: 0.01 },
-      }),
-    };
-    const gemini: Agent = { role: "gemini", send: async () => ({ role: "gemini", content: "nghiên cứu", usage: { inputTokens: 99_999, outputTokens: 99_999 } }) };
-    const { svc } = await service({ claude, gemini, lumreels: fakeLumreels().client });
-    const job: any = await lumreelsExplainer(svc, { topic: "Trời xanh" });
-    await until(() => job.stage === "script_review");
-    const u = job.claudeUsage;
-    expect(u.inputTokens).toBe(u.calls * 1000);
-    expect(u.outputTokens).toBe(u.calls * 200);
-    expect(u.calls).toBeGreaterThanOrEqual(2); // writes the script, then polishes it
-    expect(Object.keys(u.byStage)).toEqual(["writing"]);
-    expect(u.costUsd).toBeCloseTo(u.calls * 0.01);
-  });
-
-  it("counts the Antigravity turns of each video, per stage, with the plan limits they used; light Gemini is not counted", async () => {
-    const { addAgyUsage, agyShare } = await import("../src/integrations/video/service.js");
-    const q = (w: number, f: number, reset = "w1") => ({ weekly: { remaining: w, resetsAt: reset }, fiveHour: { remaining: f, resetsAt: "f1" }, at: "t" });
-    const gemini: Agent = {
-      role: "gemini",
-      send: async (_p, _c, o) =>
-        o?.tier === "strong"
-          ? { role: "gemini", content: "nghiên cứu", usage: { inputTokens: 3_000, outputTokens: 400, antigravity: { cachedTokens: 9_000, thinkingTokens: 300, quotaBefore: q(0.995, 0.98), quota: q(0.99, 0.96) } } }
-          : { role: "gemini", content: "brief", usage: { inputTokens: 500, outputTokens: 50 } },
-    };
-    const claude: Agent = { role: "claude", send: async () => ({ role: "claude", content: JSON.stringify(goodScript) }) };
-    const { svc } = await service({ claude, gemini, lumreels: fakeLumreels().client });
-    const job: any = await lumreelsExplainer(svc, { topic: "Trời xanh" });
-    await until(() => job.stage === "script_review");
-    expect(job.agyUsage).toMatchObject({ calls: 1, inputTokens: 3_000, cachedTokens: 9_000, outputTokens: 400, thinkingTokens: 300 });
-    expect(agyShare(job.agyUsage.week)).toBeCloseTo(0.005, 6);
-    expect(agyShare(job.agyUsage.fiveHour)).toBeCloseTo(0.02, 6);
-    expect(Object.keys(job.agyUsage.byStage)).toEqual(["researching"]);
-    expect(svc.snapshot().agyQuota).toEqual(q(0.99, 0.96));
-    // Later turns move the end of the window; a weekly reset keeps what the old week had used.
-    addAgyUsage(job, "writing", { inputTokens: 1, outputTokens: 1, antigravity: { cachedTokens: 0, thinkingTokens: 0, quotaBefore: q(0.99, 0.96), quota: q(0.98, 0.95) } });
-    expect(agyShare(job.agyUsage.week)).toBeCloseTo(0.015, 6);
-    addAgyUsage(job, "writing", { inputTokens: 1, outputTokens: 1, antigravity: { cachedTokens: 0, thinkingTokens: 0, quotaBefore: q(0.98, 0.95), quota: q(0.997, 0.94, "w2") } });
-    expect(agyShare(job.agyUsage.week)).toBeCloseTo(0.018, 6);
-  });
-
-  it("reads the weekly limit from the Claude CLI and works out each video's share of it, across a weekly reset", async () => {
-    const { parseClaudeCliLine } = await import("../src/agents/streamParsers.js");
-    const { addClaudeUsage, weekShare } = await import("../src/integrations/video/service.js");
-    const line = JSON.stringify({
-      type: "rate_limit_event",
-      rate_limit_info: { unifiedWindows: { five_hour: { utilization: 0.15, resetsAt: 100 }, seven_day: { utilization: 0.69, resetsAt: 900 } } },
-    });
-    const { quota } = parseClaudeCliLine(line);
-    expect(quota).toMatchObject({ fiveHour: { utilization: 0.15, resetsAt: 100 }, sevenDay: { utilization: 0.69, resetsAt: 900 } });
-    const job: any = {};
-    const call = (u: number, resetsAt = 900) => addClaudeUsage(job, "writing", { inputTokens: 10, outputTokens: 1, quota: { sevenDay: { utilization: u, resetsAt }, at: "" } });
-    call(0.69);
-    call(0.7);
-    call(0.72);
-    expect(weekShare(job.claudeUsage)).toBeCloseTo(0.03);
-    // The week resets mid-video: 3 % of the old week plus 1 % of the new one.
-    call(0.01, 1500);
-    expect(weekShare(job.claudeUsage)).toBeCloseTo(0.04);
-    expect(job.claudeUsage.calls).toBe(4);
-  });
-
   it("has Claude edit the script as a scrolling viewer, keeping what it could not fix for the CEO to see", async () => {
     const prompts: string[] = [];
     const draft = { ...goodScript, scenes: [{ lines: [{ speaker: "narrator", text: "Xin chào các bạn." }], visual: "sky" }] };
@@ -2023,8 +1955,6 @@ describe("collab engine (Claude · Gemini · Muse)", async () => {
     const kept = job.collab.scenes.find((sc: any) => sc.image)?.image;
     expect(kept).toMatch(/^gw-img-/);
     // Every try counts toward the video's (estimated) Gemini web tokens; only drawn pictures add output.
-    expect(job.webUsage).toMatchObject({ images: 1, failed: calls - 1, outputTokens: 1290, estimated: true });
-    expect(job.webUsage.inputTokens).toBeGreaterThan(calls * 50);
 
     // Run again: only the missing pictures are drawn.
     broken = false;
@@ -2091,7 +2021,6 @@ describe("collab engine (Claude · Gemini · Muse)", async () => {
     await until(() => job.stage === "image_review");
     expect(job.scenes.every((sc: any) => sc.image.startsWith("gw-img-"))).toBe(true);
     expect(a.mediaCalls).toHaveLength(0);
-    expect(job.webUsage.via).toBe("Gemini iPhone");
   });
 
   it("a Muse account that refuses videos for its region is passed over; when all refuse, the clip stage stops for the CEO", async () => {
@@ -2267,7 +2196,7 @@ describe("collab engine (Claude · Gemini · Muse)", async () => {
       },
     };
     const calls: { kind: string; model?: string; files?: string[]; prompt: string }[] = [];
-    const usage = { inputTokens: 100, outputTokens: 10, antigravity: { cachedTokens: 0, thinkingTokens: 0 } };
+    const usage = { inputTokens: 100, outputTokens: 10 };
     const strong = {
       model: "neon-medium",
       async ask(prompt: string, _s?: AbortSignal, _session?: string, extra?: { model?: string; files?: string[] }) {
@@ -2305,7 +2234,6 @@ describe("collab engine (Claude · Gemini · Muse)", async () => {
     expect(calls[1]).toMatchObject({ kind: "propose", model: "neon-high" });
     expect(calls[1].prompt).toContain("shot 1 major: ngón tay méo");
     expect(video.aiFix.items.map((i: any) => i.id)).toEqual(["1-image_edit", "2-clip", "3-cut", "3-edit"]);
-    expect(video.agyUsage.calls).toBe(2);
     const oldPicture = video.collab.scenes[0].image;
     const media = a.mediaCalls.length;
 

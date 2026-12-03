@@ -1,6 +1,5 @@
 import { spawn } from "node:child_process";
-import type { Agent, AgentResponse, ClaudeQuota, SendOptions, TaskContext, Usage } from "../types.js";
-import { noteQuota } from "./claudeQuota.js";
+import type { Agent, AgentResponse, SendOptions, TaskContext, Usage } from "../types.js";
 import { formatContext } from "./context.js";
 import { LineDecoder, parseClaudeCliLine } from "./streamParsers.js";
 import { verdictFor } from "./verdict.js";
@@ -140,10 +139,8 @@ export function createClaudeCliAgent(
     let assistant = "";
     let sawDelta = false;
     let result: { text: string; isError: boolean; usage?: Usage; subtype?: string } | undefined;
-    let quota: ClaudeQuota | undefined;
     const handle = (line: string): void => {
       const ev = parseClaudeCliLine(line);
-      if (ev.quota) noteQuota((quota = ev.quota));
       if (ev.delta) {
         sawDelta = true;
         partial += ev.delta;
@@ -173,8 +170,7 @@ export function createClaudeCliAgent(
     }
     if (result?.subtype === "error_max_turns") throw new MaxTurnsReached(`claude CLI used up its ${call.maxTurns} turns before answering`);
     if (result?.isError) throw new Error(`claude CLI reported an error: ${result.text.slice(0, 2000)}`);
-    const usage = result?.usage ? { ...result.usage, quota } : quota ? { inputTokens: 0, outputTokens: 0, quota } : undefined;
-    return { text: (result?.text || assistant || partial).trim(), usage };
+    return { text: (result?.text || assistant || partial).trim(), usage: result?.usage };
   }
 
   async function runPlain(input: string, call: CallSetup, onChunk?: (t: string) => void, signal?: AbortSignal): Promise<{ text: string; usage?: Usage }> {

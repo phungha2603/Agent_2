@@ -1,10 +1,8 @@
-import { AsyncLocalStorage } from "node:async_hooks";
 import { createHash } from "node:crypto";
 import { EventEmitter } from "node:events";
 import { access, copyFile, mkdir, open, readFile, readdir, rename, rm, writeFile } from "node:fs/promises";
 import path from "node:path";
-import type { Agent, AgyQuota, ClaudeQuota, Usage } from "../../types.js";
-import { onQuota } from "../../agents/claudeQuota.js";
+import type { Agent } from "../../types.js";
 import type { MuseAgent } from "../../agents/muse.js";
 import { MORE_MOTION, lockedOff, sanitizePrompt } from "./realism.js";
 import { autoShots, clipsOf, addCallout, normalizeShots, saidAt, speechBreaks, timeMarks } from "./shots.js";
@@ -37,7 +35,7 @@ import { cutFlags, FIX_KINDS, fixedScenes, parseProposal, parseReview, proposePr
 import { renderHyperframesScene } from "./hyperframes.js";
 import { loadPromptLibrary, type PromptLibrary } from "./promptLibrary.js";
 import { buildStyledFilm, listStyles, type FilmStyle } from "./styledFilm.js";
-import type { AgyTotals, AgyWindow, Callout, Character, ClaudeUsage, ClipFlag, RenderInput, SceneAsset, Script, Series, VideoDuration, VideoFormat, VideoJob, VideoStage } from "./types.js";
+import type { Callout, Character, ClipFlag, RenderInput, SceneAsset, Script, Series, VideoDuration, VideoFormat, VideoJob, VideoStage } from "./types.js";
 
 /**
  * The Auto Video tab. One job at a time moves through
@@ -66,8 +64,6 @@ export interface VideoDeps {
   geminiWebAttempts?: number;
   /** Seconds before the next try; grows with each failure (default 10, 20, 30…). */
   geminiWebRetrySec?: number;
-  /** Estimated output tokens of one picture drawn on gemini.google.com, which reports none (default 1290: Google's figure for a Gemini image). */
-  geminiWebImageTokens?: number;
   /** The plan's Gemini through Antigravity, called directly for the AI-look review (other models of the plan, frames attached). */
   strong?: StrongGemini;
   /** Models of the AI-look fix: the one that looks at the frames, the one that plans the fixes. */
@@ -241,77 +237,6 @@ export function stageTimes(log: { stage: VideoStage; at: string }[] | undefined,
 /** What the picture check saw besides text, for the image review: a split frame, another thing than the narration names. */
 const issueOf = (v: TextVerdict): string | undefined => [v.split ? "Ảnh bị chia khung hoặc ghép nhiều ảnh" : "", v.mismatch ? `Lệch lời đọc: ${v.mismatch}` : ""].filter(Boolean).join(". ") || undefined;
 
-/** Adds one Claude answer to the video's totals and to its stage's. */
-export function addClaudeUsage(job: VideoJob, stage: VideoStage, u: Usage): void {
-  const add = (t: { calls: number; inputTokens: number; outputTokens: number; costUsd: number }) => {
-    t.calls += 1;
-    t.inputTokens += u.inputTokens || 0;
-    t.outputTokens += u.outputTokens || 0;
-    t.costUsd = Math.round((t.costUsd + (u.costUsd ?? 0)) * 1e6) / 1e6;
-  };
-  const zero = () => ({ calls: 0, inputTokens: 0, outputTokens: 0, costUsd: 0 });
-  const total = (job.claudeUsage ??= { ...zero(), byStage: {} });
-  add(total);
-  add((total.byStage[stage] ??= zero()));
-  const w = u.quota?.sevenDay;
-  if (!w) return;
-  if (!total.week) total.week = { start: w.utilization, last: w.utilization, resetsAt: w.resetsAt, carried: 0 };
-  else if (w.resetsAt !== total.week.resetsAt && w.utilization < total.week.last) {
-    // A new week began during the video: keep what it had used of the old one.
-    Object.assign(total.week, { carried: total.week.carried + total.week.last - total.week.start, start: 0, last: w.utilization, resetsAt: w.resetsAt });
-  } else Object.assign(total.week, { last: Math.max(total.week.last, w.utilization), resetsAt: w.resetsAt });
-}
-
-/** Adds one Antigravity turn to the video's totals, overall and for the stage it ran in, and moves the video's limit windows on. */
-export function addAgyUsage(job: VideoJob, stage: VideoStage, u: Usage): void {
-  const t = u.antigravity;
-  if (!t) return;
-  const zero = (): AgyTotals => ({ calls: 0, inputTokens: 0, outputTokens: 0, costUsd: 0, cachedTokens: 0, thinkingTokens: 0 });
-  const add = (x: AgyTotals) => {
-    x.calls += 1;
-    x.inputTokens += u.inputTokens || 0;
-    x.outputTokens += u.outputTokens || 0;
-    x.cachedTokens += t.cachedTokens || 0;
-    x.thinkingTokens += t.thinkingTokens || 0;
-  };
-  const total = (job.agyUsage ??= { ...zero(), byStage: {} });
-  add(total);
-  add((total.byStage[stage] ??= zero()));
-  if (!t.quotaBefore || !t.quota) return;
-  const move = (w: AgyWindow | undefined, before: AgyQuota["weekly"], after: AgyQuota["weekly"]): AgyWindow => {
-    const win = w ?? { start: 1 - before.remaining, last: 1 - before.remaining, resetsAt: before.resetsAt, carried: 0 };
-    if (after.resetsAt > win.resetsAt) {
-      // The window reset during the video: keep what it had used of the old one.
-      return { carried: win.carried + win.last - win.start, start: 0, last: 1 - after.remaining, resetsAt: after.resetsAt };
-    }
-    return { ...win, last: Math.max(win.last, 1 - after.remaining) };
-  };
-  total.week = move(total.week, t.quotaBefore.weekly, t.quota.weekly);
-  total.fiveHour = move(total.fiveHour, t.quotaBefore.fiveHour, t.quota.fiveHour);
-}
-
-/**
- * One try at a picture on gemini.google.com. The site reports no tokens, so
- * they are estimated: the prompt at ~4 characters a token plus 258 per
- * attached picture (Gemini's count for an image input), and `imageTokens`
- * out for a picture drawn. A refused or failed try still sent its prompt.
- */
-export function addWebImage(job: VideoJob, t: { ok: boolean; sec: number; promptChars: number; refs: number; imageTokens: number; via?: string }): void {
-  const u = (job.webUsage ??= { images: 0, failed: 0, seconds: 0, inputTokens: 0, outputTokens: 0, estimated: true });
-  if (t.via) u.via = t.via;
-  if (t.ok) u.images += 1;
-  else u.failed += 1;
-  u.seconds = Math.round((u.seconds + t.sec) * 10) / 10;
-  u.inputTokens += Math.ceil(t.promptChars / 4) + 258 * t.refs;
-  if (t.ok) u.outputTokens += t.imageTokens;
-}
-
-/** Share (0–1) of an Antigravity limit a video used, or undefined before any reading. */
-export const agyShare = (w?: AgyWindow) => (w ? Math.max(0, w.carried + w.last - w.start) : undefined);
-
-/** Share of the weekly Claude limit a video used (0–1), or undefined before any reading. */
-export const weekShare = (u?: ClaudeUsage) => (u?.week ? Math.max(0, u.week.carried + u.week.last - u.week.start) : undefined);
-
 const hash = (...parts: string[]) => createHash("sha1").update(parts.join("\u0000")).digest("hex").slice(0, 12);
 const exists = (p: string) => access(p).then(() => true, () => false);
 
@@ -327,35 +252,9 @@ export class VideoService extends EventEmitter {
   /** Speed and pitch per voice name; absent = as spoken. */
   private voiceFx: Record<string, VoiceFx> = {};
 
-  /** The job whose stage is running, so every Claude call made inside it is counted on that video. */
-  private readonly usageScope = new AsyncLocalStorage<VideoJob>();
-
   constructor(private readonly deps: VideoDeps) {
     super();
     this.dataDir = deps.dataDir ?? path.resolve(process.cwd(), "data", "video");
-    if (deps.claude) this.deps = { ...this.deps, claude: this.metered(deps.claude, addClaudeUsage) };
-    if (deps.gemini) this.deps = { ...this.deps, gemini: this.metered(deps.gemini, (job, stage, u) => this.addAgy(job, stage, u)) };
-  }
-
-  /** An agent counting each answer's tokens on the video being made (calls outside a video's stages are not counted). */
-  private metered(agent: Agent, count: (job: VideoJob, stage: VideoStage, u: Usage) => void): Agent {
-    const send: Agent["send"] = async (...args) => {
-      const res = await agent.send(...args);
-      const job = this.usageScope.getStore();
-      if (job && res.usage) count(job, job.stage, res.usage);
-      return res;
-    };
-    return Object.assign(Object.create(agent), { send });
-  }
-
-  /** Strong-Gemini turns only (they carry `antigravity`); also keeps the plan limits last read. */
-  private addAgy(job: VideoJob, stage: VideoStage, u: Usage): void {
-    if (!u.antigravity) return;
-    addAgyUsage(job, stage, u);
-    const q = u.antigravity.quota;
-    if (!q) return;
-    this.agyQuota = q;
-    this.quotaWrite = this.quotaWrite.then(() => writeFileAtomic(path.join(this.dataDir, "agy-quota.json"), JSON.stringify(q, null, 2))).catch(() => {});
   }
 
   // ---------------- storage ----------------
@@ -364,15 +263,7 @@ export class VideoService extends EventEmitter {
     this.jobs = await this.readJson("jobs.json", []);
     this.series = await this.readJson("series.json", []);
     this.voiceFx = await this.readJson("voice-settings.json", {});
-    this.claudeQuota = await this.readJson<ClaudeQuota | undefined>("claude-quota.json", undefined);
-    this.agyQuota = await this.readJson<AgyQuota | undefined>("agy-quota.json", undefined);
     if (this.deps.promptLibraryDir) this.library = await loadPromptLibrary(this.deps.promptLibraryDir, this.dataDir).catch(() => undefined);
-    this.stopQuota = onQuota((q) => {
-      this.claudeQuota = q;
-      this.emit("change");
-      // One write at a time: parallel company calls can report in the same millisecond.
-      this.quotaWrite = this.quotaWrite.then(() => writeFileAtomic(path.join(this.dataDir, "claude-quota.json"), JSON.stringify(q, null, 2))).catch(() => {});
-    });
     await mkdir(this.musicDir(), { recursive: true }).catch(() => {});
     this.musicCache = await this.musicTracks();
     for (const j of this.jobs) {
@@ -397,12 +288,6 @@ export class VideoService extends EventEmitter {
   /** Saves one after another: the worker and a dashboard request can save at the same moment, and two writes would share a temp file name. */
   /** awesome-opus5-5-videos, written to data/video/prompt-library.md for Claude to search. */
   private library?: PromptLibrary;
-  /** The account's Claude limits as last read on any call (company or video); kept across restarts. */
-  private claudeQuota: ClaudeQuota | undefined;
-  /** The Antigravity plan's Gemini limits as read after the latest video turn; kept across restarts. */
-  private agyQuota: AgyQuota | undefined;
-  private stopQuota?: () => void;
-  private quotaWrite: Promise<void> = Promise.resolve();
 
   private save(): Promise<void> {
     const next = this.saving.then(async () => {
@@ -532,13 +417,11 @@ export class VideoService extends EventEmitter {
         const files = group.flatMap((g) => shotFrames(g.n).map((f) => path.join(look, f)));
         const prompt = reviewPrompt(job, group);
         let res = await strong.ask(prompt, undefined, undefined, { model: this.deps.aiFixModels!.review, files });
-        this.addAgy(job, job.stage, res.usage ?? { inputTokens: 0, outputTokens: 0 });
         let review: ShotReview[];
         try {
           review = parseReview(res.text, group);
         } catch (err) {
           res = await strong.ask(`${prompt}\n\nYour previous answer could not be used: ${(err as Error).message}. Answer again with only the corrected \`\`\`json block.`, undefined, undefined, { model: this.deps.aiFixModels!.review, files });
-          this.addAgy(job, job.stage, res.usage ?? { inputTokens: 0, outputTokens: 0 });
           review = parseReview(res.text, group);
         }
         this.log(job, `Gemini ${this.deps.aiFixModels!.review} xem xong đoạn ${group.map((g) => g.n).join(", ")}.`);
@@ -571,7 +454,6 @@ export class VideoService extends EventEmitter {
         this.log(job, `Gemini ${models.propose} lên đề xuất sửa…`);
         const prompt = proposePrompt(job, review, job.aiLook!.common);
         const res = await this.deps.strong!.ask(prompt, undefined, undefined, { model: models.propose });
-        this.addAgy(job, job.stage, res.usage ?? { inputTokens: 0, outputTokens: 0 });
         const parsed = parseProposal(res.text, job.script!.scenes.length);
         // A HyperFrames scene has no picture or Muse clip to fix: only a new diagram (redraw, with the note) or a change to the cut applies.
         const items = parsed.items.filter((i) => !job.collab?.scenes[i.scene - 1]?.graphic || i.kind === "image_redraw" || i.kind === "edit");
@@ -720,8 +602,6 @@ export class VideoService extends EventEmitter {
       queued: [...this.queue],
       eta: estimates(this.jobs, this.running?.id ?? null, this.queue, { parallel: this.deps.muse?.parallel, seo: this.publishReady() }),
       voiceFx: this.voiceFx,
-      claudeQuota: this.claudeQuota ?? null,
-      agyQuota: this.agyQuota ?? null,
       series: this.series,
       busySeries: [...this.busySeries],
       jobs: this.jobs.slice(0, 100).map((j) => ({
@@ -1349,7 +1229,7 @@ export class VideoService extends EventEmitter {
     this.emit("change");
     try {
       while (AUTO_STAGES.includes(job.stage) && !abort.signal.aborted) {
-        await this.usageScope.run(job, () => this.step(job, abort.signal));
+        await this.step(job, abort.signal);
         await this.save();
       }
     } catch (err) {
@@ -2337,9 +2217,7 @@ export class VideoService extends EventEmitter {
 
   /** An AI-collab picture: the Gemini drawer (iPhone app or gemini.google.com) when one is set, else Muse. */
   private collabImage(job: JobWithSource, prompt: string, signal: AbortSignal, refs: string[]): Promise<string> {
-    return this.drawPicture(this.outOf(job), prompt, signal, refs, (ok, sec) =>
-      addWebImage(job, { ok, sec, promptChars: prompt.length, refs: refs.length, imageTokens: this.deps.geminiWebImageTokens ?? 1290, via: this.deps.geminiWeb?.name }),
-    );
+    return this.drawPicture(this.outOf(job), prompt, signal, refs);
   }
 
   private drawerDown(e: Error): DrawerDown {
@@ -2360,23 +2238,19 @@ export class VideoService extends EventEmitter {
   /**
    * With a Gemini drawer set, only it draws: a picture that fails every try
    * fails its scene, and a drawer that can't run stops the stage (`DrawerDown`).
-   * `onWeb`: each try on the drawer, drawn or not, and how long it took.
    */
-  private async drawPicture(out: Out, prompt: string, signal: AbortSignal, refs: string[], onWeb?: (ok: boolean, sec: number) => void): Promise<string> {
+  private async drawPicture(out: Out, prompt: string, signal: AbortSignal, refs: string[]): Promise<string> {
     const id = hash(prompt, String(Date.now()));
     const drawer = this.deps.geminiWeb;
     if (!drawer) return this.museFile(out, "image", prompt, `muse-img-${id}`, signal, refs);
     const tries = Math.max(1, this.deps.geminiWebAttempts ?? 5);
     for (let n = 1; ; n++) {
-      const t0 = Date.now();
       try {
         const file = await drawer.draw(prompt, out.dir, `gw-img-${id}`, refs, signal);
-        onWeb?.(true, (Date.now() - t0) / 1000);
         await this.eraseDrawerLogo(out, file, signal);
         return file;
       } catch (e) {
         if (signal.aborted) throw e;
-        onWeb?.(false, (Date.now() - t0) / 1000);
         const { name, message } = e as Error;
         // Every further try, on any scene, would fail the same way.
         if (name === "GeminiWebSignedOut" || name === "DrawerUnavailable") throw this.drawerDown(e as Error);
@@ -3074,7 +2948,6 @@ export class VideoService extends EventEmitter {
 
   /** Resolves once Chrome (gemini.google.com) has closed: killed mid-close it loses its newest cookies and the next start is signed out. */
   async close(): Promise<void> {
-    this.stopQuota?.();
     this.running?.abort.abort();
     this.deps.tts.close?.();
     this.deps.lumreels?.close();

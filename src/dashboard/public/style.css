@@ -1478,23 +1478,12 @@ pre.live { font-size: 12px; border-radius: var(--radius-sm); }
 }
 .app-nav-link:hover { color: var(--text); background: var(--panel); }
 .app-nav-link.active { color: var(--text); background: var(--panel); border-color: var(--card-border); }
-.vid-usage { color: var(--text-dim); }
-.vid-usage b { color: var(--text); }
 .vid-usage-table { border-collapse: collapse; margin-top: 6px; font-variant-numeric: tabular-nums; }
 .vid-usage-table th, .vid-usage-table td { padding: 3px 10px 3px 0; text-align: right; }
 .vid-usage-table th:first-child, .vid-usage-table td:first-child { text-align: left; }
 .vid-usage-table th { color: var(--text-dim); font-weight: 600; }
 /* Claude tokens and the weekly limit, at the top of the Auto Video page */
-.vid-claude { border-color: color-mix(in srgb, var(--accent) 45%, var(--card-border)); }
-.vid-claude-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(240px, 1fr)); gap: 12px 24px; margin: 8px 0; }
-.vid-claude-stat { display: flex; flex-direction: column; gap: 4px; min-width: 0; }
-.vid-claude-big { font-size: 26px; font-weight: 600; line-height: 1.1; font-variant-numeric: tabular-nums; }
 .vid-claude-name { font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; max-width: 420px; }
-.vid-claude-note { margin-top: 6px; }
-.vid-meter { display: block; height: 8px; border-radius: 4px; background: var(--panel); border: 1px solid var(--card-border); overflow: hidden; }
-.vid-meter > span { display: block; height: 100%; background: var(--green); }
-.vid-meter.warm > span { background: #f5a524; }
-.vid-meter.hot > span { background: var(--red); }
 
 /* ---------- Hội thoại AI (company page) ---------- */
 .talk-toolbar { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 16px; margin-bottom: 12px; }
@@ -1668,16 +1657,9 @@ body { background: var(--bg); font-feature-settings: "ss01" on; }
 .vid-steps li.wait::before { background: var(--accent); }
 .vid-steps li.now, .vid-steps li.wait { color: var(--accent-ink); }
 .vid-steps li.error::before { background: var(--red); }
-.vid-usage b, .vid-claude-big, .vid-usage-table td, .vid-times span:last-child, .vid-perf-table td { font-family: var(--mono); font-variant-numeric: tabular-nums; }
+.vid-usage-table td, .vid-times span:last-child, .vid-perf-table td { font-family: var(--mono); font-variant-numeric: tabular-nums; }
 
 /* Moment: the weekly Claude meter, drawn like a level meter with quarter ticks */
-.vid-claude { border-color: var(--card-border); }
-.vid-claude-big { font-size: 32px; font-weight: 500; letter-spacing: -0.01em; }
-.vid-meter { height: 10px; border-radius: 3px; border: 1px solid var(--card-border); background: var(--panel-2); position: relative; }
-.vid-meter::after { content: ""; position: absolute; inset: 0; background: linear-gradient(90deg, transparent calc(25% - 1px), var(--card-border) 0 25%, transparent 0 calc(50% - 1px), var(--card-border) 0 50%, transparent 0 calc(75% - 1px), var(--card-border) 0 75%, transparent 0); pointer-events: none; }
-.vid-meter > span { background: var(--accent); border-radius: 2px 0 0 2px; }
-.vid-meter.warm > span { background: var(--orange); }
-.vid-meter.hot > span { background: var(--red); }
 
 /* Signature: timecodes in mono wherever a moment of a video is named */
 .vid-tc, .vid-rv-scene-head [data-action="vid-seek"], .vid-ailook-list [data-action="vid-seek"] { font-family: var(--mono); font-variant-numeric: tabular-nums; font-size: 12px; letter-spacing: 0; }
@@ -1709,7 +1691,6 @@ body { background: var(--bg); font-feature-settings: "ss01" on; }
 .vid-grid { padding: 0; gap: 16px; }
 .vid-grid > .panel { margin: 0; background: var(--card-bg); border: 1px solid var(--card-border); }
 .vid-grid > .panel > .panel-title:first-child { margin-top: 0; }
-.vid-claude-grid { margin: 12px 0; gap: 16px 32px; }
 .vid-create > .panel { margin: 0; }
 /* One accent per screen: the to-do buttons stay neutral, the new-video button and the review's decision carry it */
 .vid-todo-item .btn-primary { background: var(--btn-bg); color: var(--text); border: 1px solid var(--card-border); }
@@ -1809,17 +1790,6 @@ h2.panel-title { margin: 0 0 8px; }
 .vid-todo-item .muted.small { font-family: var(--mono); white-space: nowrap; }
 
 /* Claude's week in one line, read like a level meter */
-.vid-quota { display: flex; align-items: center; flex-wrap: wrap; gap: 8px 12px; padding: 10px 16px; border: 1px solid var(--card-border); border-radius: var(--radius); background: var(--card-bg); font-size: 13px; position: relative; }
-.vid-quota-label { color: var(--text-dim); }
-.vid-quota .vid-meter { width: 220px; height: 8px; flex: none; }
-.vid-quota-num { font-family: var(--mono); font-size: 15px; color: var(--text); font-variant-numeric: tabular-nums; }
-.vid-quota-meta { color: var(--text-dim); }
-.vid-quota-meta b { color: var(--text); font-weight: 500; }
-.vid-quota-more { margin-left: auto; }
-.vid-quota-more > summary { cursor: pointer; color: var(--text-dim); list-style: none; padding: 2px 8px; border-radius: 6px; border: 1px solid var(--card-border); }
-.vid-quota-more > summary::-webkit-details-marker { display: none; }
-.vid-quota-more[open] > summary { color: var(--text); background: var(--panel); }
-.vid-quota-pop { position: absolute; right: 12px; top: calc(100% + 6px); z-index: 20; width: min(560px, 90vw); padding: 12px 16px; background: var(--card-bg); border: 1px solid var(--card-border); border-radius: 12px; box-shadow: var(--shadow-lg); }
 
 /* Video cards: compact tiles in a grid; the review lives in the review screen */
 .vid-cards { grid-template-columns: repeat(auto-fill, minmax(300px, 1fr)); gap: 16px; }
@@ -1885,7 +1855,6 @@ h2.panel-title, .vid-rv-head h2 { font-size: 16px; font-weight: 500; }
 .vid-models-table tr.off td { opacity: 0.55; }
 .vid-models-off { font-family: inherit; color: var(--text-dim); }
 /* The Antigravity limits strip stays out until there is something to show */
-.vid-quota[hidden] { display: none; }
 /* Business-flow page: a tab strip over one Archify diagram filling the rest of the window */
 .flows-view { display: flex; flex-direction: column; gap: 10px; }
 .flows-tabs { display: flex; align-items: center; gap: 4px; border-bottom: 1px solid var(--card-border); }
@@ -1909,9 +1878,6 @@ h2.panel-title, .vid-rv-head h2 { font-size: 16px; font-weight: 500; }
 .vid-job:has(.vid-menu[open]) .vid-cover { border-top-left-radius: var(--radius-sm); border-top-right-radius: var(--radius-sm); overflow: hidden; }
 
 /* Claude and Gemini limits share one strip. */
-.vid-quota-row { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; }
-.vid-quota-row .vid-quota .vid-meter { width: 120px; }
-@media (max-width: 1100px) { .vid-quota-row { grid-template-columns: 1fr; } }
 
 /* Icon-only buttons (remove, move up) and the arrow between flow columns: the icon sits alone, so no gap after it. */
 .directive .x .ico, .focus-chip .x .ico, .mini .ico, .flow-arrow .ico { margin-inline-end: 0; }
