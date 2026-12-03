@@ -135,7 +135,7 @@ function renderVideo() {
               <label class="panel-sub">Kiểu mở đầu (hook) <select id="vid-hook">${Object.entries(VID_HOOK).map(([v, l]) => `<option value="${v}">${l}</option>`).join("")}</select></label>
             </div>
             <div class="vid-row">
-              <label class="panel-sub">Giọng đọc <select id="vid-voice"></select></label>
+              <label class="panel-sub">Giọng đọc <span class="vid-inline-row"><select id="vid-voice"></select>${voicePlayButton()}</span></label>
               <label class="panel-sub">Nhạc nền <span class="vid-inline-row"><select id="vid-music"><option value="auto">Tự chọn từ thư mục nhạc</option><option value="none">Không nhạc</option></select><button class="btn btn-small-inline" data-action="vid-music-reload" title="Đọc lại thư mục nhạc" aria-label="Đọc lại thư mục nhạc">${ico("refresh")}</button></span></label>
             </div>
             <details class="vid-more"><summary>Tuỳ chọn thêm: nhạc nền, tài liệu, ghi chú</summary>
@@ -450,6 +450,47 @@ function vidPlay(url) {
   a.play().catch(() => {});
 }
 
+// Own player: the settings drawer's <audio> is not on screen next to these selects.
+const voiceSample = { audio: null, btn: null, token: 0 };
+function stopVoiceSample() {
+  voiceSample.token++;
+  voiceSample.audio?.pause();
+  voiceSample.audio = null;
+  const btn = voiceSample.btn;
+  voiceSample.btn = null;
+  if (!btn) return;
+  btn.disabled = false;
+  btn.innerHTML = ico("volume");
+  btn.title = "Nghe thử giọng đang chọn";
+  btn.setAttribute("aria-label", btn.title);
+}
+async function playVoiceSample(btn) {
+  // A re-render may have replaced the button that started the sample: any press while it plays stops it.
+  const again = voiceSample.btn === btn || (voiceSample.audio && !voiceSample.btn?.isConnected);
+  stopVoiceSample();
+  if (again) return;
+  const token = voiceSample.token;
+  voiceSample.btn = btn;
+  btn.disabled = true;
+  toast("Đang đọc thử…");
+  const name = btn.closest(".vid-inline-row")?.querySelector("select")?.value ?? "";
+  const res = await fetch(`/api/video/voices/preview?name=${encodeURIComponent(name)}`).catch(() => null);
+  if (token !== voiceSample.token) return;
+  if (!res?.ok) {
+    stopVoiceSample();
+    return toast((res && (await res.json().catch(() => ({}))).error) || "Không đọc thử được giọng này.");
+  }
+  const audio = new Audio(URL.createObjectURL(await res.blob()));
+  if (token !== voiceSample.token) return;
+  voiceSample.audio = audio;
+  audio.onended = audio.onerror = stopVoiceSample;
+  btn.disabled = false;
+  btn.innerHTML = ico("pause");
+  btn.title = "Dừng nghe thử";
+  btn.setAttribute("aria-label", btn.title);
+  audio.play().catch(stopVoiceSample);
+}
+
 async function loadFilmStyles() {
   state.filmStyles = [];
   const list = await fetch("/api/video/styles").then((r) => (r.ok ? r.json() : []));
@@ -503,11 +544,17 @@ document.addEventListener("change", (e) => {
   if (e.target.id === "vid-lr-template") showLumreelsTemplate();
   if (e.target.id === "vid-style") showFilmStyle();
   if (e.target.id === "vid-vm-voice") syncVoiceManager();
+  if (e.target.closest?.(".vid-inline-row")?.querySelector('[data-action="vid-voice-play"]')) stopVoiceSample();
   if (e.target.id === "vid-clone-file") $("#vid-clone-play").disabled = !e.target.files[0];
 });
 document.addEventListener("input", (e) => {
   if (["vid-vm-speed", "vid-vm-pitch", "vid-vm-expr"].includes(e.target.id)) syncVoiceLabels();
 });
+
+/** Goes next to a voice <select> inside a .vid-inline-row: plays a sample of the voice chosen there. */
+function voicePlayButton() {
+  return `<button class="btn btn-small-inline" data-action="vid-voice-play" title="Nghe thử giọng đang chọn" aria-label="Nghe thử giọng đang chọn">${ico("volume")}</button>`;
+}
 
 function voiceSelect(k, value, def) {
   const voices = state.videoVoices ?? [];
@@ -548,7 +595,7 @@ function renderSeriesCard(s, d, open) {
       <div class="vid-row small">
         <label>Tỷ lệ khung hình <select data-k="s-format">${Object.keys(VID_FMT).map((v) => `<option value="${v}" ${v === s.format ? "selected" : ""}>${VID_FMT[v]}</option>`).join("")}</select></label>
         <label>Thời lượng mỗi tập <select data-k="s-duration">${["30s", "60s", "3-5m"].map((v) => `<option value="${v}" ${v === (s.duration ?? "") ? "selected" : ""}>${VID_DUR[v]}</option>`).join("")}</select></label>
-        <label>Giọng dẫn truyện ${voiceSelect("narrator", s.narratorVoice, d.config.defaultVoice)}</label>
+        <label>Giọng dẫn truyện <span class="vid-inline-row">${voiceSelect("narrator", s.narratorVoice, d.config.defaultVoice)}${voicePlayButton()}</span></label>
       </div>
       <div class="vid-chars">${s.characters
         .map(
@@ -557,7 +604,7 @@ function renderSeriesCard(s, d, open) {
             <input class="feedback-input" data-k="name-${i}" value="${esc(ch.name)}" aria-label="Tên" />
             <textarea class="feedback-input" rows="3" data-k="look-${i}" aria-label="Ngoại hình (tiếng Anh)">${esc(ch.look)}</textarea>
             <input class="feedback-input" data-k="pers-${i}" value="${esc(ch.personality)}" aria-label="Tính cách" />
-            ${voiceSelect(`voice-${i}`, ch.voice, d.config.defaultVoice)}
+            <span class="vid-inline-row">${voiceSelect(`voice-${i}`, ch.voice, d.config.defaultVoice)}${voicePlayButton()}</span>
           </div>`,
         )
         .join("")}</div>
@@ -1594,6 +1641,7 @@ async function videoAction(action, ds) {
 document.addEventListener("click", async (e) => {
   const btn = e.target.closest("[data-action]");
   if (!btn || !btn.dataset.action.startsWith("vid-")) return;
+  if (btn.dataset.action === "vid-voice-play") return playVoiceSample(btn);
   btn.disabled = true;
   try {
     await videoAction(btn.dataset.action, btn.dataset);
