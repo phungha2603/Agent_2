@@ -1,5 +1,6 @@
 import { spawn, type ChildProcess } from "node:child_process";
-import { mkdir, readFile, readdir, rm, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, readdir, rm, writeFile } from "node:fs/promises";
+import os from "node:os";
 import path from "node:path";
 import { HttpStatusError, withRetry } from "../../agents/retry.js";
 import { encodeWav, parseWav } from "./media.js";
@@ -46,7 +47,27 @@ export interface TtsProvider {
  * `voicesDir` and enrolled again whenever the server doesn't know the name
  * (first use after a restart).
  */
-export function createVieneuTts(opts: { baseUrl?: string; dir?: string; voicesDir: string; apiKey?: string; startTimeoutSec?: number; idleSec?: number }): TtsProvider {
+/** An uploaded recording decoded to 16-bit WAV (phone recordings are m4a, which VieNeu's reader, libsndfile, cannot open). */
+async function toWav(clip: Buffer, ext: string, ffmpeg: string): Promise<Buffer> {
+  const dir = await mkdtemp(path.join(os.tmpdir(), "voice-clip-"));
+  try {
+    const src = path.join(dir, `in.${ext}`);
+    const out = path.join(dir, "out.wav");
+    await writeFile(src, clip);
+    await new Promise<void>((resolve, reject) => {
+      const p = spawn(ffmpeg, ["-v", "error", "-y", "-i", src, "-vn", "-c:a", "pcm_s16le", out], { stdio: ["ignore", "ignore", "pipe"] });
+      let err = "";
+      p.stderr.on("data", (d) => (err += d));
+      p.on("error", (e) => reject(new Error(`Đổi file ghi âm sang WAV cần ffmpeg (${e.message}) — cài: brew install ffmpeg.`)));
+      p.on("close", (code) => (code === 0 ? resolve() : reject(new Error(`Không đọc được file ghi âm .${ext}: ${err.trim().slice(0, 200) || "ffmpeg lỗi"}`))));
+    });
+    return await readFile(out);
+  } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
+}
+
+export function createVieneuTts(opts: { baseUrl?: string; dir?: string; voicesDir: string; apiKey?: string; startTimeoutSec?: number; idleSec?: number; ffmpeg?: string }): TtsProvider {
   const base = (opts.baseUrl ?? "http://127.0.0.1:8765").replace(/\/$/, "");
   const auth: Record<string, string> = opts.apiKey ? { Authorization: `Bearer ${opts.apiKey}` } : {};
   let child: ChildProcess | null = null;
@@ -173,12 +194,15 @@ export function createVieneuTts(opts: { baseUrl?: string; dir?: string; voicesDi
         .map((v) => ({ name: v.id, gender: (v.gender ?? "").toUpperCase(), label: v.description || undefined }));
       return [...[...own].map((name) => ({ name, gender: "", label: "Giọng nhái" })), ...preset];
     }),
-    addVoice: (name, clip, ext) => use(async () => {
-      await enroll(name, clip, ext);
-      await mkdir(opts.voicesDir, { recursive: true });
-      await writeFile(path.join(opts.voicesDir, `${name}.${ext}`), clip);
-      removed.delete(name);
-    }),
+    addVoice: async (name, clip, ext) => {
+      const wav = ext === "wav" ? clip : await toWav(clip, ext, opts.ffmpeg ?? "ffmpeg");
+      await use(async () => {
+        await enroll(name, wav, "wav");
+        await mkdir(opts.voicesDir, { recursive: true });
+        await writeFile(path.join(opts.voicesDir, `${name}.wav`), wav);
+        removed.delete(name);
+      });
+    },
     async removeVoice(name) {
       const clip = await clipFor(name);
       if (!clip) throw new Error(`"${name}" không phải giọng nhái.`);

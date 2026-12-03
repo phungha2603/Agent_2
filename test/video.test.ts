@@ -1,4 +1,5 @@
 import { mkdtemp, mkdir, readFile, writeFile } from "node:fs/promises";
+import { execFileSync } from "node:child_process";
 import os from "node:os";
 import path from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
@@ -1084,6 +1085,21 @@ describe("VieNeu TTS provider", () => {
     server.known.clear(); // the server restarted
     await tts.synthesize("Một câu", "Giọng của tôi", path.join(dir, "b.wav"));
     expect(server.calls.filter((c) => c === "POST /v1/voices").length).toBe(2);
+  });
+
+  it("hands VieNeu a WAV when the recording is m4a, which its reader cannot open", async () => {
+    const server = fakeServer();
+    const dir = await mkdtemp(path.join(os.tmpdir(), "vieneu-"));
+    const wavIn = path.join(dir, "in.wav");
+    const m4a = path.join(dir, "in.m4a");
+    await writeFile(wavIn, encodeWav(pcm(4)));
+    execFileSync("ffmpeg", ["-v", "error", "-y", "-i", wavIn, "-c:a", "aac", m4a]);
+    const tts = createVieneuTts({ voicesDir: path.join(dir, "voices") });
+    await tts.addVoice!("Ghi âm", await readFile(m4a), "m4a");
+    expect(server.calls.filter((c) => c === "POST /v1/voices").length).toBe(1);
+    const saved = await readFile(path.join(dir, "voices", "Ghi âm.wav"));
+    expect(saved.subarray(0, 4).toString()).toBe("RIFF");
+    await expect(tts.addVoice!("Hỏng", Buffer.alloc(30_000), "m4a")).rejects.toThrow(/Không đọc được file ghi âm/);
   });
 
   it("rejects clone names that are not plain labels", async () => {
