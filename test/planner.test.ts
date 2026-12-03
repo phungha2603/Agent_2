@@ -87,6 +87,20 @@ describe("draftAndReviewPlan", () => {
     expect(prompts[1]).toContain("Your previous plan");
   });
 
+  it("keeps the CEO's feedback when a reply can't be used, and adds why", async () => {
+    const prompts: string[] = [];
+    const claude: Agent = {
+      role: "claude",
+      async send(prompt): Promise<AgentResponse> {
+        prompts.push(prompt);
+        return { role: "claude", content: prompts.length === 1 ? "Here is the plan in prose." : JSON.stringify(MOCK_PLAN) };
+      },
+    };
+    await draftAndReviewPlan({ claude, gemini: createMockAgent("gemini") }, "goal", DEPTS, { maxRounds: 2, revisionFeedback: "Use pytest, not unittest." });
+    expect(prompts[1]).toContain("Use pytest, not unittest.");
+    expect(prompts[1]).toContain("could not be used");
+  });
+
   it("asks again when the reply isn't usable JSON, and hands the CEO Gemini's last objection if rounds run out", async () => {
     let calls = 0;
     const claude: Agent = {

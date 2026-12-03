@@ -133,15 +133,15 @@ const STAGE_ORDER: Stage[] = [
 ];
 
 export interface SlotStatus {
-  label: string; // badge text, e.g. "Running"
+  label: string; // badge text, e.g. "Viết code"
   colorClass: "blue" | "yellow" | "green" | "purple" | "red" | "gray";
   progress: number; // 0-100
 }
 
 export function deriveStatus(stage: Stage | undefined): SlotStatus {
-  if (!stage) return { label: "Idle", colorClass: "gray", progress: 0 };
-  if (stage === "rejected") return { label: "Blocked", colorClass: "red", progress: 100 };
-  if (stage === "done") return { label: "Done", colorClass: "green", progress: 100 };
+  if (!stage) return { label: "Rảnh", colorClass: "gray", progress: 0 };
+  if (stage === "rejected") return { label: "Bị loại", colorClass: "red", progress: 100 };
+  if (stage === "done") return { label: "Xong", colorClass: "green", progress: 100 };
 
   const index = STAGE_ORDER.indexOf(stage);
   const progress = index >= 0 ? Math.round(((index + 1) / STAGE_ORDER.length) * 100) : 0;
@@ -149,19 +149,19 @@ export function deriveStatus(stage: Stage | undefined): SlotStatus {
   switch (stage) {
     case "ideation":
     case "architecture":
-      return { label: "Planning", colorClass: "blue", progress };
+      return { label: "Phân tích", colorClass: "blue", progress };
     case "architecture_review":
-      return { label: "Design Review", colorClass: "blue", progress };
+      return { label: "Thẩm định thiết kế", colorClass: "blue", progress };
     case "checkpoint_idea":
     case "checkpoint_final":
-      return { label: "Waiting", colorClass: "yellow", progress };
+      return { label: "Chờ duyệt", colorClass: "yellow", progress };
     case "implementation":
-      return { label: "Running", colorClass: "green", progress };
+      return { label: "Viết code", colorClass: "green", progress };
     case "verification":
     case "review_gemini":
     case "review_claude":
-      return { label: "Testing", colorClass: "purple", progress };
+      return { label: "Kiểm thử", colorClass: "purple", progress };
     default:
-      return { label: "Idle", colorClass: "gray", progress };
+      return { label: "Rảnh", colorClass: "gray", progress };
   }
 }

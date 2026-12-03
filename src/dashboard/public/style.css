@@ -1912,3 +1912,7 @@ h2.panel-title, .vid-rv-head h2 { font-size: 16px; font-weight: 500; }
 .vid-quota-row { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; }
 .vid-quota-row .vid-quota .vid-meter { width: 120px; }
 @media (max-width: 1100px) { .vid-quota-row { grid-template-columns: 1fr; } }
+
+/* Icon-only buttons (remove, move up) and the arrow between flow columns: the icon sits alone, so no gap after it. */
+.directive .x .ico, .focus-chip .x .ico, .mini .ico, .flow-arrow .ico { margin-inline-end: 0; }
+.directive .x .ico, .focus-chip .x .ico, .mini .ico { width: 12px; height: 12px; vertical-align: -1px; }

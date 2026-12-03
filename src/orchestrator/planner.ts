@@ -449,25 +449,29 @@ export async function draftAndReviewPlan(
 ): Promise<PlanDraftResult> {
   const limits = opts.limits ?? DEFAULT_PLAN_LIMITS;
   let feedback = opts.revisionFeedback;
+  /** Why the last reply could not be used; sent along with the feedback, never instead of it. */
+  let unusable: string | undefined;
   let previous = opts.previous;
   let last: { plan: WorkPlan; notes: string[] } | undefined;
   let lastObjection: string | undefined;
 
   for (let round = 1; round <= opts.maxRounds; round++) {
     opts.onRound?.(round, "draft");
-    const prompt = buildPlanPrompt(goal, departments, limits, feedback ? { previous, feedback } : undefined, opts.environment, opts.survey, opts.playbook);
+    const asked = [feedback, unusable].filter(Boolean).join("\n\n");
+    const prompt = buildPlanPrompt(goal, departments, limits, asked ? { previous, feedback: asked } : undefined, opts.environment, opts.survey, opts.playbook);
     const draft = await agents.claude.send(prompt, { title: goal }, opts.send);
     if (FAKE_TOOL_CALL_RE.test(draft.content)) {
-      feedback =
+      unusable =
         "Your previous reply tried to run a tool or command. You have no tools in this step and cannot read files — plan from the goal text alone, and leave any file reading to the tasks' architecture step. Reply with only the JSON object in the required shape.";
       continue;
     }
     try {
       last = parsePlan(draft.content, departments, limits);
     } catch (err) {
-      feedback = `Your previous reply could not be used: ${(err as Error).message}. Reply with only the JSON object in the required shape.`;
+      unusable = `Your previous reply could not be used: ${(err as Error).message}. Reply with only the JSON object in the required shape.`;
       continue;
     }
+    unusable = undefined;
 
     opts.onRound?.(round, "review");
     let verdict: "approve" | "reject" | undefined;
@@ -485,7 +489,7 @@ export async function draftAndReviewPlan(
     previous = last.plan;
   }
 
-  if (!last) throw new Error(`Claude did not produce a usable plan in ${opts.maxRounds} attempt(s): ${feedback ?? ""}`);
+  if (!last) throw new Error(`Claude did not produce a usable plan in ${opts.maxRounds} attempt(s): ${unusable ?? feedback ?? ""}`);
   return { ...last, rounds: opts.maxRounds, unresolvedReview: lastObjection };
 }
 

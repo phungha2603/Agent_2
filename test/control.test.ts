@@ -96,7 +96,7 @@ describe("approval gates", () => {
     expect((await byTitle(c, "E3.S3")).gated).toBe(true);
     expect((await byTitle(c, "E1.S1")).handedOff).toBe(true); // ungated
     expect((await byTitle(c, "E3 · ")).queueState).toBe("waiting_deps");
-    expect((await c.slotSnapshot("AG-08")).state.label).toMatch(/Waiting on .*AG-10/);
+    expect((await c.slotSnapshot("AG-08")).state.label).toMatch(/Chờ .*AG-10/);
 
     await c.decide((await byTitle(c, "E3.S3")).id, "approve");
     await waitFor(async () => (await byTitle(c, "E3 · ")).queueState !== "waiting_deps");
@@ -243,11 +243,13 @@ describe("CEO decisions and steering", () => {
       internals.directivesFor({ id: "t", slotId: "AG-05", planRef: planId ? { planId, epicId: "E1" } : undefined });
     expect(forPlan("plan-old")).toEqual(["Rewrite the Swift tests", "Applies everywhere — no plan was active"]);
     expect(forPlan("plan-new")).toEqual(["Applies everywhere — no plan was active"]);
-    expect(forPlan(undefined)).toEqual(["Applies everywhere — no plan was active"]);
+    // A task outside any plan follows the plan that is active now.
+    expect(forPlan(undefined)).toEqual(["Rewrite the Swift tests", "Applies everywhere — no plan was active"]);
 
     expect((await c.slotSnapshot("AG-05")).directives.map((x: any) => x.stale)).toEqual([false, false]);
     internals.state.activePlanId = "plan-new";
     expect((await c.slotSnapshot("AG-05")).directives.map((x: any) => x.stale)).toEqual([true, false]);
+    expect(forPlan(undefined)).toEqual(["Applies everywhere — no plan was active"]);
   });
 });
 

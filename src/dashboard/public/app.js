@@ -228,16 +228,17 @@ function renderTelemetry() {
         .join("")
     : "";
   const c = t.counts;
+  const waitingAll = t.waitingAll ?? c.waitingYou;
   const kpi = (cls, n, label, extra = "") => `<div class="kpi ${cls}${n > 0 ? " hot" : ""}"${extra}><b>${n}</b><span>${label}</span></div>`;
   el.innerHTML = `
     <div class="tm-progress" title="% hoàn thành toàn công ty (theo bước của từng task)">
-      <div class="ring${t.percent >= 100 ? " full" : ""}" style="--p:${t.percent}"><span class="tm-pct">${t.percent}<small>%</small></span></div>
-      <div class="tm-progress-text"><b>${t.percent >= 100 ? "Hoàn tất" : c.running ? "Đang chạy" : t.paused ? "Tạm dừng" : "Tiến độ"}</b><span class="muted small">${c.done}/${c.total} task xong</span></div>
+      <div class="ring${c.total && c.done === c.total ? " full" : ""}" style="--p:${t.percent}"><span class="tm-pct">${t.percent}<small>%</small></span></div>
+      <div class="tm-progress-text"><b>${c.total && c.done === c.total ? "Hoàn tất" : c.running ? "Đang chạy" : t.paused ? "Tạm dừng" : "Tiến độ"}</b><span class="muted small">${c.done}/${c.total} task xong</span></div>
     </div>
     <div class="kpi-group">
       ${kpi("q-running", c.running, "Đang chạy")}
       ${kpi("q-queued", c.queued, "Hàng đợi")}
-      <button class="kpi tm-link q-waiting_you${c.waitingYou > 0 ? " hot" : ""}" data-action="inbox-open" data-tab="waiting" title="Mở hộp duyệt"><b>${c.waitingYou}</b><span>Chờ bạn duyệt</span></button>
+      <button class="kpi tm-link q-waiting_you${waitingAll > 0 ? " hot" : ""}" data-action="inbox-open" data-tab="waiting" title="Mọi việc đang chờ bạn, kể cả kế hoạch chờ duyệt và task của kế hoạch cũ: bấm để mở hộp duyệt"><b>${waitingAll}</b><span>Chờ bạn duyệt</span></button>
       ${kpi("q-error", c.errors, "Lỗi / chặn")}
       <div class="kpi q-done${c.total && c.done === c.total ? " hot" : ""}"><b>${c.done}<small>/${c.total}</small></b><span>Đã xong</span></div>
     </div>
@@ -246,7 +247,7 @@ function renderTelemetry() {
         ? `<div class="kpi"><b class="run-clock" data-start="${esc(t.runStartedAt)}" ${end ? `data-end="${end}"` : ""}>${fmtDur((end ?? Date.now()) - new Date(t.runStartedAt).getTime())}</b><span>Thời gian chạy</span></div>`
         : `<div class="kpi"><b>—</b><span>Chưa chạy</span></div>`}
       <div class="kpi" title="${esc(engineTip)}"><b>${fmtTok(t.tokens.input + t.tokens.output)}${t.tokensEstimated ? "*" : ""}</b><span>Token</span></div>
-      <div class="kpi eng-claude" title="Riêng Claude đã dùng trong phiên này${claudeUsage ? `: ${fmtTok(claudeUsage.input)} in / ${fmtTok(claudeUsage.output)} out${claudeUsage.costUsd ? ` · ${fmtCost(claudeUsage.costUsd)}` : ""}` : ""}"><b>${fmtTok(claudeTok)}</b><span>Token Claude</span></div>
+      <div class="kpi eng-claude" title="Riêng Claude đã dùng cho dự án này${claudeUsage ? `: ${fmtTok(claudeUsage.input)} in / ${fmtTok(claudeUsage.output)} out${claudeUsage.costUsd ? ` · ${fmtCost(claudeUsage.costUsd)}` : ""}` : ""}"><b>${fmtTok(claudeTok)}</b><span>Token Claude</span></div>
       <div class="kpi" title="Claude CLI tự báo chi phí (theo giá API: gói Pro/Max không tính thêm). Gemini/Claude API chỉ tính nếu đặt giá trong .env. Muse không có số liệu."><b>${fmtCost(t.costUsd)}</b><span>Chi phí${t.costPartial ? " (ước tính)" : ""}</span></div>
       ${t.paused ? `<span class="paused-pill">${ico("pause")} Đang tạm dừng</span>` : ""}
     </div>
@@ -354,7 +355,7 @@ function directiveChip(d, tip = "") {
   const open = state.open.has(key);
   const staleTip = d.stale ? "Chỉ thị của kế hoạch cũ: không còn áp dụng." : "";
   const title = [staleTip, tip].filter(Boolean).join(" · ");
-  return `<span class="directive${open ? " expanded" : ""}${d.stale ? " stale" : ""}"${title ? ` title="${esc(title)}"` : ""}><span class="d-text" data-action="expand" data-key="${esc(key)}" title="${open ? "Thu gọn" : "Bấm để xem đầy đủ"}">${ico("pin")} ${d.stale ? "(kế hoạch cũ) " : ""}${esc(d.text)}</span><button class="x" data-action="directive-remove" data-id="${esc(d.id)}" title="Gỡ chỉ thị">×</button></span>`;
+  return `<span class="directive${open ? " expanded" : ""}${d.stale ? " stale" : ""}"${title ? ` title="${esc(title)}"` : ""}><span class="d-text" data-action="expand" data-key="${esc(key)}" title="${open ? "Thu gọn" : "Bấm để xem đầy đủ"}">${ico("pin")} ${d.stale ? "(kế hoạch cũ) " : ""}${esc(d.text)}</span><button class="x" data-action="directive-remove" data-id="${esc(d.id)}" title="Gỡ chỉ thị" aria-label="Gỡ chỉ thị">${ico("x")}</button></span>`;
 }
 const STATE_ICON = { running: ico("play"), needs_review: ico("hand"), blocked: ico("ban"), waiting_input: ico("hourglass"), ready: ico("dot"), paused: ico("pause"), done: ico("check"), idle: ico("circle") };
 
@@ -487,7 +488,7 @@ function queueList(slot, current) {
         const movable = MOVABLE.has(t.queueState);
         return `<div class="queue-row${current && t.id === current.id ? " selected" : ""}${movable ? " movable" : ""}" ${movable ? `draggable="true" data-drag-task="${esc(t.id)}"` : ""} data-action="select" data-slot="${slot.id}" data-task="${esc(t.id)}" title="${esc(t.title)}">
           <span class="qdot q-${t.queueState}"></span><span class="queue-title">${esc(t.title)}</span><span class="queue-stage">${esc(QUEUE_LABEL[t.queueState])}</span>
-          ${movable && i > 0 ? `<button class="mini" data-action="prioritize" data-task="${esc(t.id)}" data-slot="${slot.id}" title="Đưa lên đầu hàng đợi">↑</button>` : ""}
+          ${movable && i > 0 ? `<button class="mini" data-action="prioritize" data-task="${esc(t.id)}" data-slot="${slot.id}" title="Đưa lên đầu hàng đợi" aria-label="Đưa lên đầu hàng đợi">${ico("up")}</button>` : ""}
         </div>`;
       })
       .join("");
@@ -641,9 +642,7 @@ function computeTeams() {
 function renderCeoNode() {
   const el = $("#ceo-node");
   if (!el) return;
-  const waiting = state.telemetry?.counts.waitingYou ?? 0;
-  const planWaiting = state.plan?.status === "awaiting_approval" ? 1 : 0;
-  const n = waiting + planWaiting;
+  const n = state.telemetry?.waitingAll ?? 0;
   el.innerHTML = `<span class="ceo-avatar">CEO</span><div class="ceo-text"><b>Bạn · CEO</b><span>Duyệt kế hoạch, chốt kết quả, ra chỉ thị</span></div>${
     n ? `<button class="ceo-wait" data-action="inbox-open" data-tab="waiting">${ico("hand")} ${n} chờ bạn</button>` : `<span class="ceo-idle">Không có gì chờ duyệt</span>`
   }`;
@@ -685,7 +684,10 @@ function renderSideTabs() {
 function slotProgress(slot) {
   if (slot.isBoss && !slot.tasks.length) return state.telemetry?.percent ?? 0;
   if (!slot.tasks.length) return 0;
-  return Math.round(slot.tasks.reduce((sum, t) => sum + (t.progress ?? 0), 0) / slot.tasks.length);
+  // slot.tasks holds only the latest finished tasks; the counts cover all of them.
+  const open = slot.tasks.filter((t) => t.queueState !== "done");
+  const total = slot.counts.total ?? slot.tasks.length;
+  return Math.round((open.reduce((sum, t) => sum + (t.progress ?? 0), 0) + (total - open.length) * 100) / total);
 }
 
 /** The few lines a compact node shows: current task, its progress, and the slot's counters. */
@@ -697,8 +699,8 @@ function compactBody(slot, t) {
     return `<div class="cmp-task muted">Đang rảnh: chưa có task.</div>`;
   }
   const c = slot.counts;
-  const total = slot.tasks.length;
-  const done = slot.tasks.filter((x) => x.queueState === "done").length;
+  const total = c.total ?? slot.tasks.length;
+  const done = c.done;
   const act = t.activity
     ? `<span class="cmp-act ${t.activity.state}">${ico("clock")} <span class="elapsed" data-since="${esc(t.activity.since)}">${elapsed(t.activity.since)}</span> · ${esc(ENGINE_LABEL[t.activity.engine] ?? t.activity.engine)}</span>`
     : "";
@@ -723,8 +725,8 @@ function renderTeamSummary(lead) {
   const running = sum("running");
   const waiting = sum("waitingYou");
   const problems = sum("problems");
-  const tasks = people.reduce((n, p) => n + p.tasks.length, 0);
-  const done = people.reduce((n, p) => n + p.tasks.filter((t) => t.queueState === "done").length, 0);
+  const tasks = people.reduce((n, p) => n + (p.counts.total ?? p.tasks.length), 0);
+  const done = sum("done");
   el.innerHTML = `<span class="ts-size">${esc(lead.teamName ?? "Nhóm")} · ${people.length} người</span><span>${ico("check")} ${done}/${tasks}</span>${running ? `<span class="q-running">${ico("play")} ${running} đang chạy</span>` : ""}${waiting ? `<span class="q-waiting_you">${ico("hand")} ${waiting} chờ duyệt</span>` : ""}${problems ? `<span class="q-error">${ico("alert")} ${problems} lỗi</span>` : ""}`;
 }
 
@@ -907,7 +909,7 @@ function renderRebalance() {
           (m, i) => `<label class="rb-move">
             <input type="checkbox" data-rb-idx="${i}" checked />
             <span class="rb-main">
-              <span class="rb-route">${m.kind === "priority" ? `↑ Ưu tiên lên đầu trong <b data-hover-slot="${m.to}">${m.to}</b>` : `<b data-hover-slot="${m.from}">${m.from}</b> → <b data-hover-slot="${m.to}">${m.to}</b>`}</span>
+              <span class="rb-route">${m.kind === "priority" ? `${ico("up")} Ưu tiên lên đầu trong <b data-hover-slot="${m.to}">${m.to}</b>` : `<b data-hover-slot="${m.from}">${m.from}</b> → <b data-hover-slot="${m.to}">${m.to}</b>`}</span>
               <span class="rb-title">${esc(m.title)}</span>
               <span class="why">${esc(m.reason)}</span>
             </span>
@@ -950,7 +952,7 @@ function renderFocusChip() {
   const chip = $("#focus-chip");
   const s = state.focusSlot && state.slots.get(state.focusSlot);
   chip.hidden = !s;
-  if (s) chip.innerHTML = `${ico("target")} Tập trung: <b>${s.id}</b> ${esc(s.name.replace(/^AI /, ""))} <span class="muted">(+${relatedSlots(s.id).size - 1} liên quan)</span> <button class="x" data-action="focus-clear" title="Bỏ tập trung (Esc)">×</button>`;
+  if (s) chip.innerHTML = `${ico("target")} Tập trung: <b>${s.id}</b> ${esc(s.name.replace(/^AI /, ""))} <span class="muted">(+${relatedSlots(s.id).size - 1} liên quan)</span> <button class="x" data-action="focus-clear" title="Bỏ tập trung (Esc)" aria-label="Bỏ tập trung">${ico("x")}</button>`;
 }
 
 const ENGINE_HINT = { claude: "Claude", gemini: "Gemini", muse: "Muse", workspace: "Thư mục dự án" };
@@ -964,7 +966,7 @@ function engineBadge(t) {
     return `<button class="eng-badge eng-${q.engine}" data-action="engine-open" data-engine="${q.engine}" title="Đang dùng ${esc(name)}: bấm để xem hàng đợi của engine này">${ico("dot")} ${esc(name)}</button>`;
   }
   return `<span class="eng-badge waiting eng-${q.engine}"><button class="eng-link" data-action="engine-open" data-engine="${q.engine}" title="Đang chờ tới lượt dùng ${esc(name)}: bấm để xem hàng đợi">${ico("hourglass")} Chờ slot ${esc(name)} #${q.position}/${q.of}</button>${
-    q.position > 1 ? `<button class="mini" data-action="promote" data-engine="${q.engine}" data-id="${esc(t.id)}" title="Ưu tiên lượt này lên đầu hàng đợi ${esc(name)}">↑</button>` : ""
+    q.position > 1 ? `<button class="mini" data-action="promote" data-engine="${q.engine}" data-id="${esc(t.id)}" title="Ưu tiên lượt này lên đầu hàng đợi ${esc(name)}" aria-label="Ưu tiên lượt này">${ico("up")}</button>` : ""
   }</span>`;
 }
 
@@ -978,7 +980,7 @@ function renderEngineModal() {
       ${x.slotId ? ownerChip(x.slotId) : ""}
       <span class="eq-title" ${x.id.includes(":") || x.id === "rebalance" ? "" : `data-action="open-drawer" data-task="${esc(x.id)}"`}>${esc(x.label)}</span>
       ${x.since ? `<span class="muted small">${waiting ? "chờ" : "chạy"} <span class="elapsed" data-since="${esc(x.since)}">${elapsed(x.since)}</span></span>` : ""}
-      ${waiting && i > 0 ? `<button class="btn btn-small-inline" data-action="promote" data-engine="${name}" data-id="${esc(x.id)}">↑ Ưu tiên</button>` : ""}
+      ${waiting && i > 0 ? `<button class="btn btn-small-inline" data-action="promote" data-engine="${name}" data-id="${esc(x.id)}">${ico("up")}Ưu tiên</button>` : ""}
     </div>`;
   openModal(`
     <div class="modal-title">Hàng đợi ${esc(ENGINE_LABEL[name] ?? name)} · ${e.running}/${e.limit} đang chạy${e.waiting ? ` · ${e.waiting} đang chờ` : ""}</div>
@@ -1303,7 +1305,7 @@ function renderFlowView() {
         ${bottleneck ? `<div class="bottleneck-tag">${ico("alert")} Điểm nghẽn: ${waitingIn[p]} task đang chờ</div>` : waitingIn[p] ? `<div class="muted small">${waitingIn[p]} đang chờ</div>` : ""}
         <div class="flow-items">${cols[p].join("") || `<div class="muted small empty">—</div>`}</div>
       </div>`;
-    }).join(`<div class="flow-arrow">→</div>`)}</div>`;
+    }).join(`<div class="flow-arrow">${ico("chev-right")}</div>`)}</div>`;
 }
 
 // ---------- timeline (Gantt) ----------
@@ -1771,14 +1773,14 @@ function drawerOverview(d) {
       <div class="row-inline">
         <select data-keep="move-to" id="drawer-move-to" ${movable ? "" : "disabled"}>${slots.map((x) => `<option value="${x.id}"${x.id === task.slotId ? " selected" : ""}>${x.id} ${esc(x.name.replace(/^AI /, ""))}</option>`).join("")}</select>
         <button class="btn btn-small-inline" data-action="move" data-task="${esc(task.id)}" ${movable ? "" : "disabled"}>Gán lại</button>
-        <button class="btn btn-small-inline" data-action="prioritize" data-task="${esc(task.id)}" data-slot="${esc(task.slotId)}" ${movable ? "" : "disabled"}>↑ Ưu tiên lên đầu</button>
+        <button class="btn btn-small-inline" data-action="prioritize" data-task="${esc(task.id)}" data-slot="${esc(task.slotId)}" ${movable ? "" : "disabled"}>${ico("up")}Ưu tiên lên đầu</button>
       </div>
       ${movable ? "" : `<div class="muted small">${s.queueState === "running" ? "Đang chạy: bấm Tạm dừng hoặc chờ xong bước hiện tại để gán lại." : "Task đã xong."}</div>`}
       <div class="panel-sub">Chỉ thị cho ${esc(task.slotId)}</div>
       <textarea data-keep="steer-text" id="drawer-steer" rows="2" placeholder="Ví dụ: tập trung thêm đối thủ tại thị trường VN"></textarea>
       <label class="check"><input type="checkbox" data-keep="steer-redo" id="drawer-redo" /> làm lại phần đã thiết kế theo chỉ thị này</label>
       <button class="btn btn-small-inline" data-action="steer-drawer" data-slot="${esc(task.slotId)}">Gửi chỉ thị</button>
-      ${d.slotDirectives.length || d.companyDirectives.length ? `<div class="directive-chips">${[...d.companyDirectives, ...d.slotDirectives].map((x) => `<span class="directive${x.stale ? " stale" : ""}"${x.stale ? ' title="Chỉ thị của kế hoạch khác: không áp dụng cho task này."' : ""}>${ico("pin")} ${x.stale ? "(kế hoạch cũ) " : ""}${x.slotId ? "" : "(cả đội) "}${esc(x.text)} <button class="x" data-action="directive-remove" data-id="${esc(x.id)}">×</button></span>`).join("")}</div>` : ""}
+      ${d.slotDirectives.length || d.companyDirectives.length ? `<div class="directive-chips">${[...d.companyDirectives, ...d.slotDirectives].map((x) => `<span class="directive${x.stale ? " stale" : ""}"${x.stale ? ' title="Chỉ thị của kế hoạch khác: không áp dụng cho task này."' : ""}>${ico("pin")} ${x.stale ? "(kế hoạch cũ) " : ""}${x.slotId ? "" : "(cả đội) "}${esc(x.text)} <button class="x" data-action="directive-remove" data-id="${esc(x.id)}" title="Gỡ chỉ thị" aria-label="Gỡ chỉ thị">${ico("x")}</button></span>`).join("")}</div>` : ""}
     </div>`;
 }
 
@@ -2021,7 +2023,24 @@ document.addEventListener("click", async (e) => {
   }
   btn.disabled = true;
   try {
-    if (action === "run") await post(`/api/slots/${ds.slot}/run`, { goal: goalInput.value.trim() });
+    if (action === "run") {
+      const goal = goalInput.value.trim();
+      const failed = state.slots.get(ds.slot)?.tasks.filter((t) => t.queueState === "error").length ?? 0;
+      if (!goal && !failed) {
+        state.composer.manual = true;
+        renderComposer();
+        goalInput.focus();
+        toast(`Gõ việc cần giao cho ${ds.slot} vào ô mục tiêu rồi bấm lại "Chạy riêng khung này".`);
+        return;
+      }
+      if (await post(`/api/slots/${ds.slot}/run`, { goal })) {
+        if (goal) {
+          goalInput.value = "";
+          fitGoalInput();
+        }
+        toast(goal ? `Đã giao task mới cho ${ds.slot}.` : `Đã cho ${failed} task lỗi của ${ds.slot} chạy lại.`);
+      }
+    }
     if (action === "approve" || action === "reject" || action === "revise") {
       const fb = [...document.querySelectorAll(`[data-feedback-for="${CSS.escape(ds.task)}"]`)].map((x) => x.value).find((v) => v.trim()) ?? "";
       if (action === "revise" && !fb.trim()) {
@@ -2214,7 +2233,12 @@ $("#run-all-btn").addEventListener("click", async () => {
   const autoApprove = $("#opt-autoapprove").checked;
   const skipClaudeReviewWhenGreen = $("#opt-skipreview").checked;
   const githubRepo = $("#opt-github").checked && !$("#opt-github").disabled;
-  if (await post("/api/run-all", { goal, projectDir, autoApprove, skipClaudeReviewWhenGreen, githubRepo })) toast("Đã giao mục tiêu cho Sếp: đang lập cây công việc.");
+  if (await post("/api/run-all", { goal, projectDir, autoApprove, skipClaudeReviewWhenGreen, githubRepo })) {
+    // Left in the box, the goal would become a new task at the next "Chạy riêng khung này".
+    goalInput.value = "";
+    fitGoalInput();
+    toast("Đã giao mục tiêu cho Sếp: đang lập cây công việc.");
+  }
 });
 $("#composer-toggle").addEventListener("click", () => {
   const open = !$("#composer").classList.contains("collapsed");
@@ -2229,16 +2253,19 @@ $("#pause-btn").addEventListener("click", async () => {
 });
 $("#stop-btn").addEventListener("click", async () => {
   if (!confirm("Dừng sẽ huỷ ngay mọi lượt AI đang chạy (bước đó chạy lại từ đầu khi bấm Tiếp tục). Làm tiếp?")) return;
-  if (await post("/api/control/stop")) toast("Đã dừng. Bấm Resume để chạy tiếp.");
+  if (await post("/api/control/stop")) toast("Đã dừng. Bấm Tiếp tục để chạy tiếp.");
 });
 $("#reset-btn").addEventListener("click", async () => {
-  if (!confirm("Đặt lại sẽ bỏ gán toàn bộ task khỏi 10 khung, xoá chỉ thị và huỷ kế hoạch đang chờ (không xoá dữ liệu task). Task đang chạy dừng sau bước hiện tại. Tiếp tục?")) return;
+  if (!confirm("Đặt lại sẽ bỏ gán toàn bộ task khỏi 16 vị trí, xoá chỉ thị và huỷ kế hoạch đang chờ (không xoá dữ liệu task). Task đang chạy dừng sau bước hiện tại. Tiếp tục?")) return;
   await post("/api/reset");
 });
 $("#approve-all-btn").addEventListener("click", async (e) => {
   const n = e.currentTarget.dataset.count;
   if (!confirm(`Duyệt cùng lúc ${n} task đang chờ bạn? Task ở checkpoint cuối sẽ được ship (done). Hãy chắc là bạn đã xem kết quả của chúng.`)) return;
-  await post("/api/approve-all");
+  const res = await post("/api/approve-all");
+  if (!res) return;
+  const left = Number(n) - res.approved;
+  toast(`Đã duyệt ${res.approved} task${left > 0 ? `; còn ${left} task có cảnh báo đỏ, cần bạn xem và duyệt riêng` : ""}.`);
 });
 $("#company-steer-btn").addEventListener("click", async () => {
   const input = $("#company-steer");
@@ -2350,7 +2377,7 @@ function renderRoleDrawer() {
       <div>
         <div class="muted small">${esc(r.teamName)} · ${esc(r.tierLabel)} · ${esc(r.id)}</div>
         <div class="drawer-title">${esc(r.name.replace(/^AI /, ""))}</div>
-        <div class="muted small">${esc(r.summary)}</div>
+        <div class="muted small">${esc(r.description || r.summary)}</div>
         <div class="role-chips">
           <span class="rv-chip" title="${esc(tierTip)}">Model: ${tierName}</span>
           ${r.checks.map((c) => `<span class="rv-chip gate" title="Chạy ở bước kiểm tra cho mọi task của vị trí này">${ico("check")} ${esc(CHECK_LABEL[c] ?? c)}</span>`).join("")}

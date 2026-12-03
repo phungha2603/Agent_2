@@ -154,13 +154,16 @@ export interface SlotSnapshot {
   team: TeamId;
   teamName: string;
   summary: string;
+  /** The specialty in Vietnamese, for the role panel. */
+  description: string;
   modelTier: ModelTier;
   checks: RoleCheck[];
   isBoss: boolean;
   parallel: number;
   gated: boolean;
   state: { kind: SlotStateKind; label: string; detail?: string };
-  counts: { running: number; queued: number; waitingYou: number; done: number; problems: number };
+  /** `done` and `total` cover every task of the slot; `tasks` below carries only the latest finished ones. */
+  counts: { running: number; queued: number; waitingYou: number; done: number; problems: number; total: number };
   /** Unfinished tasks after the one shown. */
   queueRemaining: number;
   directives: Directive[];
@@ -184,6 +187,8 @@ export interface Telemetry {
   runEndedAt: string | null;
   percent: number;
   counts: { total: number; running: number; queued: number; waitingYou: number; errors: number; done: number };
+  /** Everything waiting for the CEO, whatever plan it belongs to: tasks at a checkpoint plus a plan awaiting approval. */
+  waitingAll: number;
   tokens: { input: number; output: number };
   byEngine: Record<string, { input: number; output: number; costUsd: number }>;
   costUsd: number;
@@ -311,8 +316,9 @@ function projectDirOf(plan: WorkPlanRecord, tasks: TaskRecord[]): string | undef
   return plan.project?.dir || tasks.map((t) => t.projectConfig?.verifyCwd).find(Boolean);
 }
 
-function directiveApplies(d: Directive, task: TaskRecord): boolean {
-  return !d.planId || d.planId === task.planRef?.planId;
+/** A task outside any plan follows the directives of the plan that is active now, so an older plan's never reach it. */
+function directiveApplies(d: Directive, task: TaskRecord, activePlanId: string | null): boolean {
+  return !d.planId || d.planId === (task.planRef ? task.planRef.planId : activePlanId);
 }
 
 export class Company extends EventEmitter {
@@ -385,7 +391,7 @@ export class Company extends EventEmitter {
     if (plan?.status === "drafting") {
       // The process that was generating it is gone.
       plan.status = "failed";
-      plan.error = "The server stopped while this plan was being drafted — retry to draft it again.";
+      plan.error = "Server dừng khi kế hoạch đang được lập: bấm Lập lại kế hoạch.";
       await savePlan(plan);
     }
     // A task whose stage was in flight when the process died has an open run; close it.
@@ -486,6 +492,7 @@ export class Company extends EventEmitter {
     const task = await this.load(taskId);
     if (!task) throw new UserError(`Không tìm thấy task ${taskId}.`);
     if (!isWaitingForHuman(task)) throw new UserError(`Task không ở điểm chờ duyệt (stage: ${task.stage}).`);
+    if (act === "revise" && task.stage !== "checkpoint_final") throw new UserError("Chỉ yêu cầu sửa được ở bước duyệt kết quả cuối.");
     const warnings = shipWarnings(task);
     if (act === "approve" && warnings.length && !opts.confirmWarnings) {
       throw new UserError(`Task có ${warnings.length} cảnh báo đỏ — xem và xác nhận trước khi ship:\n- ${warnings.join("\n- ")}`);
@@ -499,7 +506,6 @@ export class Company extends EventEmitter {
     if (act === "revise") requestRevision(task, feedback ?? "");
     else resolveCheckpoint(task, act === "approve", feedback?.trim() || undefined);
     if (finalCheckpoint) await this.recordInGit(task, act === "approve");
-    if (finalCheckpoint && act === "approve") void this.notifyIfPlanFinished(task).catch(() => {});
     if (finalCheckpoint && act === "approve" && task.stage === "done") {
       // A task that needed corrections leaves its role a lesson for the CEO to review.
       void proposeLessonFrom(task)
@@ -515,6 +521,8 @@ export class Company extends EventEmitter {
       await this.warnDependents(task, act === "revise" ? "sent back for a revision" : "sent back for a redesign");
     }
     await saveTask(task);
+    // After the save: the check reads every task of the plan back, this one included.
+    if (finalCheckpoint && act === "approve") void this.notifyIfPlanFinished(task).catch(() => {});
     this.emitTask(task);
     this.pump();
   }
@@ -685,7 +693,7 @@ export class Company extends EventEmitter {
     for (const sid of scope) {
       for (const id of this.state.slots[sid] ?? []) {
         const task = await this.load(id);
-        if (!task || isTerminal(task) || !directiveApplies(directive, task)) continue;
+        if (!task || isTerminal(task) || !directiveApplies(directive, task, this.state.activePlanId)) continue;
         trace(task, "CEO", "directive", `${slotId ? "" : "Company-wide: "}${clean}${redo ? " (redo requested)" : ""}`);
         if (redo) {
           if (this.workers.has(id)) task.redoRequested = clean;
@@ -868,8 +876,10 @@ export class Company extends EventEmitter {
       project.warnings = await projectDirWarnings(dir);
     }
     if (update.verifyCommands !== undefined) {
-      project.verifyCommands = update.verifyCommands.map((c) => c.trim()).filter(Boolean);
-      project.commandsByCeo = true;
+      const commands = update.verifyCommands.map((c) => c.trim()).filter(Boolean);
+      // The dashboard sends the commands box with every decision: only a real edit makes them the CEO's.
+      if (commands.join("\n") !== project.verifyCommands.join("\n")) project.commandsByCeo = true;
+      project.verifyCommands = commands;
     }
     if (update.handoffOn === "done" || update.handoffOn === "checkpoint_final") project.handoffOn = update.handoffOn;
     if (typeof update.autoApprove === "boolean") project.autoApprove = update.autoApprove;
@@ -895,6 +905,24 @@ export class Company extends EventEmitter {
       skipClaudeReviewWhenGreen?: boolean;
       githubRepo?: boolean;
     },
+  ): Promise<void> {
+    // Approval sets up git and GitHub before the plan is marked approved: a second click in that time would create every task twice.
+    if (this.decidingPlans.has(planId)) throw new UserError("Kế hoạch này đang được duyệt — chờ xong đã.");
+    this.decidingPlans.add(planId);
+    try {
+      await this.decidePlanNow(planId, approved, feedback, project);
+    } finally {
+      this.decidingPlans.delete(planId);
+    }
+  }
+
+  private readonly decidingPlans = new Set<string>();
+
+  private async decidePlanNow(
+    planId: string,
+    approved: boolean,
+    feedback?: string,
+    project?: Parameters<Company["updatePlanProject"]>[1],
   ): Promise<void> {
     if (project && Object.values(project).some((v) => v !== undefined)) {
       await this.updatePlanProject(planId, project);
@@ -991,7 +1019,7 @@ export class Company extends EventEmitter {
     } catch (err) {
       Object.assign(proposal, {
         status: "failed",
-        error: this.rebalanceController.signal.aborted ? "Đã dừng theo lệnh Stop." : (err as Error).message,
+        error: this.rebalanceController.signal.aborted ? "Đã dừng theo lệnh Dừng." : (err as Error).message,
       });
     }
     this.rebalanceController = null;
@@ -1070,7 +1098,7 @@ export class Company extends EventEmitter {
     this.emit("rebalance");
   }
 
-  /** Un-assigns every task (task files stay in data/tasks) and stops running workers after their current stage. */
+  /** Un-assigns every task (task files stay in data/tasks), stops running workers after their current stage, and cancels a plan draft or rebalance proposal in flight. */
   async reset(): Promise<void> {
     for (const w of this.workers.values()) w.cancelled = true;
     this.releasePauseWaiters();
@@ -1084,6 +1112,11 @@ export class Company extends EventEmitter {
       s.activePlanId = null;
       s.directives = [];
     });
+    // A plan draft or a rebalance proposal still being written would be thrown away: stop paying for it now.
+    this.planController?.abort();
+    this.rebalanceController?.abort();
+    this.rebalance = null;
+    this.emitRebalance();
     for (const slot of SLOTS) this.emit("slot", slot.id);
     this.emitPlan();
     this.emitControl();
@@ -1150,6 +1183,7 @@ export class Company extends EventEmitter {
       team: slot.team,
       teamName: teamById(slot.team)?.name ?? slot.team,
       summary: roleById(slot.id)?.summary ?? "",
+      description: roleById(slot.id)?.description ?? "",
       modelTier: roleById(slot.id)?.modelTier ?? "standard",
       checks: roleById(slot.id)?.checks ?? [],
       isBoss: slot.tier === 1,
@@ -1162,6 +1196,7 @@ export class Company extends EventEmitter {
         waitingYou: count("waiting_you"),
         done: done.length,
         problems: count("error", "rejected"),
+        total: all.length,
       },
       queueRemaining: Math.max(0, unfinished - 1),
       directives: this.withStale(this.state.directives.filter((d) => d.slotId === slot.id)),
@@ -1205,6 +1240,7 @@ export class Company extends EventEmitter {
       runEndedAt: null,
       percent: 0,
       counts: { total: tasks.length, running: 0, queued: 0, waitingYou: 0, errors: 0, done: 0 },
+      waitingAll: [...idx.values()].filter((x) => !this.workers.has(x.id) && !x.lastError && isWaitingForHuman(x)).length + (plan?.status === "awaiting_approval" ? 1 : 0),
       tokens: { input: 0, output: 0 },
       byEngine: {},
       costUsd: 0,
@@ -1222,7 +1258,8 @@ export class Company extends EventEmitter {
       else if (qs === "error" || qs === "rejected" || qs === "blocked") t.counts.errors++;
       else if (qs === "done") t.counts.done++;
       else t.counts.queued++;
-      progress += isTerminal(task) ? 100 : deriveStatus(task.stage).progress;
+      // A rejected task is not finished work: it adds nothing until it is retried.
+      progress += task.stage === "done" ? 100 : task.stage === "rejected" ? 0 : deriveStatus(task.stage).progress;
       for (const run of task.runs ?? []) this.addUsage(t, run);
     }
     for (const [id, u] of this.planUsage) {
@@ -1275,7 +1312,7 @@ export class Company extends EventEmitter {
     }
     const [busiest] = Object.entries(phaseQueue).sort((a, b) => b[1] - a[1]);
     if (busiest && busiest[1] >= 3) out.alerts.push({ level: "info", text: `Dồn ở khâu ${busiest[0]}: ${busiest[1]} task đang chờ` });
-    if (this.state.paused) out.alerts.unshift({ level: "info", text: "Cả công ty đang tạm dừng — bấm Resume để chạy tiếp." });
+    if (this.state.paused) out.alerts.unshift({ level: "info", text: "Cả công ty đang tạm dừng — bấm Tiếp tục để chạy tiếp." });
     out.handoffs.sort((a, b) => b.at.localeCompare(a.at)).splice(8);
     out.waits.sort((a, b) => b.sinceMs - a.sinceMs).splice(8);
     return out;
@@ -1454,6 +1491,8 @@ export class Company extends EventEmitter {
     const id = planId || (await this.activePlan())?.id || projects[0]?.id || null;
     if (!id) return { planId: null, title: "", projects, threads: [] };
     const plan = await loadPlan(id);
+    // A plan still being drafted or waiting for approval has no tasks yet, so it is not among the projects.
+    if (plan && !projects.some((p) => p.id === id)) projects.unshift({ id, title: projectTitle(plan.goal ?? id), createdAt: plan.createdAt });
     const tasks = (await listAllTasks()).filter((t) => t.planRef?.planId === id).sort((a, b) => a.createdAt.localeCompare(b.createdAt));
     const threads = [threadOf(`plan:${id}`, "Sếp lập kế hoạch", await readCalls(`plan:${id}`), undefined, "planning")];
     for (const t of tasks) threads.push(threadOf(t.id, t.context.title, await readCalls(t.id), t));
@@ -1783,7 +1822,6 @@ export class Company extends EventEmitter {
       await saveTask(task);
       await this.decide(taskId, "approve");
       this.notify("Đã tự duyệt", who);
-      await this.notifyIfPlanFinished(task);
       return;
     }
     if (task.lastError) {
@@ -1871,13 +1909,13 @@ export class Company extends EventEmitter {
   private withStale(list: Directive[], task?: TaskRecord): (Directive & { stale: boolean })[] {
     return list.map((d) => ({
       ...d,
-      stale: task ? !directiveApplies(d, task) : Boolean(d.planId && d.planId !== this.state.activePlanId),
+      stale: task ? !directiveApplies(d, task, this.state.activePlanId) : Boolean(d.planId && d.planId !== this.state.activePlanId),
     }));
   }
 
   private directivesFor(task: TaskRecord): string[] | undefined {
     const slot = task.slotId ?? this.slotOf(task.id);
-    const list = this.state.directives.filter((d) => (!d.slotId || d.slotId === slot) && directiveApplies(d, task)).map((d) => d.text);
+    const list = this.state.directives.filter((d) => (!d.slotId || d.slotId === slot) && directiveApplies(d, task, this.state.activePlanId)).map((d) => d.text);
     return list.length ? list : undefined;
   }
 
@@ -1920,7 +1958,7 @@ export class Company extends EventEmitter {
     }
     if ((t = has("waiting_deps"))) {
       const slots = [...new Set(t.inputsFrom.filter((i) => !i.handedOff).map((i) => i.slotId))];
-      return { kind: "waiting_input", label: `Waiting on ${slots.join(", ") || "đầu vào"}`, detail: "đang chờ đầu vào" };
+      return { kind: "waiting_input", label: `Chờ ${slots.join(", ") || "đầu vào"}`, detail: "đang chờ đầu vào" };
     }
     if (has("queued")) return this.state.paused ? { kind: "paused", label: "Tạm dừng" } : { kind: "ready", label: "Sẵn sàng", detail: "trong hàng đợi" };
     if (has("done")) return { kind: "done", label: "Xong" };
@@ -1975,7 +2013,7 @@ export class Company extends EventEmitter {
 
   private async generatePlan(plan: WorkPlanRecord, revision?: { feedback: string; previous?: WorkPlan }): Promise<void> {
     const key = `plan:${plan.id}`;
-    this.planPhase = "Claude is drafting";
+    this.planPhase = "Claude đang soạn";
     this.planController = new AbortController();
     try {
       const res = await draftAndReviewPlan({ claude: this.agents.claude, gemini: this.agents.gemini }, plan.goal, DEPARTMENTS, {
@@ -1988,7 +2026,7 @@ export class Company extends EventEmitter {
         playbook: await this.bossPlaybook(),
         send: { taskId: key, onChunk: (t) => this.onChunk(key, t), signal: this.planController.signal, model: this.settings.planModel },
         onRound: (round, phase) => {
-          this.planPhase = phase === "draft" ? `Round ${round}: Claude is drafting` : `Round ${round}: Gemini is reviewing`;
+          this.planPhase = phase === "draft" ? `Vòng ${round}: Claude đang soạn` : `Vòng ${round}: Gemini đang thẩm định`;
           this.resetLive(key);
           this.emitPlan();
         },
@@ -2008,7 +2046,7 @@ export class Company extends EventEmitter {
       });
     } catch (err) {
       plan.status = "failed";
-      plan.error = this.planController.signal.aborted ? "Stopped by the CEO — retry to draft it again." : (err as Error).message;
+      plan.error = this.planController.signal.aborted ? "Đã dừng theo lệnh Dừng: bấm Lập lại kế hoạch." : (err as Error).message;
     }
     this.planController = null;
     this.planPhase = null;

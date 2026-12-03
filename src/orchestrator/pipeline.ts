@@ -953,7 +953,8 @@ export function requestRevision(task: TaskRecord, feedback: string): TaskRecord 
 
 /**
  * Gives a "rejected" task a fresh implementation budget without redoing
- * ideation/architecture. Keeps whatever reviewFeedback is already on the
+ * ideation/architecture (a task rejected in the design discussion itself
+ * goes back to architecture instead). Keeps whatever reviewFeedback is already on the
  * task — usually the last reviewer's actual, specific comments, which is
  * exactly what the engineer needs on the next attempt. Pass clearFeedback
  * only when the old feedback is stale/misleading (e.g. it described a bug
@@ -969,8 +970,18 @@ export function retryFromRejected(task: TaskRecord, opts: { note?: string; clear
   if (opts.clearFeedback) {
     task.context.reviewFeedback = [];
   }
-  task.stage = "implementation";
   task.alerts = [];
+  // Rejected because the design discussion ran out of rounds: Gemini never
+  // approved this guide, so it goes back to Claude with Gemini's last
+  // objection and a fresh round count — not on to the engineer.
+  const lastVerdict = [...task.history].reverse().find((h) => h.summary.startsWith("Verdict:"));
+  if (lastVerdict?.stage === "architecture_review" && /^Verdict: reject/i.test(lastVerdict.summary)) {
+    task.architectureRounds = 0;
+    task.stage = "architecture";
+    log(task, task.stage, "ceo", opts.note ?? "Retrying the design with a fresh round budget (the last guide was never approved).");
+    return task;
+  }
+  task.stage = "implementation";
   log(task, task.stage, "ceo", opts.note ?? "Retrying implementation with a fresh budget.");
   return task;
 }

@@ -289,7 +289,7 @@ app.post("/api/contentseo/check", route(async (_req, res) => ok(res, await needC
 // What waits for you on each page, for the counts on the page switcher.
 app.get("/api/nav-badges", route(async (_req, res) => {
   const t = await company.telemetry();
-  res.json({ company: t.counts.waitingYou, video: video.waitingCount(), seo: 0 });
+  res.json({ company: t.waitingAll, video: video.waitingCount(), seo: 0 });
 }));
 
 // ---------- Auto Video tab ----------

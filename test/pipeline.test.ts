@@ -509,6 +509,21 @@ describe("pipeline", () => {
     expect(task.context.reviewFeedback).toEqual([]);
   });
 
+  it("retry sends a task rejected in the design discussion back to architecture, with Gemini's last objection and a fresh round count", () => {
+    const task = createTask("Design never approved");
+    task.context.architectureSpec = "the guide Gemini kept rejecting";
+    task.stage = "rejected";
+    task.architectureRounds = 20;
+    task.context.reviewFeedback = ["Gemini's architecture feedback (round 20):\nthe schema is still missing"];
+    task.history.push({ stage: "architecture_review", at: new Date().toISOString(), by: "gemini", summary: "Verdict: reject." });
+
+    retryFromRejected(task);
+
+    expect(task.stage).toBe("architecture");
+    expect(task.architectureRounds).toBe(0);
+    expect(task.context.reviewFeedback?.[0]).toMatch(/schema is still missing/);
+  });
+
   it("refuses to retry a task that isn't rejected", () => {
     const task = createTask("Still in progress");
     expect(() => retryFromRejected(task)).toThrow(/not rejected/);
