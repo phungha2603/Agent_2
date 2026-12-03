@@ -40,6 +40,8 @@ export interface ModelInputs {
   /** Model that searches the web for the field research and writes an explainer's picture requests. */
   visual?: string;
   tts: string;
+  /** English voices on this machine (Kokoro presets, Chatterbox clones). */
+  ttsEn?: boolean;
   music: { ai: boolean; stock: boolean };
   imageFix: boolean;
   rea?: { vlm: boolean; model?: string };
@@ -107,6 +109,8 @@ export function videoModelMap(m: ModelInputs): ModelRow[] {
     { stage: "Hình ảnh", step: "Xoá chữ/logo, làm nét", styles: COLLAB, who: "LaMa + Real-ESRGAN", model: "big-lama + RealESRGAN x2plus", via: "Trên máy (uv)", on: m.imageFix },
 
     { stage: "Âm thanh", step: "Giọng đọc", styles: ALL, who: "VieNeu-TTS", model: m.tts === "vieneu" ? "VieNeu-TTS-v3-Turbo" : "Giọng giả (mock)", via: "Trên máy", env: "VIENEU_DIR", on: m.tts === "vieneu" },
+    { stage: "Âm thanh", step: "Giọng đọc tiếng Anh: giọng có sẵn", styles: WRITTEN, who: "Kokoro", model: "Kokoro-82M (mlx-audio)", via: "Trên máy", env: "VIDEO_TTS_EN", on: Boolean(m.ttsEn) },
+    { stage: "Âm thanh", step: "Giọng đọc tiếng Anh: giọng nhái", styles: WRITTEN, who: "Chatterbox", model: "chatterbox-fp16 (mlx-audio)", via: "Trên máy", env: "VIDEO_TTS_EN", on: Boolean(m.ttsEn) },
     { stage: "Âm thanh", step: "Nhạc nền", styles: ALL, who: "ACE-Step", model: "acestep-v15-turbo", via: "Trên máy", fallback: m.music.stock ? "Nhạc CC0 từ Openverse" : undefined, env: "ACESTEP_DIR", on: m.music.ai },
 
     { stage: "Clip và dựng", step: "Ảnh góc máy thứ hai (cảnh nhiều clip), vẽ từ ảnh đã duyệt", styles: COLLAB, ...drawer, fallback: "Không vẽ được hoặc còn chữ → bỏ clip đó, cảnh dùng các clip còn lại", on: Boolean(m.collab) && Boolean(m.geminiWeb) },

@@ -155,9 +155,9 @@ function spread(words: string[], start: number, duration: number): CaptionWord[]
   });
 }
 
-/** Words a Vietnamese phrase can break before without splitting a compound. */
+/** Words a phrase can break before: Vietnamese ones that never end a compound, and English conjunctions and prepositions. */
 const BREAK_BEFORE = new Set(
-  "là và nhưng mà thì của cho với để vì nên khi rồi cũng vẫn đã sẽ đang chỉ không có được bị tới đến từ trong trên dưới ra vào lên xuống như hay hoặc nếu thế".split(" "),
+  "là và nhưng mà thì của cho với để vì nên khi rồi cũng vẫn đã sẽ đang chỉ không có được bị tới đến từ trong trên dưới ra vào lên xuống như hay hoặc nếu thế and but or because that which when while if then of on at for with from by into about".split(" "),
 );
 
 /**

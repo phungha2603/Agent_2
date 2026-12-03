@@ -16,6 +16,9 @@ if (!clientId || !clientSecret) {
   console.error("Thiếu YOUTUBE_CLIENT_ID / YOUTUBE_CLIENT_SECRET trong .env (OAuth client loại Desktop app).");
   process.exit(1);
 }
+// `npm run video:youtube-auth -- en`: the separate channel of English videos.
+const lang = process.argv[2] === "en" ? ("en" as const) : undefined;
+if (lang) console.log("Đăng nhập kênh YouTube dành cho video tiếng Anh: chọn đúng kênh đó ở trang Google sắp mở.");
 const port = Number(process.env.YOUTUBE_AUTH_PORT ?? 53682);
 const redirectUri = `http://127.0.0.1:${port}/callback`;
 const state = randomBytes(16).toString("hex");
@@ -52,9 +55,9 @@ const server = createServer(async (req, res) => {
     console.error("Không lấy được refresh token:", body);
     process.exit(1);
   }
-  await saveYoutubeToken(youtubeTokenFile(), body.refresh_token);
+  await saveYoutubeToken(youtubeTokenFile(lang), body.refresh_token);
   res.writeHead(200, { "Content-Type": "text/plain; charset=utf-8" }).end("Đã kết nối YouTube. Có thể đóng tab này.");
-  console.log(`Đã lưu token vào ${youtubeTokenFile()}. Khởi động lại dashboard nếu nó đang chạy.`);
+  console.log(`Đã lưu token vào ${youtubeTokenFile(lang)}. Khởi động lại dashboard nếu nó đang chạy.`);
   server.close();
   process.exit(0);
 });

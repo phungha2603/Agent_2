@@ -24,6 +24,7 @@ import type { SchedulerSettings } from "./orchestrator/scheduler.js";
 import type { Agent } from "./types.js";
 import type { VideoDeps } from "./integrations/video/service.js";
 import { createMockTts, createVieneuTts } from "./integrations/video/providers.js";
+import { createBilingualTts, createEnglishTts } from "./integrations/video/englishTts.js";
 import { createPublisher } from "./integrations/video/publish.js";
 import { createRemotionRenderer } from "./integrations/video/render.js";
 import { createGeminiTextCheck } from "./integrations/video/textCheck.js";
@@ -351,7 +352,7 @@ export function buildVideoDeps(muse?: MuseAgent): VideoDeps {
   }
 
   const ttsKind = (process.env.VIDEO_TTS ?? (process.env.VIENEU_DIR || process.env.VIENEU_URL ? "vieneu" : "mock")).toLowerCase();
-  const tts =
+  const viTts =
     ttsKind === "vieneu"
       ? createVieneuTts({
           baseUrl: process.env.VIENEU_URL || undefined,
@@ -360,6 +361,8 @@ export function buildVideoDeps(muse?: MuseAgent): VideoDeps {
           voicesDir: path.join(dataDir, "voices"),
         })
       : createMockTts();
+  // English voices (Kokoro presets, Chatterbox clones) next to the Vietnamese one; a voice's name decides who reads.
+  const tts = (process.env.VIDEO_TTS_EN ?? "").toLowerCase() === "mlx" ? createBilingualTts(viTts, createEnglishTts({ voicesDir: path.join(dataDir, "voices-en"), heavy: lock })) : viTts;
 
   const ytId = process.env.YOUTUBE_CLIENT_ID;
   const ytSecret = process.env.YOUTUBE_CLIENT_SECRET;
@@ -383,6 +386,12 @@ export function buildVideoDeps(muse?: MuseAgent): VideoDeps {
       youtube: ytId && ytSecret ? { clientId: ytId, clientSecret: ytSecret, tokenFile: youtubeTokenFile() } : undefined,
       facebook: fbPage && fbToken ? { pageId: fbPage, pageToken: fbToken, graphVersion: process.env.FACEBOOK_GRAPH_VERSION || undefined } : undefined,
     }),
+    // English videos have their own channel and page: never the Vietnamese ones.
+    publisherEn: createPublisher({
+      youtube: ytId && ytSecret && existsSync(youtubeTokenFile("en")) ? { clientId: ytId, clientSecret: ytSecret, tokenFile: youtubeTokenFile("en") } : undefined,
+      facebook: process.env.FACEBOOK_PAGE_ID_EN && process.env.FACEBOOK_PAGE_TOKEN_EN ? { pageId: process.env.FACEBOOK_PAGE_ID_EN, pageToken: process.env.FACEBOOK_PAGE_TOKEN_EN, graphVersion: process.env.FACEBOOK_GRAPH_VERSION || undefined } : undefined,
+    }),
+    defaultVoiceEn: process.env.VIDEO_VOICE_EN || undefined,
     defaultVoice: process.env.VIDEO_VOICE || (ttsKind === "vieneu" ? "Hải Đăng" : "mock-female"),
     defaultPrivacy: privacy === "public" || privacy === "unlisted" ? privacy : "private",
     lumreels:
@@ -457,6 +466,7 @@ export function buildVideoDeps(muse?: MuseAgent): VideoDeps {
     claude: claude ? process.env.VIDEO_CLAUDE_MODEL || process.env.CLAUDE_MODEL || "" : undefined,
     claudeVia: claudeProvider() === "api" ? "api" : "cli",
     muse: Boolean(deps.muse),
+    ttsEn: Boolean(tts.langs?.().includes("en")),
     textCheck: deps.textCheck ? process.env.VIDEO_IMAGE_CHECK_MODEL || process.env.GEMINI_MODEL || "gemini-3.5-flash-lite" : undefined,
     locate: deps.locate ? process.env.VIDEO_LOCATE_MODEL || process.env.VIDEO_IMAGE_CHECK_MODEL || process.env.GEMINI_MODEL || "gemini-3.5-flash-lite" : undefined,
     clipWatch: deps.clipWatch ? clipWatchModel() : undefined,
@@ -501,6 +511,7 @@ function reaVideo() {
   });
 }
 
-export function youtubeTokenFile(): string {
-  return path.resolve(process.cwd(), "data/video/youtube-token.json");
+/** `en` = the separate channel English videos go to. */
+export function youtubeTokenFile(lang?: "en"): string {
+  return path.resolve(process.cwd(), lang === "en" ? "data/video/youtube-token-en.json" : "data/video/youtube-token.json");
 }

@@ -2,7 +2,7 @@ import type { Agent } from "../../types.js";
 import { looksBlock, motionIssues, AGE_RULE_VI, MOTION_CAMERA, MOTION_LITERAL, MOTION_PEOPLE, MOTION_REALISM, MOTION_SIMPLE, NO_TEXT_VI, REALISM_AVOID, REALISM_GUIDE, REALISM_STYLE_VI, SINGLE_FRAME_VI } from "./realism.js";
 import { HOLD_SEC, MAX_HOLDS, SHOT_SEC, autoShots, normalizeShots } from "./shots.js";
 import { briefControls, referenceBlock } from "./brief.js";
-import { COMPARE_EXCEPTION_VI, ONE_SUBJECT_VI, bibleText, lengthOf, extractJson, fieldResearchPrompt, parseScript, researchPrompt, scriptPrompt, styledOf } from "./script.js";
+import { COMPARE_EXCEPTION_VI, ONE_SUBJECT_VI, bibleText, lengthOf, extractJson, fieldResearchPrompt, parseScript, researchPrompt, scriptPrompt, styledOf, withLanguage, withSetting } from "./script.js";
 import type { ClipFlag, Script, Series, Shot, VideoFormat, VideoJob } from "./types.js";
 
 /**
@@ -226,7 +226,7 @@ async function askJson<T>(ctx: CollabCtx, who: CollabWho, prompt: string, title:
 // ---------------- research: Claude ↔ Gemini ----------------
 
 export function researchCritiquePrompt(job: VideoJob, brief: string, previous?: { notes: string; answer: string }): string {
-  return `RESEARCH CRITIQUE: You are the second researcher of a Vietnamese explainer channel. Claude wrote the research brief below; a script will be written only from it.
+  return withSetting(job, `RESEARCH CRITIQUE: You are the second researcher of a Vietnamese explainer channel. Claude wrote the research brief below; a script will be written only from it.
 Topic: ${job.topic}
 Format: ${lengthOf(job)}
 ${job.notes ? `Notes from the channel owner: ${job.notes}\n` : ""}${briefControls(job, "review")}--- Claude's brief ---
@@ -234,11 +234,11 @@ ${brief}
 ${previous ? `--- Your notes last round ---\n${previous.notes}\n--- Claude's answer to them ---\n${previous.answer || "(Claude revised the brief without comment)"}\nIf Claude rejected a note with a sound reason, drop it.\n` : ""}
 Check: wrong or unsupported facts, certainty labels that are off, important facts missing, misleading claims, a weak angle, and section 6 — a part, material, place or way of use described differently from the real thing as it is found in Vietnam (the pictures are drawn from it). In Vietnamese, list only the changes that matter, numbered, each with the reason. Do not rewrite the brief.
 When nothing important is left to change, say so in one sentence.
-The last line must be exactly AGREE: YES (the brief is ready for the script) or AGREE: NO.`;
+The last line must be exactly AGREE: YES (the brief is ready for the script) or AGREE: NO.`);
 }
 
 export function researchRevisionPrompt(job: VideoJob, brief: string, notes: string): string {
-  return `RESEARCH REVISION: You wrote the research brief below for a Vietnamese explainer video. Gemini, the second researcher, sent notes on it.
+  return withSetting(job, `RESEARCH REVISION: You wrote the research brief below for a Vietnamese explainer video. Gemini, the second researcher, sent notes on it.
 Topic: ${job.topic}
 --- Your brief ---
 ${brief}
@@ -249,7 +249,7 @@ For each note decide: accept it (change the brief) or reject it (say why in one 
 Answer in Vietnamese, in two parts:
 PHẢN HỒI: one line per note, "1. Nhận — …" or "1. Không nhận — …".
 ${BRIEF_MARK}
-then the full revised brief with the same sections.`;
+then the full revised brief with the same sections.`);
 }
 
 export async function researchDebate(job: VideoJob, ctx: CollabCtx): Promise<{ brief: string; agreed: boolean; rounds: number }> {
@@ -301,7 +301,7 @@ export function scriptCritiquePrompt(job: VideoJob, brief: string, script: Scrip
   if (series) return episodeCritiquePrompt(job, series, brief, script, reviewerNotes);
   const film = styledOf(job);
   if (film) return styledCritiquePrompt(job, film, brief, script, reviewerNotes);
-  return `SCRIPT CRITIQUE: Bạn là biên kịch thứ hai của một kênh video giải thích kiến thức bằng tiếng Việt. Gemini viết kịch bản dưới đây từ bản nghiên cứu.
+  return withLanguage(job, `SCRIPT CRITIQUE: Bạn là biên kịch thứ hai của một kênh video giải thích kiến thức bằng tiếng Việt. Gemini viết kịch bản dưới đây từ bản nghiên cứu.
 Chủ đề: ${job.topic}
 Độ dài yêu cầu: ${lengthOf(job)}
 ${briefControls(job, "review")}--- Bản nghiên cứu ---
@@ -315,14 +315,14 @@ GỢI Ý (tối đa 4 điều, người viết được nhận hoặc bỏ): ph�
 Luật hình ảnh (không được đòi làm ngược): "visual" không bao giờ có chữ, số hay vạch số đọc được — ảnh AI vẽ sai chữ và bước dò chữ sẽ loại ảnh đó. Con số mà lời đọc nhắc tới nằm ở "onScreenText", không nằm trong hình; mặt đồng hồ, biển, màn hình phải quay đi hoặc mờ.
 ${reviewerNotes ? `--- Quyết định của Claude, người duyệt cuối (đã có hiệu lực) ---\n${requiredOf(reviewerNotes).slice(0, 4000)}\nKhông góp ý đòi làm ngược các điểm này. Kịch bản đã làm theo chúng là đúng; chỉ góp ý điều khác.\n` : ""}
 Nếu không có mục PHẢI SỬA nào, nói một câu (vẫn được ghi GỢI Ý).
-Dòng cuối cùng phải đúng là AGREE: YES (không còn mục PHẢI SỬA nào, dù còn gợi ý) hoặc AGREE: NO.`;
+Dòng cuối cùng phải đúng là AGREE: YES (không còn mục PHẢI SỬA nào, dù còn gợi ý) hoặc AGREE: NO.`, "vi");
 }
 
 export function scriptReviewPrompt(job: VideoJob, brief: string, script: Script, series?: Series): string {
   if (series) return episodeReviewPrompt(job, series, brief, script);
   const film = styledOf(job);
   if (film) return styledReviewPrompt(job, film, brief, script);
-  return `SCRIPT REVIEW: You give the final approval of a Vietnamese explainer script before the channel owner reads it. Gemini wrote it and Muse critiqued it, both from your research brief.
+  return withLanguage(job, `SCRIPT REVIEW: You give the final approval of a Vietnamese explainer script before the channel owner reads it. Gemini wrote it and Muse critiqued it, both from your research brief.
 Topic: ${job.topic}
 Required length: ${lengthOf(job)}
 ${briefControls(job, "review")}--- Your research brief ---
@@ -333,13 +333,13 @@ ${JSON.stringify(script)}
 Two tiers. REJECT only for what would make the video wrong or unusable: a claim that does not match the brief (a new fact, uncertainty dropped), something misleading or unsafe, a title that promises more than the video delivers, a "visual" that cannot be drawn as one picture or needs text in it, a "visual" that contradicts its scene's "realityAnchor" or an anchor that is not what the brief says of the thing, a "video_ai" scene whose movement is a hand working a tool or several actions in a row (it belongs in a "still" with a callout), a "triggerWord" that does not name what the picture shows, a scene whose lines are about one thing while its picture shows another (a scene whose lines move to another vehicle, part or place must be split — except a scene of kind "compare" or "process", whose picture holds both things), a length far from the target, Vietnamese that reads wrong aloud${job.hook && job.hook !== "auto" ? ", an opening that is not the kind the owner chose" : ""}.
 Everything else is craft, and a matter of judgement rather than a checklist — does the opening give a reason to stay within about 3 seconds (no greeting), do the lines sound like someone talking, does the pace hold, do the words fit the audience, does the ending stay with the viewer (most often it closes the loop on the opening; cautions and tips come before the last line). A script can break a rule of thumb and still be good: judge the result, not the rule. Craft alone is never a reason to reject.
 When you reject: list the required changes in Vietnamese, numbered, blocking ones only. With either verdict you may add, under "GỢI Ý:", up to 4 craft suggestions the retention editor can take or leave.
-The last line must be exactly VERDICT: APPROVE or VERDICT: REJECT.`;
+The last line must be exactly VERDICT: APPROVE or VERDICT: REJECT.`);
 }
 
 // A film drawn in code (styledFilm.ts): none of the photograph rules apply — words can be drawn, a scene can hold several things.
 
 function styledCritiquePrompt(job: VideoJob, film: { name: string; idea?: string }, brief: string, script: Script, reviewerNotes?: string): string {
-  return `SCRIPT CRITIQUE: Bạn là biên kịch thứ hai của một kênh video giải thích kiến thức bằng tiếng Việt. Gemini viết kịch bản dưới đây từ bản nghiên cứu. Phim được vẽ hoàn toàn bằng code (hoạt hình đồ hoạ, không có ảnh chụp hay cảnh quay) theo phong cách "${film.name}".
+  return withLanguage(job, `SCRIPT CRITIQUE: Bạn là biên kịch thứ hai của một kênh video giải thích kiến thức bằng tiếng Việt. Gemini viết kịch bản dưới đây từ bản nghiên cứu. Phim được vẽ hoàn toàn bằng code (hoạt hình đồ hoạ, không có ảnh chụp hay cảnh quay) theo phong cách "${film.name}".
 Chủ đề: ${job.topic}
 Độ dài yêu cầu: ${lengthOf(job)}
 ${briefControls(job, "review")}${film.idea ? `--- Hướng hình đã thống nhất ---\n${film.idea}\n` : ""}--- Bản nghiên cứu ---
@@ -353,11 +353,11 @@ GỢI Ý (tối đa 4 điều, người viết được nhận hoặc bỏ): ph�
 Hình của phim này được có chữ và số tiếng Việt (code vẽ chữ đúng): không góp ý đòi bỏ chữ khỏi hình, không đòi mỗi cảnh chỉ có một vật.
 ${reviewerNotes ? `--- Quyết định của Claude, người duyệt cuối (đã có hiệu lực) ---\n${requiredOf(reviewerNotes).slice(0, 4000)}\nKhông góp ý đòi làm ngược các điểm này. Kịch bản đã làm theo chúng là đúng; chỉ góp ý điều khác.\n` : ""}
 Nếu không có mục PHẢI SỬA nào, nói một câu (vẫn được ghi GỢI Ý).
-Dòng cuối cùng phải đúng là AGREE: YES (không còn mục PHẢI SỬA nào, dù còn gợi ý) hoặc AGREE: NO.`;
+Dòng cuối cùng phải đúng là AGREE: YES (không còn mục PHẢI SỬA nào, dù còn gợi ý) hoặc AGREE: NO.`, "vi");
 }
 
 function styledReviewPrompt(job: VideoJob, film: { name: string; idea?: string }, brief: string, script: Script): string {
-  return `SCRIPT REVIEW: You give the final approval of a Vietnamese explainer script before the channel owner reads it. Gemini wrote it and Muse critiqued it, both from your research brief. The film is drawn entirely in code (animated graphics — no photographs, no footage) in the "${film.name}" style.
+  return withLanguage(job, `SCRIPT REVIEW: You give the final approval of a Vietnamese explainer script before the channel owner reads it. Gemini wrote it and Muse critiqued it, both from your research brief. The film is drawn entirely in code (animated graphics — no photographs, no footage) in the "${film.name}" style.
 Topic: ${job.topic}
 Required length: ${lengthOf(job)}
 ${briefControls(job, "review")}${film.idea ? `--- Visual direction agreed for the film ---\n${film.idea}\n` : ""}--- Your research brief ---
@@ -368,13 +368,13 @@ ${JSON.stringify(script)}
 Two tiers. REJECT only for what would make the video wrong or unusable: a claim that does not match the brief (a new fact, uncertainty dropped), something misleading or unsafe, a title that promises more than the video delivers, a "visual" that does not say what is drawn or asks for what code cannot draw (a photograph, a real person, filmed footage), a "visual" that draws another idea than its scene's lines or goes against the agreed visual direction, a "triggerWord" that does not name what the picture shows, a length far from the target, Vietnamese that reads wrong aloud${job.hook && job.hook !== "auto" ? ", an opening that is not the kind the owner chose" : ""}. Words and numbers drawn in the picture are fine, and so is a scene that holds several things.
 Everything else is craft, and a matter of judgement rather than a checklist — does the opening give a reason to stay within about 3 seconds (no greeting), do the lines sound like someone talking, does the pace hold, do the words fit the audience, does the picture make the idea quicker to grasp than the words alone, does the ending stay with the viewer (most often it closes the loop on the opening; cautions and tips come before the last line). A script can break a rule of thumb and still be good: judge the result, not the rule. Craft alone is never a reason to reject.
 When you reject: list the required changes in Vietnamese, numbered, blocking ones only. With either verdict you may add, under "GỢI Ý:", up to 4 craft suggestions the retention editor can take or leave.
-The last line must be exactly VERDICT: APPROVE or VERDICT: REJECT.`;
+The last line must be exactly VERDICT: APPROVE or VERDICT: REJECT.`);
 }
 
 const PICTURE_RULE = `Luật hình ảnh (không được đòi làm ngược): "visual" không bao giờ có chữ hay số đọc được — ảnh AI vẽ sai chữ và bước dò chữ sẽ loại ảnh đó.`;
 
 function episodeCritiquePrompt(job: VideoJob, series: Series, outline: string, script: Script, reviewerNotes?: string): string {
-  return `SCRIPT CRITIQUE: Bạn là biên kịch thứ hai của phim hoạt hình dài tập "${series.title}". Gemini viết kịch bản tập ${job.episode} dưới đây từ dàn ý.
+  return withLanguage(job, `SCRIPT CRITIQUE: Bạn là biên kịch thứ hai của phim hoạt hình dài tập "${series.title}". Gemini viết kịch bản tập ${job.episode} dưới đây từ dàn ý.
 Độ dài yêu cầu: ${lengthOf(job)}
 --- Bộ khung phim ---
 ${bibleText(series)}
@@ -389,11 +389,11 @@ GỢI Ý (tối đa 4 điều, người viết được nhận hoặc bỏ): ph�
 ${PICTURE_RULE}
 ${reviewerNotes ? `--- Quyết định của Claude, người duyệt cuối (đã có hiệu lực) ---\n${requiredOf(reviewerNotes).slice(0, 4000)}\nKhông góp ý đòi làm ngược các điểm này.\n` : ""}
 Nếu không có mục PHẢI SỬA nào, nói một câu (vẫn được ghi GỢI Ý).
-Dòng cuối cùng phải đúng là AGREE: YES (không còn mục PHẢI SỬA nào, dù còn gợi ý) hoặc AGREE: NO.`;
+Dòng cuối cùng phải đúng là AGREE: YES (không còn mục PHẢI SỬA nào, dù còn gợi ý) hoặc AGREE: NO.`, "vi");
 }
 
 function episodeReviewPrompt(job: VideoJob, series: Series, outline: string, script: Script): string {
-  return `SCRIPT REVIEW: You give the final approval of episode ${job.episode} of the Vietnamese animated series "${series.title}" before the channel owner reads it. Gemini wrote it from the episode outline and Muse critiqued it.
+  return withLanguage(job, `SCRIPT REVIEW: You give the final approval of episode ${job.episode} of the Vietnamese animated series "${series.title}" before the channel owner reads it. Gemini wrote it from the episode outline and Muse critiqued it.
 Required length: ${lengthOf(job)}
 --- Series bible ---
 ${bibleText(series)}
@@ -405,7 +405,7 @@ ${JSON.stringify(script)}
 Two tiers. REJECT only for what would make the episode wrong or unusable: it leaves the outline or contradicts the bible (characters, their personalities, the world, what already happened), a line has no valid speaker, a "visual" cannot be drawn as one frame or needs text in it, a scene whose lines are about one thing or moment while its frame shows another (a scene whose lines move to another thing or place must be split), a length far from the target, Vietnamese that reads wrong aloud, a summary that does not say what happened, a title that promises more than the episode delivers.
 Everything else is craft, a matter of judgement rather than a checklist — does the first scene open on the question or conflict within about 3 seconds, does each line sound like that character, does the pacing work. Craft alone is never a reason to reject.
 When you reject: list the required changes in Vietnamese, numbered, blocking ones only. With either verdict you may add, under "GỢI Ý:", up to 4 craft suggestions.
-The last line must be exactly VERDICT: APPROVE or VERDICT: REJECT.`;
+The last line must be exactly VERDICT: APPROVE or VERDICT: REJECT.`);
 }
 
 const draftNotes = (script: Script, who: string, notes: string) =>
@@ -508,7 +508,7 @@ const sceneBlock = (script: Script, n: number) => {
 
 export function imageRequestsPrompt(job: VideoJob, brief: string, script: Script, want: { scene: number; previous?: string; note?: string }[], style?: string, cast: CastItem[] = [], series?: Series): string {
   if (series) return episodeImagesPrompt(job, series, brief, script, want, cast);
-  return `IMAGE REQUESTS: You are the art director of a Vietnamese explainer video. Muse, an AI image generator, will draw one picture per scene from your request. Base every picture on Claude's research brief: show what is true, never a misleading picture. Where the brief says what a thing looks like in real life (its section 6: parts and where they sit, materials, colours, where it is found), the request describes it that way.
+  return withSetting(job, `IMAGE REQUESTS: You are the art director of a Vietnamese explainer video. Muse, an AI image generator, will draw one picture per scene from your request. Base every picture on Claude's research brief: show what is true, never a misleading picture. Where the brief says what a thing looks like in real life (its section 6: parts and where they sit, materials, colours, where it is found), the request describes it that way.
 Topic: ${job.topic}
 Aspect ratio: ${ASPECT[job.format]}
 --- Claude's research brief ---
@@ -523,7 +523,7 @@ The thing the narration names (a rubber gasket, beef tendon, a valve) is the cle
 ${REALISM_GUIDE}
 ${looksBlock(job.id)}
 ${style ? "" : `Also give "style", in Vietnamese: one photographic look shared by every scene (camera, colour, grain — not the light or the hour, which each request names itself), e.g. "${REALISM_STYLE_VI}". Never an illustration or 3D-render style.\n`}Answer with exactly one \`\`\`json block:
-{${style ? "" : '"style": "...", '}"cast": [{"id": "quat", "what": "..."}], "scenes": [{"scene": 1, "uses": ["quat"], "request": "..."}]}`;
+{${style ? "" : '"style": "...", '}"cast": [{"id": "quat", "what": "..."}], "scenes": [{"scene": 1, "uses": ["quat"], "request": "..."}]}`);
 }
 
 /** An episode's pictures: the series' art style and its characters, not the photographic realism of an explainer. */
@@ -732,14 +732,14 @@ const sceneLine = (script: Script, s: EditScene, i: number) =>
   `Scene ${i + 1}: narration ${s.seconds.toFixed(2)} s — "${script.scenes[i].lines.map((l) => l.text).join(" ")}"${s.breaks?.length ? `\n  voice pauses (cut here): ${s.breaks.map((b) => b.toFixed(1)).join(", ")} s` : ""}${s.clips.map((c, k) => `\n  clip #${k}: ${c.sec.toFixed(1)} s${c.angle ? ` — SECOND CAMERA (its own picture: ${c.angle})` : ""}${c.motion ? ` — ${c.motion}` : ""}${c.still ? "\n    ALMOST NO MOTION: use at most one short window of it; build the rest from crops of the picture at clearly different framings" : ""}${(c.bad ?? []).map((b) => `\n    NEVER USE ${b.from.toFixed(1)}–${b.to.toFixed(1)} s: ${b.note}`).join("")}`).join("")}${s.picture ? `\n  the approved picture shows: ${s.picture.slice(0, 700)}` : ""}${s.trigger ? `\n  trigger word "${s.trigger.word}"${s.trigger.at !== undefined ? ` said at ${s.trigger.at.toFixed(1)} s` : ""}: the thing it names is on screen by then — cut to it just before, never away from it at that moment` : ""}${s.callout ? `\n  the script's pointer: ${s.callout.kind} on "${s.callout.what}"${s.callout.label ? `, label "${s.callout.label}"` : ""} — put it as a "mark" on the still shot that is up when the trigger word is said (the code adds it there if you leave it out)` : ""}${!s.clips.length ? "\n  NO CLIP: this scene is a still object, shown as the picture alone — cut it from crops at clearly different framings and point at what the narration names" : ""}${s.unfound?.length ? `\n  NOT FOUND in the picture, so not drawn (name a part that is visible, or leave the mark out): ${s.unfound.map((u) => `"${u}"`).join(", ")}` : ""}${script.scenes[i].onScreenText ? `\n  writer's on-screen text: ${script.scenes[i].onScreenText}` : ""}`;
 
 export function editPlanPrompt(job: VideoJob, script: Script, scenes: EditScene[], notes: string[] = []): string {
-  return `EDIT PLAN: You are the editor who finishes a Vietnamese explainer video. You have, per scene: the narration (already recorded, its length fixed), the approved picture, and the clips Muse made from it (measured lengths and camera moves below). You cut each scene into short shots of clip windows and picture crops.
+  return withLanguage(job, `EDIT PLAN: You are the editor who finishes a Vietnamese explainer video. You have, per scene: the narration (already recorded, its length fixed), the approved picture, and the clips Muse made from it (measured lengths and camera moves below). You cut each scene into short shots of clip windows and picture crops.
 Title: ${script.title}
 Format: ${ASPECT[job.format]}
 ${job.referenceBrief ? `${referenceBlock(job.referenceBrief, "edit")}\n` : ""}
 --- Scenes ---
 ${scenes.map((s, i) => sceneLine(script, s, i)).join("\n")}
 ${notes.length ? `\n--- The owner's notes on the cut (every one must be done) ---\n${notes.map((n) => `- ${n}`).join("\n")}\n` : ""}
-${planFields(!job.seriesId)}`;
+${planFields(!job.seriesId)}`);
 }
 
 /**
@@ -843,7 +843,7 @@ export async function editPlan(job: VideoJob, script: Script, scenes: EditScene[
 // ---------------- the look: Claude watches frames of the render ----------------
 
 export function editReviewPrompt(job: VideoJob, script: Script, scenes: EditScene[], plan: EditPlan, frames: { scene: number; at: number; path: string; label?: string }[], round: number, previous: string[] = []): string {
-  return `EDIT REVIEW: You planned the cut of this Vietnamese explainer video and it has been rendered (round ${round}). Look at the frames below — open every image file with the Read tool before you judge — and fix what looks wrong on screen.
+  return withLanguage(job, `EDIT REVIEW: You planned the cut of this Vietnamese explainer video and it has been rendered (round ${round}). Look at the frames below — open every image file with the Read tool before you judge — and fix what looks wrong on screen.
 Title: ${script.title}
 Format: ${ASPECT[job.format]}
 --- Scenes ---
@@ -861,7 +861,7 @@ Change only what you can see is wrong; keep everything else exactly as it is.
 ${planFields(!job.seriesId)}
 
 If nothing needs changing, answer only the line VERDICT: APPROVE.
-Otherwise answer the full corrected plan as one \`\`\`json block, then a short Vietnamese list of what you changed and why, and the last line VERDICT: REVISE.`;
+Otherwise answer the full corrected plan as one \`\`\`json block, then a short Vietnamese list of what you changed and why, and the last line VERDICT: REVISE.`);
 }
 
 /** What a review says it changed: the text after its JSON block, without the verdict line. */

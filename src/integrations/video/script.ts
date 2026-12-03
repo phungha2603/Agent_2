@@ -1,4 +1,5 @@
 import { briefControls } from "./brief.js";
+import { langOf, type Language } from "./types.js";
 import type { Callout, Character, Scene, SceneKind, Script, Series, ShotType, VideoDuration, VideoFormat, VideoJob } from "./types.js";
 
 export const HOOK_WORDS = 14;
@@ -55,6 +56,28 @@ export const CLICHES = [
   "đăng ký kênh",
   "chào mừng các bạn",
 ];
+/** The same kind of padding in English scripts. */
+export const CLICHES_EN = [
+  "in this video",
+  "in today's video",
+  "as we all know",
+  "as you all know",
+  "let's find out",
+  "let's dive in",
+  "let's explore",
+  "without further ado",
+  "extremely important",
+  "plays an important role",
+  "plays a crucial role",
+  "it can be said that",
+  "simply put",
+  "not everyone knows",
+  "isn't that interesting",
+  "don't forget to like",
+  "hit the subscribe",
+  "welcome back",
+];
+const GREETING_EN = /(^|[.!?]\s+)(hello|hi|hey) (everyone|guys|there|friends)|welcome (back )?to|in (this|today's) video|today (we|i)('ll| will| are going to)/i;
 const GREETING = /(xin chào|chào (các )?bạn|chào mừng|^hello|hôm nay (chúng ta|mình|tôi) sẽ|trong video (này|hôm nay))/i;
 const words = (t: string) => t.split(/\s+/).filter(Boolean).length;
 
@@ -67,17 +90,19 @@ export interface ScriptIssue {
 /** Hands working a tool or a part, in the English picture note: where generated clips warp. */
 const HAND_WORK = /\b(grip(s|ping)?|twist(s|ing)?|turn(s|ing)? (a|the) (knob|valve|key|screw|lid|cap)|unscrew\w*|press(es|ing)? (a|the)|open(s|ing)? (a|the) (lid|cap|cover|valve)|cut(s|ting)?|pour(s|ing)?|squeez\w+|tighten\w*)\b/i;
 
-export function scriptLint(script: Script, target?: { format: VideoFormat; duration?: VideoDuration }): ScriptIssue[] {
+export function scriptLint(script: Script, target?: { format: VideoFormat; duration?: VideoDuration; language?: Language }): ScriptIssue[] {
   const issues: ScriptIssue[] = [];
+  const en = langOf(target) === "en";
+  const rate = en ? 3.4 * EN_WORDS : 3.4;
   if (target) {
-    const [lo, hi] = WORDS[durationOf(target)];
+    const [lo, hi] = wordsFor(durationOf(target), langOf(target));
     const n = script.scenes.reduce((sum, sc) => sum + sc.lines.reduce((m, l) => m + words(l.text), 0), 0);
     // A little slack: the writer cannot count exactly, and a few words is a second or two.
-    if (n < lo * 0.95 || n > hi * 1.05) issues.push({ scene: 0, text: `Kịch bản ${n} từ, mục tiêu ${lo}–${hi} từ (khoảng ${Math.round(n / 3.4)} giây so với ${Math.round(lo / 3.4)}–${Math.round(hi / 3.4)} giây).` });
+    if (n < lo * 0.95 || n > hi * 1.05) issues.push({ scene: 0, text: `Kịch bản ${n} từ, mục tiêu ${lo}–${hi} từ (khoảng ${Math.round(n / rate)} giây so với ${Math.round(lo / rate)}–${Math.round(hi / rate)} giây).` });
   }
   const first = script.scenes[0]?.lines[0]?.text ?? "";
   if (words(first) > HOOK_WORDS) issues.push({ scene: 1, text: `Câu mở đầu dài ${words(first)} từ (nên ≤ ${HOOK_WORDS}, khoảng 3 giây).` });
-  if (GREETING.test(script.scenes[0]?.lines.map((l) => l.text).join(" ") ?? "")) issues.push({ scene: 1, text: "Cảnh 1 chào hỏi hoặc giới thiệu chủ đề thay vì vào thẳng điểm chạm." });
+  if ((en ? GREETING_EN : GREETING).test(script.scenes[0]?.lines.map((l) => l.text).join(" ") ?? "")) issues.push({ scene: 1, text: "Cảnh 1 chào hỏi hoặc giới thiệu chủ đề thay vì vào thẳng điểm chạm." });
   for (const [i, sc] of script.scenes.entries()) {
     const text = sc.lines.map((l) => l.text).join(" ");
     const lower = text.toLowerCase();
@@ -89,7 +114,7 @@ export function scriptLint(script: Script, target?: { format: VideoFormat; durat
       if (typed && !sc.realityAnchor && sc.shotType !== "diagram") issues.push({ scene: i + 1, text: 'Thiếu "realityAnchor": ảnh không có mô tả vật thật để vẽ theo.' });
       if (sc.shotType === "video_ai" && HAND_WORK.test(sc.visual)) issues.push({ scene: i + 1, text: `Cảnh clip AI có bàn tay thao tác ("${sc.visual.match(HAND_WORK)![0]}"): clip sinh ra dễ méo tay và vật — cân nhắc "still" với trạng thái trước hoặc sau.` });
     }
-    for (const c of CLICHES) if (lower.includes(c)) issues.push({ scene: i + 1, text: `Cụm sáo rỗng: "${c}".` });
+    for (const c of en ? CLICHES_EN : CLICHES) if (lower.includes(c)) issues.push({ scene: i + 1, text: `Cụm sáo rỗng: "${c}".` });
     for (const sentence of text.split(/(?<=[.!?…])\s+/)) {
       if (words(sentence) > LONG_SENTENCE) issues.push({ scene: i + 1, text: `Câu dài ${words(sentence)} từ, khó nghe: "${sentence.slice(0, 60)}…"` });
       // Vietnamese words are single syllables: a dozen in one breath is natural, more reads as a rush.
@@ -114,7 +139,7 @@ export function sceneTiming(script: Script): { scene: number; start: number; end
 
 /** Claude as a scrolling viewer: where would people leave, and the script fixed there (plus what the checker found). */
 export function polishPrompt(job: VideoJob, script: Script, brief: string, issues: ScriptIssue[], reviewerNotes?: string): string {
-  return `SCRIPT POLISH: You are the retention editor of a Vietnamese explainer channel. Read the script below as a viewer scrolling Shorts, Reels or YouTube: at every moment they decide whether to stay.
+  return withLanguage(job, `SCRIPT POLISH: You are the retention editor of a Vietnamese explainer channel. Read the script below as a viewer scrolling Shorts, Reels or YouTube: at every moment they decide whether to stay.
 Topic: ${job.topic}
 Format: ${lengthOf(job)}
 ${briefControls(job, "script")}${job.feedback.length ? `--- Owner's requests (they must stay done) ---\n${job.feedback.map((f) => `- ${f}`).join("\n")}\n` : ""}--- Research brief (the only source of facts) ---
@@ -136,7 +161,7 @@ ${styledOf(job) ? ONE_BEAT_RULE : `${ONE_SUBJECT_RULE}${script.scenes.some((s) =
 
 Answer in two parts:
 NOTES: up to 6 Vietnamese bullet points — where viewers would leave and what you changed${reviewerNotes ? ", and one line per reviewer change saying it is done" : ""}.
-Then exactly one \`\`\`json block: the full revised script in the same JSON shape.`;
+Then exactly one \`\`\`json block: the full revised script in the same JSON shape.`);
 }
 
 export function parsePolish(text: string, speakers?: string[]): { notes: string; script: Script } {
@@ -168,22 +193,56 @@ const FRAME: Record<VideoFormat, string> = { short: "vertical 9:16", long: "hori
  * made 65.3 s; 176 made 47.9 s before those pauses). Outside the range a
  * "60 s" video comes out short or runs past a minute.
  */
-export const WORDS: Record<VideoDuration, [number, number]> = { "30s": [85, 100], "60s": [180, 200], "3-5m": [620, 1000], "6-8m": [1250, 1600] };
+export const WORDS: Record<VideoDuration, [number, number]> = { "30s": [85, 100], "60s": [180, 200], "1-2m": [220, 390], "2-3m": [420, 600], "3-5m": [620, 1000], "6-8m": [1250, 1600] };
+/**
+ * English words run longer than Vietnamese syllables: Kokoro read 43 words
+ * in 15.7 s and 88 in 26.5 s (2.7–3.3 a second), Chatterbox 88 in 28.0 s.
+ * Two samples only — measure again on the first finished English videos.
+ */
+export const EN_WORDS = 0.9;
+export const wordsFor = (d: VideoDuration, lang: Language): [number, number] => (lang === "en" ? [Math.round((WORDS[d][0] * EN_WORDS) / 5) * 5, Math.round((WORDS[d][1] * EN_WORDS) / 5) * 5] : WORDS[d]);
 
-const SPAN: Record<VideoDuration, string> = {
-  "30s": `about 30 seconds: ${WORDS["30s"].join("–")} spoken words in total, 3–6 scenes`,
-  "60s": `about 60 seconds: ${WORDS["60s"].join("–")} spoken words in total, 6–12 scenes`,
-  "3-5m": `3–5 minutes: ${WORDS["3-5m"].join("–")} spoken words in total, 25–45 scenes`,
-  "6-8m": `6–8 minutes: ${WORDS["6-8m"].join("–")} spoken words in total, 45–70 scenes`,
+const SPAN: Record<VideoDuration, (words: string) => string> = {
+  "30s": (w) => `about 30 seconds: ${w} spoken words in total, 3–6 scenes`,
+  "60s": (w) => `about 60 seconds: ${w} spoken words in total, 6–12 scenes`,
+  "1-2m": (w) => `1–2 minutes: ${w} spoken words in total, 10–20 scenes`,
+  "2-3m": (w) => `2–3 minutes: ${w} spoken words in total, 18–30 scenes`,
+  "3-5m": (w) => `3–5 minutes: ${w} spoken words in total, 25–45 scenes`,
+  "6-8m": (w) => `6–8 minutes: ${w} spoken words in total, 45–70 scenes`,
 };
+
+const LANGUAGE_NOTE = `LANGUAGE OF THIS VIDEO: English. This overrides every place above that says Vietnamese.
+- Everything the viewer hears or reads is natural, idiomatic English written for native listeners, never translated-sounding: every spoken line, onScreenText, triggerWord, title, description, tags, hashtags, thumbnailText, labels on pictures and diagrams, subtitles, and any text drawn in the frame. Talk to the viewer as "you".
+- Where these instructions give Vietnamese examples, or Vietnamese phrases to avoid, apply their English counterparts ("In this video", "As we all know", "Let's find out", "extremely important", "plays an important role", greetings, calls to like and subscribe).
+- Word limits count English words.
+- The papers the channel owner reads to approve the work stay in Vietnamese, exactly as instructed above: research, outlines, episode summaries, critiques, notes, lists of changes, picture and motion requests, visual directions.`;
+const LANGUAGE_NOTE_VI = `NGÔN NGỮ CỦA VIDEO NÀY: tiếng Anh. Điều này ghi đè mọi chỗ ở trên nói "tiếng Việt".
+- Mọi thứ người xem nghe hoặc đọc đều bằng tiếng Anh tự nhiên như người bản ngữ nói: lời đọc, onScreenText, triggerWord, tiêu đề, mô tả, nhãn trên hình. Đừng góp ý đòi chuyển sang tiếng Việt; hãy xét lời tiếng Anh theo đúng các tiêu chí trên (dễ nghe, đúng bản nghiên cứu, không sáo rỗng kiểu "In this video", "Let's find out").
+- Số từ đếm theo từ tiếng Anh.
+- Phần bạn viết cho chủ kênh đọc (góp ý, ghi chú, danh sách thay đổi) vẫn bằng tiếng Việt.`;
+
+const SETTING_NOTE = `SETTING OF THIS VIDEO: its viewers are English speakers around the world. Wherever these instructions say "in Vietnam", read "where those viewers live" — mainly North America, the UK, Europe and Australia.
+- Most scenes are set there: the homes, streets, shops, roads, vehicles, sockets, appliances, packaging and tools people there know, with people of the varied backgrounds seen there (any listed looks are a starting point: hair colour and skin tone vary).
+- How a thing is sold and used, its common models and its prices come from those markets; give measures in metric and, where the audience expects it, in imperial too.
+- A Vietnamese or other Asian setting stays where the topic itself is about it, and may appear in a few scenes for variety — it is not the default. Sample requests in these instructions show the wording only, never the place.`;
+
+/** The prompts that decide where an English video takes place (research, script, picture requests) also get the setting note. */
+export function withSetting(of: { language?: Language } | undefined, prompt: string): string {
+  return langOf(of) === "en" ? `${prompt}\n\n${SETTING_NOTE}` : prompt;
+}
+
+/** A prompt of an English video ends with what is English in it; a Vietnamese video's prompt is returned as it is. `voice` = the language the prompt itself is written in. */
+export function withLanguage(of: { language?: Language } | undefined, prompt: string, voice: "en" | "vi" = "en"): string {
+  return langOf(of) === "en" ? `${prompt}\n\n${voice === "vi" ? LANGUAGE_NOTE_VI : LANGUAGE_NOTE}` : prompt;
+}
 
 /** Jobs from before the frame and the length were split: short meant a minute, long 6–8 minutes. */
 export const durationOf = (j: { format: VideoFormat; duration?: VideoDuration }): VideoDuration => j.duration ?? (j.format === "long" ? "6-8m" : "60s");
 
-export const lengthOf = (j: { format: VideoFormat; duration?: VideoDuration }) => `${FRAME[j.format]} video, ${SPAN[durationOf(j)]}`;
+export const lengthOf = (j: { format: VideoFormat; duration?: VideoDuration; language?: Language }) => `${FRAME[j.format]} video, ${SPAN[durationOf(j)](wordsFor(durationOf(j), langOf(j)).join("–"))}`;
 
 /** Scenes a script of this length usually has, before it is written. */
-export const SCENES_GUESS: Record<VideoDuration, number> = { "30s": 5, "60s": 10, "3-5m": 34, "6-8m": 56 };
+export const SCENES_GUESS: Record<VideoDuration, number> = { "30s": 5, "60s": 10, "1-2m": 15, "2-3m": 24, "3-5m": 34, "6-8m": 56 };
 
 const SAFETY = [
   "Original work only: no copied text, no existing films' plots or characters, no real people's likeness or names as characters, no brand logos.",
@@ -210,18 +269,18 @@ export function fieldResearchPrompt(job: VideoJob, part: keyof typeof FIELD_PART
     facts: `The facts this video stands on — numbers, how the thing works, what it is made of, how it is sold and used in Vietnam — each on its own line with the site you found it on. Prefer a maker's manual, a standard, a textbook, a public agency or a trade publication to a blog. A fact you looked for and did not find: say so. Never invent a number or a source.`,
     looks: `The 3–6 things this video will have to show. For each, what a person standing in front of it in Vietnam sees: its shape and its size next to something familiar, its parts and where each sits, what it is made of and its usual colours, the place it is normally found and how it is held or used — and the one thing pictures of it usually get wrong. Plain description from product pages, manuals and repair guides; no comparisons to other things; "không chắc" for a detail you could not confirm.`,
   };
-  return `FIELD RESEARCH: You are the field researcher of a Vietnamese-language channel that explains knowledge. A colleague will write the research brief and an art director the pictures; neither can look anything up, so they work from what you bring back. Search the web before you answer.
+  return withSetting(job, `FIELD RESEARCH: You are the field researcher of a Vietnamese-language channel that explains knowledge. A colleague will write the research brief and an art director the pictures; neither can look anything up, so they work from what you bring back. Search the web before you answer.
 Topic: ${job.topic}
 ${job.notes ? `Notes from the channel owner: ${job.notes}\n` : ""}${briefControls(job, "research")}
 Another researcher is covering ${part === "facts" ? "what the things look like in real life" : "the facts and figures"}: leave that to them.
 Answer in Vietnamese, plain text, at most about 500 words, under exactly this heading:
 ${FIELD_PARTS[part]}
-${body[part]}`;
+${body[part]}`);
 }
 
 /** `field` = what the field researcher found on the web: the brief is then checked against it, and its section 6 starts from it. */
 export function researchPrompt(job: VideoJob, field?: string): string {
-  return `RESEARCH: You are the research desk of a Vietnamese-language channel (YouTube + Facebook) that explains knowledge.
+  return withSetting(job, withLanguage(job, `RESEARCH: You are the research desk of a Vietnamese-language channel (YouTube + Facebook) that explains knowledge.
 Topic: ${job.topic}
 Format: ${lengthOf(job)}
 ${job.notes ? `Notes from the channel owner: ${job.notes}\n` : ""}${briefControls(job, "research")}
@@ -231,11 +290,11 @@ ${field ? `--- Field research: Gemini searched the web for this video ---\n${fie
 3. Common misconceptions worth correcting.
 4. One simple analogy or example that makes the core idea click.
 5. What NOT to say: claims that would be misleading or unsafe.
-6. What it looks like in real life: the 3–6 things this video will have to show. For each, what a person standing in front of it in Vietnam sees — its shape and size next to something familiar, its parts and where each sits, what it is made of and its usual colours, the place it is normally found and how it is held or used — and the one thing pictures of it usually get wrong. ${field ? 'Start from the field research\'s "NGOÀI ĐỜI TRÔNG RA SAO" and judge it: keep what holds, correct what you know to be wrong (mark each correction "Claude sửa: …" with the reason), and drop what does not fit this video. ' : ""}Plain description, no comparisons to other things; say "không chắc" for a detail you are not sure of. The pictures are drawn from this section, so a wrong detail here becomes a wrong picture.`;
+6. What it looks like in real life: the 3–6 things this video will have to show. For each, what a person standing in front of it in Vietnam sees — its shape and size next to something familiar, its parts and where each sits, what it is made of and its usual colours, the place it is normally found and how it is held or used — and the one thing pictures of it usually get wrong. ${field ? 'Start from the field research\'s "NGOÀI ĐỜI TRÔNG RA SAO" and judge it: keep what holds, correct what you know to be wrong (mark each correction "Claude sửa: …" with the reason), and drop what does not fit this video. ' : ""}Plain description, no comparisons to other things; say "không chắc" for a detail you are not sure of. The pictures are drawn from this section, so a wrong detail here becomes a wrong picture.`));
 }
 
 export function outlinePrompt(job: VideoJob, series: Series, previous: { episode: number; summary: string }[]): string {
-  return `OUTLINE: You are the writers' room of an original Vietnamese AI-animated series.
+  return withLanguage(job, `OUTLINE: You are the writers' room of an original Vietnamese AI-animated series.
 --- Series bible ---
 ${bibleText(series)}
 --- Previous episodes ---
@@ -246,7 +305,7 @@ Format: ${lengthOf(job)}
 ${job.notes ? `Notes from the owner: ${job.notes}\n` : ""}
 Write the outline in Vietnamese, plain text, no preamble: a one-line logline; 4–8 beats (who is in each, what changes); the emotional turn; the hook that makes viewers want the next episode.
 Keep every character consistent with the bible and with what already happened.
-- ${SAFETY}`;
+- ${SAFETY}`);
 }
 
 export function scriptPrompt(opts: {
@@ -292,13 +351,13 @@ ${diagrams ? `  "diagram": drawn by code as motion graphics. For what a camera c
     : job.feedback.length
       ? `\n--- Owner's requests (every one must be done) ---\n${job.feedback.map((f) => `- ${f}`).join("\n")}\n`
       : "";
-  return `VIDEO SCRIPT: Write the final script of one ${series ? `episode (episode ${job.episode}) of an original series` : "explainer video"} for a Vietnamese channel on YouTube and Facebook.
+  const prompt = withLanguage(job, `VIDEO SCRIPT: Write the final script of one ${series ? `episode (episode ${job.episode}) of an original series` : "explainer video"} for a Vietnamese channel on YouTube and Facebook.
 ${series ? `--- Series bible ---\n${bibleText(series)}\n` : ""}--- ${series ? "Episode outline" : "Research brief"} ---
 ${brief}
 ${job.notes ? `--- Notes from the owner ---\n${job.notes}\n` : ""}${series ? "" : briefControls(job, "script")}${film ? `--- The film (drawn entirely in code, no photographs) ---\nStyle: ${film.name}\n${film.idea ? `Visual direction agreed for it: ${film.idea}\n` : ""}` : ""}${revision}${opts.extra ? `\n${opts.extra}\n` : ""}
 Rules:
 - Length: ${lengthOf(job)}.
-- Every spoken line, title, description, tags, thumbnailText, onScreenText and summary in natural spoken Vietnamese. Only "visual" is in English.
+${langOf(job) === "en" ? `- Every spoken line, title, description, tags, thumbnailText and onScreenText in natural spoken English.${series ? ' "summary" is in Vietnamese.' : ""}` : `- Every spoken line, title, description, tags, thumbnailText, onScreenText and summary in natural spoken Vietnamese. Only "visual" is in English.`}
 ${series ? '- The first scene opens on the concrete question or conflict within 3 seconds — no greeting, no "xin chào các bạn".' : `${HOOK_RULE}\n${SPOKEN_RULES}`}
 - speaker: ${speakers}.${series ? "" : " Every claim must come from the research brief; say plainly when something is uncertain."}
 ${BREATH_RULE}
@@ -311,20 +370,22 @@ ${film ? ONE_BEAT_RULE : `${ONE_SUBJECT_RULE}${series ? "" : COMPARE_EXCEPTION}`
 ${series ? '- summary: 2–4 sentences of what happened in this episode, for continuity.\n' : `- music, in English: the mood and 2–3 instruments of an instrumental background bed, at most 20 words (e.g. "curious and light, soft piano, pizzicato strings, gentle pulse"). ${job.musicMood ? `The owner wants this music: "${job.musicMood}" — write exactly that, in English, adding only instruments if none are named.` : "Fit it to the topic and the audience."}\n`}- ${SAFETY}
 
 Answer with exactly one \`\`\`json block and nothing else:
-{"title": "...", "description": "...", "tags": ["..."], "thumbnailText": "...",${series ? ' "summary": "...",' : ' "music": "...",'} "scenes": [{"lines": [{"speaker": "narrator", "text": "..."}],${series ? "" : shotSchema ? ' "kind": "example", "shotType": "still", "triggerWord": "...", "realityAnchor": {"truth": "...", "setting": "..."}, "callout": {"what": "...", "kind": "ring", "label": "..."},' : film ? ' "kind": "concept", "triggerWord": "...",' : ' "kind": "concept",'} "visual": "...", "onScreenText": "..."}]}`;
+{"title": "...", "description": "...", "tags": ["..."], "thumbnailText": "...",${series ? ' "summary": "...",' : ' "music": "...",'} "scenes": [{"lines": [{"speaker": "narrator", "text": "..."}],${series ? "" : shotSchema ? ' "kind": "example", "shotType": "still", "triggerWord": "...", "realityAnchor": {"truth": "...", "setting": "..."}, "callout": {"what": "...", "kind": "ring", "label": "..."},' : film ? ' "kind": "concept", "triggerWord": "...",' : ' "kind": "concept",'} "visual": "...", "onScreenText": "..."}]}`);
+  // A series has its own world (the bible); an explainer takes place where its viewers live.
+  return series ? prompt : withSetting(job, prompt);
 }
 
-export function biblePrompt(input: { premise: string; genre: string; style?: string; voices: string[] }): string {
+export function biblePrompt(input: { premise: string; genre: string; style?: string; voices: string[]; language?: Language }): string {
   return `SERIES BIBLE: Create the bible of an original Vietnamese AI-animated series.
 Premise from the owner: ${input.premise}
 Genre: ${input.genre}
 ${input.style ? `Visual style wanted: ${input.style}\n` : ""}Available voices (name — gender): ${input.voices.join("; ")}
 
 Rules:
-- 2–5 main characters with Vietnamese names. "look" in English, precise and stable enough to draw the same person in every episode: age, face, hair, build, signature clothes and colours.
+- 2–5 main characters with ${langOf(input) === "en" ? "names that fit the premise and are easy to say in English" : "Vietnamese names"}. "look" in English, precise and stable enough to draw the same person in every episode: age, face, hair, build, signature clothes and colours.
 - personality in Vietnamese, one sentence. voice: one name from the list that fits the character's gender and age; give different characters different voices where possible.
 - style in English: one art style for every frame (e.g. "2D anime, soft cel shading, warm muted palette"). Pick a style a still-image model draws consistently.
-- title in Vietnamese, at most 40 characters.
+- title in ${langOf(input) === "en" ? "English" : "Vietnamese"}, at most 40 characters.
 - ${SAFETY}
 
 Answer with exactly one \`\`\`json block:

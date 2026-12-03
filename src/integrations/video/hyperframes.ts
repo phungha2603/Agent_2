@@ -3,7 +3,8 @@ import { access, mkdir } from "node:fs/promises";
 import path from "node:path";
 import type { Agent } from "../../types.js";
 import type { PromptLibrary } from "./promptLibrary.js";
-import type { SceneKind, VideoFormat } from "./types.js";
+import type { Language, SceneKind, VideoFormat } from "./types.js";
+import { withLanguage } from "./script.js";
 
 /**
  * Compare / process scenes as motion graphics built with HyperFrames
@@ -21,6 +22,8 @@ import type { SceneKind, VideoFormat } from "./types.js";
 process.env.HYPERFRAMES_NO_TELEMETRY = "1";
 
 export interface HyperframesScene {
+  /** Absent = Vietnamese labels. */
+  language?: Language;
   scene: number;
   seconds: number;
   format: VideoFormat;
@@ -69,7 +72,7 @@ export function hyperframesScenePrompt(s: HyperframesScene, o: HyperframesOpts &
   const [w, h] = SIZE[s.format];
   const ideas = o.library?.pick(`${s.kind} ${s.kind === "compare" ? "comparison versus side by side chart bars" : "steps process flow diagram sequence pipeline"} ${s.visual ?? ""} explainer`, 4) ?? [];
   const blocks = o.repo ? path.join(o.repo, "registry", "blocks") : "";
-  return `HYPERFRAMES SCENE: Build scene ${s.scene} of a Vietnamese explainer video ("${s.videoTitle}") as a HyperFrames composition and render it to MP4. You work alone in this folder (already a HyperFrames project from \`hyperframes init\`); nobody answers questions.
+  return withLanguage(s, `HYPERFRAMES SCENE: Build scene ${s.scene} of a Vietnamese explainer video ("${s.videoTitle}") as a HyperFrames composition and render it to MP4. You work alone in this folder (already a HyperFrames project from \`hyperframes init\`); nobody answers questions.
 What the scene says (Vietnamese narration, recorded separately — your video has NO sound): "${s.narration}"
 Kind: ${s.kind === "compare" ? "a comparison (two or more things side by side, before/after, A vs B)" : s.kind === "process" ? "a process (steps in order, cause → effect)" : s.kind}.
 Label it: every axis, bar, box, arrow or shape that stands for something carries a short Vietnamese label of at most 3 words right on or beside it (e.g. "Nhiệt độ", "Lực phanh", "Phanh động cơ"), so nobody has to guess what a shape means. Take the words and numbers from the narration only — no invented figures, no sentences.${s.onScreenText ? ` Give the diagram the one-line title "${s.onScreenText}" at its top (our video draws no label over this scene).` : ""}
@@ -87,7 +90,7 @@ ${
   ideas.length
     ? `Ideas from a library of videos Claude wrote as code (adapt the idea, never the content). The full library (${o.library!.count} prompts) is ${o.library!.file} — Grep it if you want more.\n${ideas.map((p) => `- [${p.category}] ${p.prompt.replace(/\s+/g, " ").slice(0, 420)}`).join("\n")}\n`
     : ""
-}Finish with one line: RENDERED: ${o.outFile}`;
+}Finish with one line: RENDERED: ${o.outFile}`);
 }
 
 const run = (bin: string, args: string[], cwd: string) =>

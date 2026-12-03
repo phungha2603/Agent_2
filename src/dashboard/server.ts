@@ -311,7 +311,7 @@ app.get("/api/video/lumreels/thumb/:id", route(async (req, res) => {
   res.send(Buffer.from(await r.arrayBuffer()));
 }));
 app.post("/api/video/voices", express.raw({ type: () => true, limit: "20mb" }), route(async (req, res) => {
-  ok(res, await video.addVoice(String(req.query.name ?? ""), req.body as Buffer, String(req.query.ext ?? "").toLowerCase()));
+  ok(res, await video.addVoice(String(req.query.name ?? ""), req.body as Buffer, String(req.query.ext ?? "").toLowerCase(), String(req.query.lang ?? "")));
 }));
 // A reference video for "make it feel like this one" (rea-video breaks it down when the job starts).
 app.post("/api/video/refs", express.raw({ type: () => true, limit: "400mb" }), route(async (req, res) => {
@@ -325,7 +325,7 @@ app.get(/^\/api\/video\/jobs\/([\w-]+)\/ai-look\/(.+)$/, (req, res) => {
 });
 app.post("/api/video/voices/remove", route(async (req, res) => ok(res, await video.removeVoice(String(req.body?.name ?? "")))));
 app.post("/api/video/voices/fx", route(async (req, res) => ok(res, { fx: await video.setVoiceFx(String(req.body?.name ?? ""), req.body ?? {}) })));
-app.get("/api/video/voices/preview", route(async (req, res) => res.sendFile(await video.previewVoice(String(req.query.name ?? "")))));
+app.get("/api/video/voices/preview", route(async (req, res) => res.sendFile(await video.previewVoice(String(req.query.name ?? ""), String(req.query.lang ?? "")))));
 app.get("/api/video/voices/clip", route(async (req, res) => res.sendFile(await video.voiceClip(String(req.query.name ?? "")))));
 app.get("/api/video/jobs/:id/script.txt", route(async (req, res) => {
   const { name, text } = video.scriptText(req.params.id);

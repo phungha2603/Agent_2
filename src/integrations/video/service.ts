@@ -1,6 +1,6 @@
 import { createHash } from "node:crypto";
 import { EventEmitter } from "node:events";
-import { access, copyFile, mkdir, open, readFile, readdir, rename, rm, writeFile } from "node:fs/promises";
+import { access, copyFile, mkdir, open, readFile, readdir, rename, rm, stat, writeFile } from "node:fs/promises";
 import path from "node:path";
 import type { Agent } from "../../types.js";
 import type { MuseAgent } from "../../agents/muse.js";
@@ -35,6 +35,7 @@ import { cutFlags, FIX_KINDS, fixedScenes, parseProposal, parseReview, proposePr
 import { renderHyperframesScene } from "./hyperframes.js";
 import { loadPromptLibrary, type PromptLibrary } from "./promptLibrary.js";
 import { FILM_REVIEW_ROUNDS, buildStyledFilm, filmReviewPrompt, fixStyledFilm, listStyles, parseFilmReview, reviewTimes, styleDebate, type FilmFrame, type FilmIssue, type FilmStyle, type StyledState } from "./styledFilm.js";
+import { langOf, type Language } from "./types.js";
 import type { Callout, Character, ClipFlag, RenderInput, SceneAsset, Script, Series, VideoDuration, VideoFormat, VideoJob, VideoStage } from "./types.js";
 
 /**
@@ -74,7 +75,11 @@ export interface VideoDeps {
   tts: TtsProvider;
   renderer: Renderer;
   publisher: Publisher;
+  /** Where English videos are posted: their own channel and page. Unset = they are not posted from here. */
+  publisherEn?: Publisher;
   defaultVoice: string;
+  /** Voice of an English video when none is chosen. */
+  defaultVoiceEn?: string;
   defaultPrivacy?: "public" | "unlisted" | "private";
   /** Motion-graphics explainers through a local LumReels server (optional). */
   lumreels?: LumreelsClient;
@@ -187,6 +192,15 @@ const MOOD: Record<"general" | "student" | "expert", string> = {
   student: "bright and upbeat, plucked strings, light percussion, steady groove",
   expert: "focused and minimal, soft synth pads, subtle electronic pulse",
 };
+const NO_PUBLISHER: Publisher = {
+  youtubeReady: false,
+  facebookReady: false,
+  youtube: async () => Promise.reject(new Error("Chưa nối kênh YouTube tiếng Anh.")),
+  facebook: async () => Promise.reject(new Error("Chưa nối trang Facebook tiếng Anh.")),
+  youtubeViews: async () => undefined,
+  facebookViews: async () => undefined,
+};
+const PREVIEW_TEXT_EN = "Hello, this is a sample of this voice. Every video read with it will use this speed and pitch.";
 const PREVIEW_TEXT = "Xin chào, đây là giọng đọc thử. Tốc độ và cao độ này sẽ dùng cho mọi video đọc bằng giọng này.";
 const MAX_DEBATE = 60;
 const MAX_PROGRESS = 200;
@@ -584,6 +598,9 @@ export class VideoService extends EventEmitter {
         facebook: this.deps.publisher.facebookReady,
         defaultPrivacy: this.deps.defaultPrivacy ?? "private",
         defaultVoice: this.deps.defaultVoice,
+        publishEn: { youtube: Boolean(this.deps.publisherEn?.youtubeReady), facebook: Boolean(this.deps.publisherEn?.facebookReady) },
+        defaultVoiceEn: this.defaultVoiceOf("en"),
+        english: this.englishReady(),
         lumreels: Boolean(this.deps.lumreels),
         collab: this.collabReady(),
         hyperframes: this.hyperframesReady(),
@@ -617,11 +634,22 @@ export class VideoService extends EventEmitter {
 
   /** The steps this video goes through: SEO only when it will run. */
   private flowOf(j: JobWithSource): VideoStage[] {
-    return FLOW[j.engine ?? "collab"].filter((st) => st !== "seo" || j.seo || j.stage === "seo" || this.publishReady());
+    return FLOW[j.engine ?? "collab"].filter((st) => st !== "seo" || j.seo || j.stage === "seo" || this.seoWanted(j));
   }
 
-  private publishReady(): boolean {
-    return this.deps.publisher.youtubeReady || this.deps.publisher.facebookReady;
+  private publishReady(job?: { language?: Language }): boolean {
+    const p = this.publisherOf(job);
+    return p.youtubeReady || p.facebookReady;
+  }
+
+  /** The publishing pack is written when there is somewhere to post — and always for an English video, whose channel may be connected later. */
+  private seoWanted(job?: { language?: Language }): boolean {
+    return this.publishReady(job) || langOf(job) === "en";
+  }
+
+  /** The channel and page of the video's language. */
+  private publisherOf(job?: { language?: Language }): Publisher {
+    return langOf(job) === "en" ? (this.deps.publisherEn ?? NO_PUBLISHER) : this.deps.publisher;
   }
 
   voices(): Promise<Voice[]> {
@@ -629,8 +657,9 @@ export class VideoService extends EventEmitter {
   }
 
   /** A cloned voice from a 3–8 s clip of someone who agreed to it — usually the owner's own voice. */
-  async addVoice(name: string, clip: Buffer, ext: string): Promise<void> {
+  async addVoice(name: string, clip: Buffer, ext: string, language?: string): Promise<void> {
     const tts = this.deps.tts;
+    const lang = this.parseLanguage(language);
     if (!tts.addVoice) throw new UserError("Chỉ VieNeu-TTS nhái được giọng (VIDEO_TTS=vieneu).");
     const clean = name.trim().normalize("NFC"); // VieNeu checks names with Python's \w, which rejects combining marks
     if (!/^[\p{L}\p{N}][\p{L}\p{N}\p{M}_ .-]{0,63}$/u.test(clean)) throw new UserError("Tên giọng: 1–64 chữ, số, dấu cách, '.', '-' hoặc '_'.");
@@ -638,7 +667,9 @@ export class VideoService extends EventEmitter {
     if (clip.length < 20_000) throw new UserError("File ghi âm quá ngắn — cần 3–8 giây nói rõ.");
     const existing = await tts.voices().catch(() => [] as Voice[]);
     if (existing.some((v) => v.name === clean && v.label !== "Giọng nhái")) throw new UserError(`"${clean}" trùng tên một giọng có sẵn.`);
-    await tts.addVoice(clean, clip, ext);
+    // One name, one voice: the name alone decides who reads a line. Replacing a clone goes through removing it, which is refused while a video still reads with it.
+    if (existing.some((v) => v.name === clean)) throw new UserError(`Đã có giọng nhái tên "${clean}" — xoá giọng đó trước (Cài đặt → Giọng đọc), hoặc đặt tên khác.`);
+    await tts.addVoice(clean, clip, ext, lang);
     this.emit("change");
   }
 
@@ -676,14 +707,18 @@ export class VideoService extends EventEmitter {
   }
 
   /** A short sample read with the voice and its current speed and pitch; cached per setting. */
-  async previewVoice(name: string): Promise<string> {
-    const voice = name.trim() || this.deps.defaultVoice;
+  async previewVoice(name: string, language?: string): Promise<string> {
+    // A named voice is sampled in the language it reads, whatever the page sent.
+    const lang = name.trim() ? ((await this.deps.tts.langOfVoice?.(name.trim())) ?? "vi") : this.parseLanguage(language);
+    const voice = name.trim() || this.defaultVoiceOf(lang);
     const fx = this.fxFor(voice);
     const dir = path.join(this.dataDir, "previews");
-    const file = path.join(dir, `preview-${hash(this.deps.tts.kind, voice, String(fx.speed), String(fx.pitch), String(fx.expr ?? ""))}.wav`);
+    const text = lang === "en" ? PREVIEW_TEXT_EN : PREVIEW_TEXT;
+    // The Vietnamese sample of a preset keeps its old file name.
+    const file = path.join(dir, `preview-${hash(this.deps.tts.kind, voice, String(fx.speed), String(fx.pitch), String(fx.expr ?? ""), ...(lang === "en" ? ["en"] : []), ...(await this.voiceStamp(voice)))}.wav`);
     if (!(await exists(file))) {
       await mkdir(dir, { recursive: true });
-      await this.deps.tts.synthesize(PREVIEW_TEXT, voice, file, { temperature: fx.expr });
+      await this.deps.tts.synthesize(text, voice, file, { temperature: fx.expr });
       await applyFx(file, fx, this.deps.ffmpeg);
     }
     return file;
@@ -697,19 +732,21 @@ export class VideoService extends EventEmitter {
 
   // ---------------- series ----------------
 
-  async createSeries(input: { premise?: string; genre?: string; style?: string; format?: string; duration?: string }): Promise<Series> {
+  async createSeries(input: { premise?: string; genre?: string; style?: string; format?: string; duration?: string; language?: string }): Promise<Series> {
+    const language = this.parseLanguage(input.language);
     const premise = (input.premise ?? "").trim();
     const genre = (input.genre ?? "").trim() || "phiêu lưu";
     if (premise.length < 20) throw new UserError("Mô tả ý tưởng phim ít nhất vài câu (từ 20 ký tự).");
     const format = parseFormat(input.format);
-    const voices = await this.voices().catch(() => [] as Voice[]);
+    const voices = (await this.voices().catch(() => [] as Voice[])).filter((v) => (v.lang ?? "vi") === language);
     const draft = this.deps.claude
-      ? await this.askJson(this.deps.claude, biblePrompt({ premise, genre, style: input.style?.trim(), voices: voices.map((v) => `${v.name} — ${v.gender}`) }), "Series bible", parseBible)
+      ? await this.askJson(this.deps.claude, biblePrompt({ language, premise, genre, style: input.style?.trim(), voices: voices.map((v) => `${v.name} — ${v.gender}`) }), "Series bible", parseBible)
       : mockWriter.bible(premise);
     const known = new Set(voices.map((v) => v.name));
     const pick = (v?: string) => (v && known.has(v) ? v : undefined);
     const series: Series = {
       id: `series-${Date.now()}`,
+      language: language === "en" ? "en" : undefined,
       title: draft.title || premise.slice(0, 40),
       premise,
       genre,
@@ -727,6 +764,9 @@ export class VideoService extends EventEmitter {
 
   async updateSeries(id: string, patch: Partial<Pick<Series, "title" | "premise" | "genre" | "style" | "format" | "duration" | "narratorVoice" | "characters">>): Promise<Series> {
     const s = this.needSeries(id);
+    // Before anything changes: every voice given must read the series' language.
+    const given = [patch.narratorVoice, ...(Array.isArray(patch.characters) ? patch.characters.map((c: Partial<Character>) => c?.voice) : [])];
+    for (const v of given) if (typeof v === "string") await this.checkVoice(v, langOf(s));
     if (patch.characters !== undefined) {
       if (!Array.isArray(patch.characters) || !patch.characters.length) throw new UserError("Phim cần ít nhất một nhân vật.");
       const names = new Set<string>();
@@ -805,9 +845,13 @@ export class VideoService extends EventEmitter {
     /** "all" = a Muse clip for every scene; default: only for scenes that must be seen moving. */
     clips?: string;
     style?: string;
+    language?: string;
   }): Promise<VideoJob> {
     const topic = (input.topic ?? "").trim();
     if (topic.length < 4) throw new UserError("Nhập chủ đề cần giải thích.");
+    const lang = this.parseLanguage(input.language);
+    const language = lang === "en" ? ("en" as const) : undefined;
+    await this.checkVoice(input.voice, lang);
     const sources = typeof input.sources === "string" ? input.sources.trim() : "";
     if (sources.length > MAX_SOURCES) throw new UserError(`Tài liệu tham khảo dài quá ${MAX_SOURCES.toLocaleString("vi-VN")} ký tự — dán phần liên quan nhất.`);
     const music = typeof input.music === "string" && input.music.trim() ? input.music.trim() : "auto";
@@ -825,6 +869,7 @@ export class VideoService extends EventEmitter {
     if (input.engine === "lumreels") {
       const lr = this.deps.lumreels;
       if (!lr) throw new UserError("LumReels chưa cấu hình (LUMREELS_DIR).");
+      if (language) throw new UserError("LumReels tự đọc bằng VieNeu nên chỉ làm video tiếng Việt — chọn AI phối hợp hoặc phim phong cách cho video tiếng Anh.");
       const tpl = (await lr.templates()).find((t) => t.id === String(input.templateId ?? "").padStart(3, "0"));
       if (!tpl) throw new UserError("Chọn một mẫu LumReels.");
       const voice = input.voice?.trim() || this.deps.defaultVoice;
@@ -856,6 +901,7 @@ export class VideoService extends EventEmitter {
         duration: parseDuration(input.duration, parseFormat(input.format)),
         notes: input.notes,
         voice: input.voice?.trim() || undefined,
+        language,
         engine: "styled",
         styled: style ? { slug: style.slug, name: style.name, by: "ceo" } : { slug: "", name: "", by: "ai" },
         collab: { scenes: [], debate: [] },
@@ -872,6 +918,7 @@ export class VideoService extends EventEmitter {
         duration: parseDuration(input.duration, parseFormat(input.format)),
         notes: input.notes,
         voice: input.voice?.trim() || undefined,
+        language,
         engine: "collab",
         collab: { scenes: [], debate: [] },
         ...controls,
@@ -893,6 +940,7 @@ export class VideoService extends EventEmitter {
       format: job.format,
       duration: job.duration,
       voice: job.voice,
+      language: job.language,
       engine: job.engine,
       templateId: job.lumreels?.templateId,
       model: job.lumreels?.model,
@@ -946,6 +994,7 @@ export class VideoService extends EventEmitter {
     return this.addJob({
       niche: "series",
       seriesId: s.id,
+      language: s.language,
       episode,
       topic: (input.topic ?? "").trim(),
       notes: input.notes,
@@ -1042,8 +1091,9 @@ export class VideoService extends EventEmitter {
     if (job.stage !== "final_review" && !again) throw new UserError("Chỉ đăng được video đã dựng xong và bạn đã xem.");
     const targets = { youtube: Boolean(opts.youtube) && !job.publish.youtube?.id, facebook: Boolean(opts.facebook) && !job.publish.facebook?.id };
     if (!targets.youtube && !targets.facebook) throw new UserError("Chọn ít nhất một nơi đăng chưa đăng.");
-    if (targets.youtube && !this.deps.publisher.youtubeReady) throw new UserError("YouTube chưa cấu hình.");
-    if (targets.facebook && !this.deps.publisher.facebookReady) throw new UserError("Facebook chưa cấu hình.");
+    const en = langOf(job) === "en";
+    if (targets.youtube && !this.publisherOf(job).youtubeReady) throw new UserError(en ? "Chưa nối kênh YouTube tiếng Anh: chạy npm run video:youtube-auth -- en." : "YouTube chưa cấu hình.");
+    if (targets.facebook && !this.publisherOf(job).facebookReady) throw new UserError(en ? "Chưa nối trang Facebook tiếng Anh (FACEBOOK_PAGE_ID_EN, FACEBOOK_PAGE_TOKEN_EN)." : "Facebook chưa cấu hình.");
     const privacy = opts.privacy === "public" || opts.privacy === "unlisted" || opts.privacy === "private" ? opts.privacy : (this.deps.defaultPrivacy ?? "private");
     const publishAt = scheduleTime(opts.publishAt, targets.facebook);
     (job as any).pendingPublish = { ...targets, privacy, publishAt };
@@ -1131,7 +1181,7 @@ export class VideoService extends EventEmitter {
       seo?.title ?? sc.title,
       "",
       seo?.description ?? sc.description,
-      seo?.keyPoints?.length ? `\n${keyPointsBlock(seo.keyPoints)}` : "",
+      seo?.keyPoints?.length ? `\n${keyPointsBlock(seo.keyPoints, langOf(job))}` : "",
       seo?.hashtags.length ? `\n${seo.hashtags.join(" ")}` : "",
       seo?.followUps?.length ? `\nGợi ý tập tiếp theo:\n${seo.followUps.map((t) => `- ${t}`).join("\n")}` : "",
       `\nTừ khoá: ${(seo?.tags ?? sc.tags).join(", ")}`,
@@ -1162,7 +1212,7 @@ export class VideoService extends EventEmitter {
 
   async refreshStats(id: string): Promise<void> {
     const job = this.needJob(id);
-    const p = this.deps.publisher;
+    const p = this.publisherOf(job);
     const yt = job.publish.youtube;
     const fb = job.publish.facebook;
     const errors: string[] = [];
@@ -1485,7 +1535,7 @@ export class VideoService extends EventEmitter {
     } else job.aiFix = undefined; // an analysis of an earlier render does not fit this one
     // A styled film is drawn in code: there is no AI picture for rea-video to find.
     if (job.engine !== "styled") void this.aiLookCheck(job);
-    if (this.publishReady()) return this.setStage(job, "seo", `${note} AI viết tiêu đề, mô tả, hashtag và ảnh bìa…`);
+    if (this.seoWanted(job)) return this.setStage(job, "seo", `${note} AI viết tiêu đề, mô tả, hashtag và ảnh bìa…`);
     this.setStage(job, "final_review", `${note} Chờ bạn xem và quyết định đăng.`);
     this.emit("finished", job);
   }
@@ -1510,14 +1560,17 @@ export class VideoService extends EventEmitter {
     const clips: Pcm[] = [];
     const gaps: number[] = [];
     const takeaway = (scene.onScreenText ?? "").toLowerCase().split(/\s+/).map((w) => w.replace(/[^\p{L}\p{N}%]/gu, "")).filter((w) => w.length >= 3);
+    const stamps = new Map<string, string[]>();
     for (const [k, line] of scene.lines.entries()) {
-      const voice = series ? this.voiceFor(line.speaker, series) : job.voice || this.deps.defaultVoice;
+      const voice = series ? this.voiceFor(line.speaker, series) : this.voiceOf(job);
+      if (!stamps.has(voice)) stamps.set(voice, await this.voiceStamp(voice));
+      const stamp = stamps.get(voice)!;
       const base = this.fxFor(voice);
       const lower = line.text.toLowerCase();
       const key = /\d/.test(line.text) || takeaway.some((w) => lower.includes(w));
       const fx = key ? { ...base, speed: Math.round(base.speed * KEY_LINE_SPEED * 1000) / 1000 } : base;
       // The plain voice keeps its old name, so lines read before speed/pitch existed are reused.
-      const name = `line-${isPlain(fx) && base.expr === undefined ? hash(this.deps.tts.kind, voice, line.text) : hash(this.deps.tts.kind, voice, line.text, String(fx.speed), String(fx.pitch), String(base.expr ?? ""))}.wav`;
+      const name = `line-${isPlain(fx) && base.expr === undefined ? hash(this.deps.tts.kind, voice, line.text, ...stamp) : hash(this.deps.tts.kind, voice, line.text, String(fx.speed), String(fx.pitch), String(base.expr ?? ""), ...stamp)}.wav`;
       const file = path.join(dir, name);
       if (!(await exists(file))) {
         const tmp = `${file}.part.wav`;
@@ -1534,7 +1587,8 @@ export class VideoService extends EventEmitter {
     const sceneAudio = { ...pcm, data: Buffer.concat([pcm.data, tail]) };
     const audio = `scene-${i + 1}-${hash(...clips.map((c) => String(c.data.length)), ...gaps.map(String), ...scene.lines.map((l) => l.text))}.wav`;
     await writeFile(path.join(dir, audio), encodeWav(sceneAudio));
-    const perChunk = job.format === "short" ? 5 : job.format === "square" ? 6 : 8;
+    // English words are longer: one fewer per chunk fills the same line.
+    const perChunk = (job.format === "short" ? 5 : job.format === "square" ? 6 : 8) - (langOf(job) === "en" ? 1 : 0);
     const captions = scene.lines.flatMap((l, k) => {
       const v = voicedRange(clips[k]);
       return captionChunks(l.text, starts[k] + v.start, Math.max(0.3, v.end - v.start), perChunk);
@@ -1641,7 +1695,7 @@ export class VideoService extends EventEmitter {
     const st = job.styled!;
     const style = (await this.filmStyles()).find((s) => s.slug === st.slug);
     if (!style) throw new Error(`Không còn phong cách "${st.name}" trong Lemo-Opuscar.`);
-    const brief = { lib: this.deps.styledFilm!.lib, style, project, script, format: job.format, seconds: at, idea: st.idea, notes: job.feedback, library: this.library, model: this.deps.styledFilm!.model };
+    const brief = { language: job.language, lib: this.deps.styledFilm!.lib, style, project, script, format: job.format, seconds: at, idea: st.idea, notes: job.feedback, library: this.library, model: this.deps.styledFilm!.model };
     const film = path.join(project, "film.mp4");
     const key = hash("film", style.slug, job.format, st.idea ?? "", at.toFixed(2), job.feedback.join("\n"), JSON.stringify(script.scenes.map((sc) => [sc.lines.map((l) => l.text), sc.visual, sc.onScreenText ?? "", sc.triggerWord ?? ""])));
     if (st.builtKey !== key || !(await exists(film))) {
@@ -1721,7 +1775,7 @@ export class VideoService extends EventEmitter {
       for (let k = 0; k < frames.length; k += 6) groups.push(frames.slice(k, k + 6));
       const found = await Promise.all(
         groups.map(async (group) => {
-          const prompt = filmReviewPrompt({ title: job.script!.title, style, format: job.format, idea: job.styled?.idea, frames: group, earlier });
+          const prompt = filmReviewPrompt({ language: job.language, title: job.script!.title, style, format: job.format, idea: job.styled?.idea, frames: group, earlier });
           const extra = { model, files: group.map((f) => f.file) };
           const res = await this.deps.strong!.ask(prompt, signal, undefined, extra);
           try {
@@ -1762,7 +1816,7 @@ export class VideoService extends EventEmitter {
       this.log(job, `Cảnh ${i + 1}: Claude dựng sơ đồ bằng HyperFrames (${sec} giây) — vài phút…`);
       await renderHyperframesScene(
         this.deps.claude!,
-        { scene: i + 1, seconds: sec, format: job.format, kind: scene.kind ?? "process", narration: scene.lines.map((l) => l.text).join(" "), onScreenText: scene.onScreenText, visual: scene.visual, videoTitle: job.script?.title ?? job.topic ?? "", note },
+        { language: job.language, scene: i + 1, seconds: sec, format: job.format, kind: scene.kind ?? "process", narration: scene.lines.map((l) => l.text).join(" "), onScreenText: scene.onScreenText, visual: scene.visual, videoTitle: job.script?.title ?? job.topic ?? "", note },
         path.join(dir, `hf-scene-${i + 1}`),
         path.join(dir, clip),
         { ...this.deps.hyperframes!, library: this.library },
@@ -2211,7 +2265,9 @@ export class VideoService extends EventEmitter {
     const mode = job.seoMode ?? "all";
     const back = job.seoBack ?? "final_review";
     if (mode !== "thumb") {
-      const platforms = [this.deps.publisher.youtubeReady && "YouTube", this.deps.publisher.facebookReady && "Facebook"].filter(Boolean) as string[];
+      const ready = [this.publisherOf(job).youtubeReady && "YouTube", this.publisherOf(job).facebookReady && "Facebook"].filter(Boolean) as string[];
+      // No channel connected yet (an English video): written for both, to post by hand or later.
+      const platforms = ready.length ? ready : ["YouTube", "Facebook"];
       const agent = this.deps.gemini ?? this.deps.claude;
       const name = agent === this.deps.gemini ? "Gemini" : "Claude";
       const what = { all: "tiêu đề, mô tả, 3 ý chính, hashtag, gợi ý tập tiếp", titles: "3 phương án tiêu đề", points: "3 ý chính", followups: "gợi ý tập tiếp theo" }[mode];
@@ -2231,7 +2287,7 @@ export class VideoService extends EventEmitter {
       if (signal.aborted) return;
       const merged = job.seo && mode !== "all" ? mergeSeo(job.seo, draft, mode) : draft;
       const series = job.seriesId ? this.series.find((x) => x.id === job.seriesId) : undefined;
-      const voicesUsed = series ? [...new Set(script.scenes.flatMap((sc) => sc.lines.map((l) => this.voiceFor(l.speaker, series))))] : [job.voice || this.deps.defaultVoice];
+      const voicesUsed = series ? [...new Set(script.scenes.flatMap((sc) => sc.lines.map((l) => this.voiceFor(l.speaker, series))))] : [this.voiceOf(job)];
       const cloned = (await this.voices().catch(() => [] as Voice[])).filter((v) => v.label === "Giọng nhái").map((v) => v.name);
       const checks = rightsChecks(job, { music: job.musicUsed ? job.musicCredit : undefined, clonedVoices: cloned, voicesUsed });
       job.seo = { ...merged, thumbnailText: merged.thumbnailText || script.thumbnailText, checks, by: mode === "all" ? by : (job.seo?.by ?? by), at: now() };
@@ -2298,12 +2354,12 @@ export class VideoService extends EventEmitter {
     if (!pending) throw new Error("Không rõ cần đăng lên đâu.");
     const video = path.join(this.jobDir(job.id), job.output!);
     const thumb = job.thumbnail ? path.join(this.jobDir(job.id), job.thumbnail) : undefined;
-    const meta = { script: publishText(job.script!, job.seo, job.musicCredit), niche: job.niche, privacy: pending.privacy, publishAt: pending.publishAt };
+    const meta = { script: publishText(job.script!, job.seo, job.musicCredit, langOf(job)), niche: job.niche, privacy: pending.privacy, publishAt: pending.publishAt, language: langOf(job) };
     const errors: string[] = [];
     if (pending.youtube && !job.publish.youtube?.id) {
       this.log(job, "Đang tải lên YouTube…");
       try {
-        job.publish.youtube = { ...(await this.deps.publisher.youtube(video, thumb, meta)), ...(meta.publishAt ? { scheduledAt: meta.publishAt } : {}) };
+        job.publish.youtube = { ...(await this.publisherOf(job).youtube(video, thumb, meta)), ...(meta.publishAt ? { scheduledAt: meta.publishAt } : {}) };
         this.log(job, `YouTube: ${job.publish.youtube.url}${job.publish.youtube.error ? ` (${job.publish.youtube.error})` : ""}`);
       } catch (e) {
         errors.push((e as Error).message);
@@ -2313,7 +2369,7 @@ export class VideoService extends EventEmitter {
     if (pending.facebook && !job.publish.facebook?.id) {
       this.log(job, "Đang tải lên Facebook…");
       try {
-        job.publish.facebook = { ...(await this.deps.publisher.facebook(video, meta)), ...(meta.publishAt ? { scheduledAt: meta.publishAt } : {}) };
+        job.publish.facebook = { ...(await this.publisherOf(job).facebook(video, meta)), ...(meta.publishAt ? { scheduledAt: meta.publishAt } : {}) };
         this.log(job, `Facebook: ${job.publish.facebook.url}`);
       } catch (e) {
         errors.push((e as Error).message);
@@ -3039,8 +3095,47 @@ export class VideoService extends EventEmitter {
   // ---------------- helpers ----------------
 
   private voiceFor(speaker: string, series?: Series): string {
-    if (!series || speaker === "narrator") return series?.narratorVoice || this.deps.defaultVoice;
-    return series.characters.find((c) => c.name === speaker)?.voice || this.deps.defaultVoice;
+    const fallback = this.defaultVoiceOf(langOf(series));
+    if (!series || speaker === "narrator") return series?.narratorVoice || fallback;
+    return series.characters.find((c) => c.name === speaker)?.voice || fallback;
+  }
+
+  /**
+   * Which recording a cloned voice is: a voice removed and added again under
+   * the same name is another voice, and what the old one read (samples, lines
+   * of a video) must not be played as the new one. Empty for a preset.
+   */
+  private async voiceStamp(voice: string): Promise<string[]> {
+    const clip = await this.deps.tts.clipPath?.(voice).catch(() => undefined);
+    const st = clip ? await stat(clip).catch(() => null) : null;
+    return st ? [`clip:${st.size}:${Math.round(st.mtimeMs)}`] : [];
+  }
+
+  private englishReady(): boolean {
+    return Boolean(this.deps.tts.langs?.().includes("en"));
+  }
+
+  private defaultVoiceOf(lang: Language): string {
+    return lang === "en" ? this.deps.defaultVoiceEn || "af_heart" : this.deps.defaultVoice;
+  }
+
+  /** The voice that reads an explainer. */
+  private voiceOf(job: JobWithSource): string {
+    return job.voice || this.defaultVoiceOf(langOf(job));
+  }
+
+  private parseLanguage(raw?: string): Language {
+    if (raw !== "en") return "vi";
+    if (!this.englishReady()) throw new UserError("Giọng tiếng Anh chưa bật (VIDEO_TTS_EN=mlx trong .env, cần uv và máy Apple Silicon).");
+    return "en";
+  }
+
+  /** A chosen voice must read the video's language: a Vietnamese voice reading English is not understandable. */
+  private async checkVoice(name: string | undefined, lang: Language): Promise<void> {
+    const voice = name?.trim();
+    if (!voice) return;
+    const reads = (await this.deps.tts.langOfVoice?.(voice)) ?? "vi";
+    if (reads !== lang) throw new UserError(`Giọng "${voice}" đọc ${reads === "en" ? "tiếng Anh" : "tiếng Việt"}, video này là ${lang === "en" ? "tiếng Anh" : "tiếng Việt"} — chọn giọng khác.`);
   }
 
   private previousEpisodes(seriesId: string, before: number): { episode: number; summary: string }[] {
@@ -3211,6 +3306,6 @@ function parseFormat(v: string | undefined): VideoFormat {
 
 /** Unset = what the frame used to mean: vertical about a minute, horizontal several minutes. */
 function parseDuration(v: string | undefined, format: VideoFormat): VideoDuration {
-  if (v === "30s" || v === "60s" || v === "3-5m") return v;
+  if (v === "30s" || v === "60s" || v === "1-2m" || v === "2-3m" || v === "3-5m") return v;
   return format === "long" ? "3-5m" : "60s";
 }

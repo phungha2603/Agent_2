@@ -12,15 +12,23 @@ export interface Voice {
   gender: string;
   /** e.g. "Nam · Bắc · Phong cách kể chuyện"; "Giọng nhái" for a cloned voice. */
   label?: string;
+  /** The language it reads; absent = Vietnamese. */
+  lang?: VoiceLang;
 }
 
+export type VoiceLang = "vi" | "en";
+
 export interface TtsProvider {
-  readonly kind: "vieneu" | "mock";
+  readonly kind: "vieneu" | "mock" | "english";
   /** Synthesises one line to a WAV file (LINEAR16). */
   synthesize(text: string, voice: string, outPath: string, opts?: { temperature?: number }): Promise<void>;
   voices(): Promise<Voice[]>;
-  /** Registers a cloned voice from a 3–8 s reference clip (VieNeu only). */
-  addVoice?(name: string, clip: Buffer, ext: string): Promise<void>;
+  /** Registers a cloned voice from a 3–8 s reference clip, for the language it will read. */
+  addVoice?(name: string, clip: Buffer, ext: string, lang?: VoiceLang): Promise<void>;
+  /** The languages it can read (absent = Vietnamese only). */
+  langs?(): VoiceLang[];
+  /** The language a voice reads, without asking a server for its list. */
+  langOfVoice?(voice: string): Promise<VoiceLang>;
   /** Forgets a cloned voice: its clip is deleted; the server drops it on its next restart. */
   removeVoice?(name: string): Promise<void>;
   /** The uploaded clip of a cloned voice. */

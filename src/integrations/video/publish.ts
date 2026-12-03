@@ -12,6 +12,8 @@ export interface PublishMeta {
   script: Script;
   niche: Niche;
   privacy: "public" | "unlisted" | "private";
+  /** The language the video speaks (default Vietnamese). */
+  language?: "vi" | "en";
   /** Go public at this time (ISO) instead of now: uploaded private (YouTube) or unpublished (Facebook) until then. */
   publishAt?: string;
 }
@@ -56,8 +58,8 @@ export function youtubeMetadata(meta: PublishMeta) {
       description: meta.script.description,
       tags: meta.script.tags,
       categoryId: CATEGORY[meta.niche],
-      defaultLanguage: "vi",
-      defaultAudioLanguage: "vi",
+      defaultLanguage: meta.language ?? "vi",
+      defaultAudioLanguage: meta.language ?? "vi",
     },
     status: {
       // A scheduled video must be uploaded private; YouTube makes it public at publishAt.

@@ -5,7 +5,11 @@ export type Niche = "explainer" | "series";
 /** The frame: short = vertical 9:16, long = horizontal 16:9, square = 1:1. (The names predate the separate length.) */
 export type VideoFormat = "short" | "long" | "square";
 /** Target length, chosen apart from the frame. "6-8m" only for jobs made before the two were split. */
-export type VideoDuration = "30s" | "60s" | "3-5m" | "6-8m";
+export type VideoDuration = "30s" | "60s" | "1-2m" | "2-3m" | "3-5m" | "6-8m";
+
+/** The language the video speaks and shows; the working papers the owner reads stay Vietnamese. */
+export type Language = "vi" | "en";
+export const langOf = (x?: { language?: Language } | null): Language => (x?.language === "en" ? "en" : "vi");
 
 export type VideoStage =
   | "researching" // Gemini: research brief (explainer) or episode outline (series)
@@ -98,6 +102,8 @@ export interface Character {
 
 export interface Series {
   id: string;
+  /** Absent = Vietnamese. Fixed when the series is made: its voices belong to it. */
+  language?: Language;
   title: string;
   premise: string;
   genre: string;
@@ -231,6 +237,8 @@ export interface SeoPack {
 export interface VideoJob {
   id: string;
   niche: Niche;
+  /** Absent = Vietnamese (every video made before the choice existed). */
+  language?: Language;
   format: VideoFormat;
   duration?: VideoDuration;
   /** Explainer: the topic. Series: what this episode should be about (may be empty: continue the story). */

@@ -1,6 +1,6 @@
 import { AUDIENCE } from "./brief.js";
-import { extractJson, lengthOf } from "./script.js";
-import type { Script, SeoPack, VideoJob } from "./types.js";
+import { extractJson, lengthOf, withLanguage } from "./script.js";
+import type { Language, Script, SeoPack, VideoJob } from "./types.js";
 
 /**
  * The publishing pack written after the render (automatically once YouTube
@@ -16,7 +16,7 @@ export type SeoDraft = Omit<SeoPack, "checks" | "by" | "at">;
 export type SeoPart = "all" | "titles" | "points" | "followups";
 
 export function seoPrompt(job: VideoJob, script: Script, platforms: string[]): string {
-  return `SEO: You write the publishing pack of a finished Vietnamese explainer video for ${platforms.join(" and ")}. The channel's credibility matters more than one click.
+  return withLanguage(job, `SEO: You write the publishing pack of a finished Vietnamese explainer video for ${platforms.join(" and ")}. The channel's credibility matters more than one click.
 Topic: ${job.topic || script.title}
 Video: ${lengthOf(job)}
 ${job.audience ? `Audience: ${AUDIENCE[job.audience].rule}\n` : ""}--- Script ---
@@ -34,7 +34,7 @@ Write in natural Vietnamese (with diacritics), honest to what the video actually
 - thumbnailText: 2–5 words that make the picture intriguing; not a title again.
 - Never name a brand, a celebrity, a film or a song unless the script itself is about it; no claims the script does not make.
 Answer with exactly one \`\`\`json block:
-{"titles": ["...", "...", "..."], "description": "...", "keyPoints": ["...", "...", "..."], "followUps": ["..."], "hashtags": ["#..."], "tags": ["..."], "thumbnailText": "..."}`;
+{"titles": ["...", "...", "..."], "description": "...", "keyPoints": ["...", "...", "..."], "followUps": ["..."], "hashtags": ["#..."], "tags": ["..."], "thumbnailText": "..."}`);
 }
 
 const str = (v: unknown) => (typeof v === "string" ? v.trim() : "");
@@ -46,7 +46,7 @@ const list = (v: unknown, max: number, len: number) =>
     .slice(0, max);
 
 /** Words that cost an explainer channel its credibility. */
-const BAIT = ["sốc", "kinh hoàng", "không thể tin", "chấn động", "sự thật bị che giấu", "bí mật động trời", "ai cũng phải", "100% sự thật", "rùng mình", "cực sốc"];
+const BAIT = ["sốc", "kinh hoàng", "không thể tin", "chấn động", "sự thật bị che giấu", "bí mật động trời", "ai cũng phải", "100% sự thật", "rùng mình", "cực sốc", "shocking", "you won't believe", "mind-blowing", "insane", "the truth they", "jaw-dropping", "gone wrong"];
 
 /** What is over the top in a title, in Vietnamese; empty = fine. */
 export function clickbaitIssues(title: string): string[] {
@@ -153,19 +153,19 @@ function musicCheck(m: MusicCredit): { ok: boolean; text: string } {
 }
 
 /** A courtesy credit line for music someone else made (CC0 needs none, but it is fair to give). */
-export const musicCreditLine = (m?: MusicCredit) => (m?.source === "openverse" ? `Nhạc nền: "${m.title ?? "không tên"}"${m.creator ? ` — ${m.creator}` : ""} (${m.license}${m.url ? `, ${m.url}` : ""})` : "");
+export const musicCreditLine = (m?: MusicCredit, lang: Language = "vi") => (m?.source === "openverse" ? `${lang === "en" ? "Music" : "Nhạc nền"}: "${m.title ?? (lang === "en" ? "untitled" : "không tên")}"${m.creator ? ` — ${m.creator}` : ""} (${m.license}${m.url ? `, ${m.url}` : ""})` : "");
 
 /** The three key points as a block for a description or a post. */
-export const keyPointsBlock = (points: string[] = []) => (points.length ? `Ý chính:\n${points.map((p) => `• ${p}`).join("\n")}` : "");
+export const keyPointsBlock = (points: string[] = [], lang: Language = "vi") => (points.length ? `${lang === "en" ? "Key points" : "Ý chính"}:\n${points.map((p) => `• ${p}`).join("\n")}` : "");
 
 /** Title, description and keywords to upload: the SEO pack when there is one, else the script's own. */
-export function publishText(script: Script, seo?: SeoPack, music?: MusicCredit): Script {
-  const credit = musicCreditLine(music);
+export function publishText(script: Script, seo?: SeoPack, music?: MusicCredit, lang: Language = "vi"): Script {
+  const credit = musicCreditLine(music, lang);
   if (!seo) return credit ? { ...script, description: `${script.description}\n\n${credit}` } : script;
   return {
     ...script,
     title: seo.title,
-    description: [seo.description, keyPointsBlock(seo.keyPoints), credit, seo.hashtags.join(" ")].filter(Boolean).join("\n\n"),
+    description: [seo.description, keyPointsBlock(seo.keyPoints, lang), credit, seo.hashtags.join(" ")].filter(Boolean).join("\n\n"),
     tags: seo.tags.length ? seo.tags : script.tags,
   };
 }
