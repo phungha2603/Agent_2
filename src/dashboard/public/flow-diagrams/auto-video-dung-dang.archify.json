@@ -11,7 +11,7 @@
       "url": "https://github.com/phungha2603/Agent_2.git",
       "provider": "github",
       "link_mode": "local-only",
-      "revision": "67e86e59a2b52f9890021714f68ac77a982fe659"
+      "revision": "1d6dfbfaef23ddfb11541e3f48b926334a19aa7c"
     },
     "translations": {
       "page.title": "{title}",
@@ -243,12 +243,12 @@
         },
         {
           "path": "src/integrations/video/service.ts",
-          "line": 2838,
+          "line": 2841,
           "label": "wantsClip"
         },
         {
           "path": "src/integrations/video/service.ts",
-          "line": 2923,
+          "line": 2926,
           "label": "clipStart"
         }
       ]
@@ -268,12 +268,12 @@
         },
         {
           "path": "src/integrations/video/service.ts",
-          "line": 2824,
+          "line": 2827,
           "label": "keepCallouts"
         },
         {
           "path": "src/integrations/video/service.ts",
-          "line": 2854,
+          "line": 2857,
           "label": "locateMarks"
         }
       ]
@@ -353,7 +353,7 @@
       "sources": [
         {
           "path": "src/integrations/video/service.ts",
-          "line": 2892,
+          "line": 2895,
           "label": "watchClip"
         },
         {
