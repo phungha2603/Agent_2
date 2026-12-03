@@ -4,6 +4,7 @@ import express, { type NextFunction, type Request, type Response } from "express
 import { Company, isUserError, UserError } from "../orchestrator/scheduler.js";
 import { buildAgents, buildPipelineConfig, buildProjectConfigSnapshot, buildSchedulerSettings, buildVideoDeps } from "../config.js";
 import { createMacNotifier } from "./notify.js";
+import { createTelegramNotifier } from "./telegram.js";
 import { createGithubOps } from "../verify/gitProject.js";
 import { ContentSeoService } from "../integrations/contentSeo.js";
 import { VideoService } from "../integrations/video/service.js";
@@ -29,6 +30,7 @@ if (!isLoopback(HOST) && !(AUTH_USER && AUTH_PASSWORD)) {
 const SUMMARY_DEBOUNCE_MS = 400;
 
 const notifier = createMacNotifier();
+const phone = createTelegramNotifier();
 
 // One set of agents for the whole process: in particular one Muse MCP
 // server, so there's only ever one Chrome on the Muse profile.
@@ -158,9 +160,11 @@ company.on("lessons", debounced(SLOT_DEBOUNCE_MS, async () => broadcast("lessons
 contentSeo?.on("change", debounced(300, () => broadcast("contentseo", contentSeo.snapshot())));
 video.on("change", debounced(300, () => broadcast("video", video.snapshot())));
 video.on("finished", (job) => {
-  const what: Record<string, string> = { script_review: "Kịch bản chờ duyệt", final_review: "Video chờ xem", published: "Đã đăng", failed: "Lỗi" };
+  const what: Record<string, string> = { script_review: "Kịch bản chờ duyệt", image_review: "Ảnh chờ duyệt", final_review: "Video chờ xem", published: "Đã đăng", failed: "Lỗi" };
   const title = job.script?.title ?? job.topic ?? "";
-  if (what[job.stage]) notifier?.(`Auto Video · ${what[job.stage]}`, job.stage === "failed" && job.error ? `${title} — ${job.error.slice(0, 140)}` : title);
+  if (!what[job.stage]) return;
+  notifier?.(`Auto Video · ${what[job.stage]}`, job.stage === "failed" && job.error ? `${title} — ${job.error.slice(0, 140)}` : title);
+  phone?.(`Auto Video · ${what[job.stage]}`, job.stage === "failed" && job.error ? `${title}\n${job.error}` : title, `/video?job=${encodeURIComponent(job.id)}`);
 });
 contentSeo?.on("finished", (run) => {
   const what = { done: "Xong", partial: "Xong một phần", quota: "Dừng vì hết quota Gemini", failed: "Lỗi", stopped: "Đã dừng", running: "" }[run.status as string] ?? run.status;

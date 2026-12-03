@@ -1879,3 +1879,38 @@ h2.panel-title, .vid-rv-head h2 { font-size: 16px; font-weight: 500; }
 /* Icon-only buttons (remove, move up) and the arrow between flow columns: the icon sits alone, so no gap after it. */
 .directive .x .ico, .focus-chip .x .ico, .mini .ico, .flow-arrow .ico { margin-inline-end: 0; }
 .directive .x .ico, .focus-chip .x .ico, .mini .ico { width: 12px; height: 12px; vertical-align: -1px; }
+
+/* ---------- Phone pass: Auto Video on a phone (approving away from the desk) ---------- */
+@media (max-width: 720px) {
+  /* iOS zooms the page when a focused field's text is under 16px. */
+  #view-video input, #view-video select, #view-video textarea,
+  .vid-review input, .vid-review select, .vid-review textarea,
+  .vid-settings input, .vid-settings select, .vid-settings textarea { font-size: 16px; }
+  #view-video .btn, #view-video .filter, .vid-review .btn, .vid-settings .btn,
+  .vid-review summary, .vid-review [data-action="vid-seek"] { min-height: 40px; }
+  .vid-review input[type="checkbox"], .vid-review input[type="radio"] { width: 20px; height: 20px; }
+  .vid-models { overflow-x: auto; }
+  .vid-todo-item { grid-template-columns: minmax(0, 1fr) auto; }
+  .vid-todo-item .qstate { grid-column: 1 / -1; }
+
+  .vid-review { inset: 0; border: 0; border-radius: 0; padding-top: env(safe-area-inset-top); }
+  .vid-rv-head { flex-wrap: wrap; gap: 4px 8px; padding: 8px 12px; }
+  .vid-rv-head h2 { order: 3; flex: 1 1 100%; white-space: normal; }
+  .vid-rv-head > .muted { order: 4; }
+  .vid-rv-head .vid-rv-left { order: 5; margin-left: auto; }
+  .vid-rv-head .btn-square { margin-left: auto; min-width: 40px; }
+  .vid-rv-head .vid-rv-left + .btn-square { margin-left: 8px; }
+  .vid-rv-body { padding: 12px; }
+  .vid-rv-grid, .vid-rv-grid.final.short, .vid-rv-grid.final.square, .vid-rv-grid.final.long { grid-template-columns: minmax(0, 1fr); gap: 12px; }
+  .vid-rv-grid.final.long .vid-rv-main, .vid-rv-grid.final.long .vid-rv-side { grid-column: auto; grid-row: auto; }
+  .vid-rv-side, .vid-rv-player { position: static; min-width: 0; }
+  .vid-rv-player video { max-height: 62vh; }
+  .vid-rv-side .btn { white-space: normal; text-align: left; }
+  .vid-rv-body .vid-imgs { grid-template-columns: minmax(0, 1fr); }
+  .vid-rv-body .vid-imgs.short { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .vid-rv-scene { padding: 10px 12px; }
+  .vid-rv-foot { flex-wrap: wrap; padding: 8px 12px calc(8px + env(safe-area-inset-bottom)); }
+  .vid-rv-foot .btn { min-height: 44px; flex: 1 1 auto; justify-content: center; }
+  .vid-rv-foot .btn-primary { flex: 1 1 100%; }
+  .vid-rv-foot .vid-rv-keys, .vid-rv-foot .vid-rv-spacer, .vid-rv-foot kbd { display: none; }
+}

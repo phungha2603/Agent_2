@@ -79,6 +79,22 @@ async function loadVideo() {
   state.video = snap;
   if (voices) state.videoVoices = voices;
   renderVideo();
+  openLinkedJob();
+}
+
+/** A link from a phone notification (/video?job=<id>) opens that video: its review screen when it waits for one, its card otherwise. Once per page load. */
+function openLinkedJob() {
+  const id = new URLSearchParams(location.search).get("job");
+  if (!id) return;
+  history.replaceState(null, "", location.pathname);
+  const job = state.video?.jobs.find((j) => j.id === id);
+  if (!job) return toast("Video trong đường dẫn không còn.");
+  if (VID_REVIEWABLE.includes(job.stage)) return openReview(id);
+  const c = document.querySelector(`[data-vjob="${CSS.escape(id)}"]`);
+  if (!c) return;
+  c.dataset.open = "1";
+  c.classList.add("open");
+  c.scrollIntoView({ block: "start" });
 }
 
 /** Forms are drawn once; series and job cards redraw only when their own data changed, keeping what you typed. */
