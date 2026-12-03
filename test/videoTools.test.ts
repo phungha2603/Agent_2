@@ -313,15 +313,16 @@ describe("video tools in the pipeline", () => {
     let builds = 0;
     let fixed: any;
     let fixes = 0;
+    let rejectReview = false;
     const museOpts: any[] = [];
     const claude: Agent = {
       role: "claude",
       async send(p, _c, o: any) {
         prompts.push(p);
-        const say = (content: string) => ({ role: "claude" as const, content });
+        const say = (content: string) => ({ role: "claude" as const, content, ...(o?.wantUsage ? { usage: { input: 10, output: 20, cacheRead: 100, cacheWrite: 5, turns: 2 } } : {}) });
         if (p.startsWith("RESEARCH:")) return say("bản nghiên cứu");
         if (p.startsWith("STYLE PICK:")) return say(JSON.stringify({ style: p.includes("chosen by the owner") ? "chalkboard" : "blueprint", alternates: ["chalkboard"], why: "hợp cơ chế", idea }));
-        if (p.startsWith("SCRIPT REVIEW:")) return say("VERDICT: APPROVE");
+        if (p.startsWith("SCRIPT REVIEW:")) return say(rejectReview ? "- sai sự thật\nVERDICT: REJECT" : "VERDICT: APPROVE");
         if (p.startsWith("STYLED FILM FIX:")) {
           fixes++;
           fixed = { opts: o, prompt: p };
@@ -364,7 +365,7 @@ describe("video tools in the pipeline", () => {
     await svc.init();
     await expect(svc.createExplainer({ topic: "Vì sao trời xanh", engine: "styled", style: "nope" })).rejects.toThrow(/phong cách/);
     const job: any = await svc.createExplainer({ topic: "Vì sao trời xanh", engine: "styled" });
-    expect(job.styled).toEqual({ slug: "", name: "", by: "ai" });
+    expect(job.styled).toMatchObject({ slug: "", name: "", by: "ai" });
     await until(() => job.stage === "script_review");
     expect(job.styled).toMatchObject({ slug: "blueprint", name: "Blueprint", by: "ai", agreed: true, rounds: 2, idea, runnerUp: { slug: "chalkboard" } });
     expect(job.collab).toMatchObject({ researchAgreed: true, scriptAgreed: true, claudeApproved: true });
@@ -417,6 +418,34 @@ describe("video tools in the pipeline", () => {
     await until(() => job.stage === "final_review");
     expect(builds).toBe(2);
     expect(prompts.filter((p) => p.startsWith("STYLED FILM:")).at(-1)).toContain("· phụ đề to hơn");
+    // Claude's tokens are counted per step, the build and its fix apart from the talk before them.
+    const used = job.styled.usage;
+    expect(used.unmeasured).toBe(0);
+    expect(used.byStep.film.calls).toBe(2);
+    expect(used.byStep.fix.calls).toBeGreaterThanOrEqual(1);
+    expect(used.byStep.researching.calls).toBeGreaterThanOrEqual(1);
+    expect(used.byStep.writing.calls).toBeGreaterThanOrEqual(3);
+    expect(used.total.output).toBe(20 * used.calls);
+    expect(used.total.cacheRead).toBe(100 * used.calls);
+
+    // Auto-approve: no stop at the script review, the video runs on to the final review.
+    const auto: any = await svc.createExplainer({ topic: "Vì sao biển mặn", engine: "styled", autoApprove: true });
+    expect(auto.styled.autoApprove).toBe(true);
+    await until(() => auto.stage === "final_review");
+    expect(auto.styled.autoApprove).toBe(true);
+    expect(auto.progress.some((x: any) => x.text.includes("tự duyệt"))).toBe(true);
+    expect(auto.styled.usage.byStep.film.calls).toBeGreaterThanOrEqual(1);
+
+    // …but a script Claude does not approve stops it with an error until the owner looks: Retry brings back the script review.
+    rejectReview = true;
+    const doubt: any = await svc.createExplainer({ topic: "Vì sao cầu vồng", engine: "styled", autoApprove: true });
+    await until(() => doubt.stage === "failed");
+    expect(doubt.failedStage).toBe("script_review");
+    expect(doubt.error).toMatch(/Claude chưa duyệt/);
+    expect(doubt.progress.some((x: any) => x.text.startsWith("⚠ LỖI"))).toBe(true);
+    expect(doubt.output).toBeUndefined();
+    await svc.retry(doubt.id);
+    expect(doubt.stage).toBe("script_review");
   });
 
   it("lets the owner change the style at the script review: the look is settled again and the pictures rewritten", async () => {

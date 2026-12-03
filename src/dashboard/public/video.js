@@ -125,6 +125,7 @@ function renderVideo() {
             <div id="vid-styled" class="vid-styled" hidden>
               <label class="panel-sub">Phong cách <select id="vid-style"><option value="">Đang tải phong cách…</option></select></label>
               <div id="vid-style-blurb" class="muted small"></div>
+              <label class="panel-sub vid-check"><input type="checkbox" id="vid-auto-approve" /> Tự duyệt: không dừng ở bước duyệt kịch bản, chạy thẳng tới bước xem video. Dừng báo lỗi nếu Claude chưa duyệt kịch bản hoặc hai AI chưa thống nhất phong cách.</label>
               <div class="muted small">Claude dựng cả phim bằng code theo phong cách đã chọn (hình, nhạc, phụ đề), trên kịch bản bạn duyệt và giọng VieNeu: thường 30–90 phút mỗi video và tốn nhiều hạn mức Claude (xem khung Claude ở trên). Không dùng ảnh hay video AI nên không bị "mùi AI". Xem mẫu từng phong cách: <a href="https://lemomo-ai.github.io/lemo-opuscar/" target="_blank" rel="noopener">thư viện Lemo-Opuscar</a>.</div>
             </div>
             <div id="vid-lr" class="vid-lr" hidden>
@@ -715,6 +716,20 @@ function filmStyleBlock(job) {
   </div>`;
 }
 
+const VID_USAGE_STEP = { researching: "Nghiên cứu", writing: "Phong cách + kịch bản", producing: "Giọng + dựng (khác)", film: "Dựng phim", fix: "Sửa theo Gemini", seo: "SEO" };
+const fmtTok = (n) => (n >= 1e6 ? `${(n / 1e6).toFixed(2)}M` : n >= 1e3 ? `${(n / 1e3).toFixed(1)}k` : String(n));
+
+/** What Claude spent on a styled film, by step. Claude only: Gemini and Muse are not counted. */
+function usageBlock(job) {
+  const u = job.styled?.usage;
+  if (!u || !(u.calls || u.unmeasured)) return "";
+  const t = u.total;
+  const row = (name, x) => `<tr><td>${esc(name)}</td><td>${x.calls}</td><td>${fmtTok(x.input)}</td><td>${fmtTok(x.output)}</td><td>${fmtTok(x.cacheRead)}</td><td>${fmtTok(x.cacheWrite)}</td></tr>`;
+  return `<details class="vid-ailook small"><summary><b>Token Claude dùng cho phim này</b> · vào ${fmtTok(t.input + t.cacheRead + t.cacheWrite)} (mới ${fmtTok(t.input)}, cache đọc ${fmtTok(t.cacheRead)}, cache ghi ${fmtTok(t.cacheWrite)}) · ra ${fmtTok(t.output)} · ${u.calls} lượt gọi${u.unmeasured ? ` · ${u.unmeasured} lượt không đo được` : ""}</summary>
+    <table class="vid-usage"><thead><tr><th>Bước</th><th>Lượt</th><th>Vào mới</th><th>Ra</th><th>Cache đọc</th><th>Cache ghi</th></tr></thead><tbody>${Object.entries(u.byStep).map(([k, x]) => row(VID_USAGE_STEP[k] ?? k, x)).join("")}</tbody></table>
+    <div class="muted">Chỉ tính Claude, không tính Gemini và Muse. "Vào" gồm cả phần cache. Lượt bị huỷ hoặc lỗi giữa chừng không có số liệu.</div></details>`;
+}
+
 /** Gemini's rounds of looking at a built styled film, each followed by Claude's fix. */
 function filmReviewBlock(job) {
   const r = job.styled?.review;
@@ -866,7 +881,7 @@ function jobBody(job, d) {
             <span class="vid-inline-row"><input class="feedback-input" data-k="music-mood" maxlength="200" value="${esc(job.script.music ?? "")}" placeholder="vd: calm, soft piano, light rain" />
             <button class="btn btn-small" data-action="vid-music-mood" data-job="${id}">Lưu nhạc nền</button></span></label>
         </div>`;
-    body = `${collab ? collabStatus(collab) : ""}${filmStyleBlock(job)}${notes}${issues}${musicEdit}${renderScript(job.script)}
+    body = `${collab ? collabStatus(collab) : ""}${filmStyleBlock(job)}${usageBlock(job)}${notes}${issues}${musicEdit}${renderScript(job.script)}
       <details class="small"><summary>${series ? "Dàn ý của Gemini" : collab ? "Bản nghiên cứu (Claude viết, Gemini góp ý)" : "Bản nghiên cứu của Gemini"}</summary><div class="vid-pre">${esc(job.research ?? "")}</div></details>
       <textarea class="feedback-input" rows="2" data-k="fb" placeholder="Cần sửa gì? (bắt buộc khi bấm Yêu cầu sửa)"></textarea>
       <div class="decision-row">
@@ -965,7 +980,7 @@ function renderJobCard(job, d) {
     </div>
     <div class="vid-tile-info">
       <b class="vid-title" data-action="vid-toggle" data-job="${id}">${job.script ? esc(job.seo?.title ?? job.script.title) : head}</b>
-      <div class="muted small">${series ? "" : "Giải thích · "}${job.language === "en" ? "Tiếng Anh · " : ""}${job.lumreels ? `LumReels ${esc(job.lumreels.templateId)} · ` : ""}${job.engine === "collab" ? "AI phối hợp · " : ""}${job.styled ? `Phim phong cách ${esc(job.styled.name || "(AI đang chọn)")} · ` : ""}${job.sceneGraphics === "hyperframes" ? "Sơ đồ HyperFrames · " : ""}${job.reference ? "Theo video mẫu · " : ""}${esc(VID_FMT[job.format] ?? job.format)} · ${esc(VID_DUR[vidDuration(job)])}${job.audience ? ` · ${esc(VID_AUDIENCE[job.audience])}` : ""}${job.sources ? " · có tài liệu" : ""}${job.words ? ` · ${job.words} từ` : ""} · ${esc(new Date(job.createdAt).toLocaleString("vi-VN"))}</div>
+      <div class="muted small">${series ? "" : "Giải thích · "}${job.language === "en" ? "Tiếng Anh · " : ""}${job.lumreels ? `LumReels ${esc(job.lumreels.templateId)} · ` : ""}${job.engine === "collab" ? "AI phối hợp · " : ""}${job.styled ? `Phim phong cách ${esc(job.styled.name || "(AI đang chọn)")}${job.styled.autoApprove ? " (tự duyệt)" : ""} · ` : ""}${job.sceneGraphics === "hyperframes" ? "Sơ đồ HyperFrames · " : ""}${job.reference ? "Theo video mẫu · " : ""}${esc(VID_FMT[job.format] ?? job.format)} · ${esc(VID_DUR[vidDuration(job)])}${job.audience ? ` · ${esc(VID_AUDIENCE[job.audience])}` : ""}${job.sources ? " · có tài liệu" : ""}${job.words ? ` · ${job.words} từ` : ""} · ${esc(new Date(job.createdAt).toLocaleString("vi-VN"))}</div>
       ${renderSteps(job)}
       ${where || etaText ? `<div class="small">${esc([where + work, etaText].filter(Boolean).join(" · "))}</div>` : ""}
       <div class="vid-actions">
@@ -1288,6 +1303,7 @@ function reviewFinalView(job, d) {
       <button class="btn btn-small" data-action="vid-mark-time">${ico("pin")}Ghi chú tại giây đang xem</button>
       ${aiLookBlock(job)}
       ${filmReviewBlock(job)}
+      ${usageBlock(job)}
       ${aiFixBlock(job, d)}
       ${other.length ? `<div class="vid-rv-claude small"><b>Claude sửa thêm:</b> ${other.map((n) => esc(n.text)).join(" · ")}</div>` : ""}
     </div>
@@ -1538,6 +1554,7 @@ async function videoAction(action, ds) {
       graphics: $("#vid-graphics-wrap").hidden ? undefined : $("#vid-graphics").value || undefined,
       clips: $("#vid-clips-wrap").hidden ? undefined : $("#vid-clips").value,
       style: engine === "styled" ? $("#vid-style").value : undefined,
+      autoApprove: engine === "styled" && $("#vid-auto-approve").checked ? true : undefined,
     };
     if (engine === "lumreels") Object.assign(base, { templateId: $("#vid-lr-template").value, model: $("#vid-lr-model").value });
     saveFormChoices();

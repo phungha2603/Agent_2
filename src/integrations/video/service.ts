@@ -34,7 +34,7 @@ import type { StrongGemini } from "../../agents/antigravity.js";
 import { cutFlags, FIX_KINDS, fixedScenes, parseProposal, parseReview, proposePrompt, reviewPrompt, shotFrames, type AiFixState, type FixItem, type ShotReview } from "./aiFix.js";
 import { renderHyperframesScene } from "./hyperframes.js";
 import { loadPromptLibrary, type PromptLibrary } from "./promptLibrary.js";
-import { FILM_REVIEW_ROUNDS, buildStyledFilm, filmReviewPrompt, fixStyledFilm, listStyles, parseFilmReview, reviewTimes, styleDebate, type FilmFrame, type FilmIssue, type FilmStyle, type StyledState } from "./styledFilm.js";
+import { FILM_REVIEW_ROUNDS, buildStyledFilm, countingClaude, filmReviewPrompt, fixStyledFilm, listStyles, parseFilmReview, reviewTimes, styleDebate, type FilmFrame, type FilmIssue, type FilmStyle, type StyledState } from "./styledFilm.js";
 import { langOf, type Language } from "./types.js";
 import type { Callout, Character, ClipFlag, RenderInput, SceneAsset, Script, Series, VideoDuration, VideoFormat, VideoJob, VideoStage } from "./types.js";
 
@@ -846,6 +846,8 @@ export class VideoService extends EventEmitter {
     clips?: string;
     style?: string;
     language?: string;
+    /** Styled films: approve the script by itself and run on to the final review. */
+    autoApprove?: boolean | string;
   }): Promise<VideoJob> {
     const topic = (input.topic ?? "").trim();
     if (topic.length < 4) throw new UserError("Nhập chủ đề cần giải thích.");
@@ -903,7 +905,7 @@ export class VideoService extends EventEmitter {
         voice: input.voice?.trim() || undefined,
         language,
         engine: "styled",
-        styled: style ? { slug: style.slug, name: style.name, by: "ceo" } : { slug: "", name: "", by: "ai" },
+        styled: { ...(style ? { slug: style.slug, name: style.name, by: "ceo" as const } : { slug: "", name: "", by: "ai" as const }), ...(input.autoApprove === true || String(input.autoApprove) === "true" ? { autoApprove: true } : {}) },
         collab: { scenes: [], debate: [] },
         ...controls,
         sceneGraphics: undefined,
@@ -1392,6 +1394,21 @@ export class VideoService extends EventEmitter {
         this.log(job, again.approved ? "Claude duyệt bản đã sửa." : "⚠ Claude vẫn chưa duyệt bản đã sửa — xem ghi chú mới của Claude.");
       }
       const ok = job.collab!.claudeApproved;
+      if (job.engine === "styled" && job.styled?.autoApprove) {
+        // Auto-approve: only a script both Claude and Gemini stand behind goes on; anything else stops here for the owner.
+        const doubts = [ok ? "" : "Claude chưa duyệt kịch bản", job.styled.agreed === false ? "Claude và Gemini chưa thống nhất phong cách (Gemini phải quyết)" : ""].filter(Boolean);
+        if (!doubts.length) {
+          this.setStage(job, "producing", `Chế độ tự duyệt: kịch bản xong (${job.script!.scenes.length} cảnh, ${spokenWords(job.script!)} từ, Claude đã duyệt) — tự duyệt, làm tiếp.`);
+          return;
+        }
+        job.failedStage = "script_review";
+        job.error = `Tự duyệt dừng lại: ${doubts.join("; ")}.`;
+        job.retryFrom = [{ stage: "writing", label: "Viết lại kịch bản" }];
+        this.log(job, `⚠ LỖI — ${job.error} Video dừng ở đây, chờ bạn xem. Chạy lại để tới màn duyệt kịch bản.`);
+        this.setStage(job, "failed");
+        this.emit("finished", job);
+        return;
+      }
       this.setStage(job, "script_review", `Kịch bản xong: ${job.script!.scenes.length} cảnh, ${spokenWords(job.script!)} từ${ok ? ", Claude đã duyệt" : ", Claude CHƯA duyệt"}. Chờ bạn duyệt.`);
       this.emit("finished", job);
       return;
@@ -1428,7 +1445,7 @@ export class VideoService extends EventEmitter {
     if (this.deps.claude) {
       this.log(job, `Claude đọc kịch bản như người xem lướt${issues.length ? ` và sửa ${issues.length} lỗi nhịp/lời thoại` : ""}${reviewerNotes ? ", làm nốt các điểm Claude duyệt còn yêu cầu" : ""}…`);
       try {
-        const res = await this.askJson(this.deps.claude, polishPrompt(job, before, job.research ?? "", issues, reviewerNotes), job.topic, (t) => parsePolish(t, speakers), signal, model);
+        const res = await this.askJson(this.claudeFor(job), polishPrompt(job, before, job.research ?? "", issues, reviewerNotes), job.topic, (t) => parsePolish(t, speakers), signal, model);
         if (signal.aborted) return;
         job.script = res.script;
         job.scriptNotes = res.notes || undefined;
@@ -1625,7 +1642,7 @@ export class VideoService extends EventEmitter {
     if (st.slug && !fixed) throw new Error(`Không còn phong cách "${st.name}" trong Lemo-Opuscar.`);
     const pick = await styleDebate({ job, brief: job.research ?? "", styles, lib: this.deps.styledFilm!.lib, fixed, model: this.deps.styledFilm!.model, ctx: this.collabCtx(job, signal) });
     if (signal.aborted) return;
-    job.styled = { ...pick, by: st.by ?? (fixed ? "ceo" : "ai") };
+    job.styled = { ...st, ...pick, by: st.by ?? (fixed ? "ceo" : "ai") };
     this.log(job, `Phong cách phim: "${pick.name}"${fixed ? " (bạn chọn)" : ""} — ${pick.agreed ? `Claude và Gemini thống nhất sau ${pick.rounds} lượt` : "Claude và Gemini chưa cùng ý, Gemini quyết định"}.`);
     this.emit("change");
   }
@@ -1637,7 +1654,7 @@ export class VideoService extends EventEmitter {
     const style = (await this.filmStyles()).find((s) => s.slug === slug);
     if (!style) throw new UserError("Chọn một phong cách phim.");
     if (style.slug === job.styled?.slug) throw new UserError("Phim đang dùng phong cách này.");
-    job.styled = { slug: style.slug, name: style.name, by: "ceo" };
+    job.styled = { slug: style.slug, name: style.name, by: "ceo", autoApprove: job.styled?.autoApprove, usage: job.styled?.usage };
     job.feedback.push(`Đổi phong cách phim sang "${style.name}": giữ lời đọc, viết lại phần hình ("visual") của từng cảnh cho hợp phong cách và hướng hình mới.`);
     this.setStage(job, "writing", `Bạn đổi phong cách sang "${style.name}".`);
     await this.save();
@@ -1700,7 +1717,7 @@ export class VideoService extends EventEmitter {
     const key = hash("film", style.slug, job.format, st.idea ?? "", at.toFixed(2), job.feedback.join("\n"), JSON.stringify(script.scenes.map((sc) => [sc.lines.map((l) => l.text), sc.visual, sc.onScreenText ?? "", sc.triggerWord ?? ""])));
     if (st.builtKey !== key || !(await exists(film))) {
       this.log(job, `Claude dựng phim phong cách "${style.name}" bằng code (vẽ, nhạc, phụ đề) — thường 30–90 phút, tốn nhiều hạn mức Claude…`);
-      await buildStyledFilm(this.deps.claude!, brief, signal);
+      await buildStyledFilm(this.claudeFor(job, "film"), brief, signal);
       if (signal.aborted) return;
       st.builtKey = key;
       await this.save();
@@ -1718,7 +1735,7 @@ export class VideoService extends EventEmitter {
         else {
           for (const x of issues) this.log(job, `Gemini · vòng ${round} · cảnh ${x.scene} (${x.at.toFixed(1)} giây): ${x.problem}${x.fix ? ` → ${x.fix}` : ""}`);
           this.log(job, `Vòng ${round}/${FILM_REVIEW_ROUNDS}: Claude sửa ${issues.length} lỗi Gemini tìm thấy rồi dựng lại phim…`);
-          const answer = await fixStyledFilm(this.deps.claude!, { ...brief, issues, earlier: rv.rounds.map((r) => r.answer) }, signal);
+          const answer = await fixStyledFilm(this.claudeFor(job, "fix"), { ...brief, issues, earlier: rv.rounds.map((r) => r.answer) }, signal);
           if (signal.aborted) return;
           if (answer) this.log(job, `Claude: ${answer.slice(-1200)}`);
           rv.rounds.push({ issues, answer });
@@ -2386,7 +2403,8 @@ export class VideoService extends EventEmitter {
   // ---------------- collab engine ----------------
 
   private collabCtx(job: JobWithSource, signal: AbortSignal): CollabCtx {
-    const { claude, gemini, muse, collab } = this.deps;
+    const { gemini, muse, collab } = this.deps;
+    const claude = this.deps.claude && this.claudeFor(job);
     if (!claude || !gemini || !muse?.media || !collab) throw new Error("Kiểu AI phối hợp cần Claude, Gemini và Muse thật (VIDEO_WRITER=real, MUSE_PROVIDER=real).");
     const state = (job.collab ??= { scenes: [], debate: [] });
     return {
@@ -2404,6 +2422,17 @@ export class VideoService extends EventEmitter {
         this.emit("change");
       },
     };
+  }
+
+  /**
+   * Claude for this video. A styled film's calls ask for their tokens and are
+   * added to `job.styled.usage` under the step they were made in (the stage,
+   * or `step` for the build and its fixes); every other video gets the plain agent.
+   */
+  private claudeFor(job: JobWithSource, step?: string): Agent {
+    const claude = this.deps.claude!;
+    if (job.engine !== "styled") return claude;
+    return countingClaude(claude, () => job.styled, () => step ?? job.stage, () => this.emit("change"));
   }
 
   private outOf(job: JobWithSource): Out {

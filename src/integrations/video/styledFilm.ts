@@ -1,6 +1,6 @@
 import { access, readFile, readdir } from "node:fs/promises";
 import path from "node:path";
-import type { Agent } from "../../types.js";
+import type { Agent, TokenUsage } from "../../types.js";
 import type { CollabCtx, CollabWho } from "./collab.js";
 import type { PromptLibrary } from "./promptLibrary.js";
 import { extractJson, lengthOf, withLanguage } from "./script.js";
@@ -51,10 +51,59 @@ export async function listStyles(lib: string): Promise<FilmStyle[]> {
   return out.sort((a, b) => a.category.localeCompare(b.category) || a.name.localeCompare(b.name));
 }
 
+/** What Claude spent on one styled film, per step of the work; only Claude (Gemini and Muse are not counted). */
+export interface StyledUsage {
+  total: TokenUsage;
+  /** Calls whose tokens are known / calls the CLI could not tell (an aborted or failed call). */
+  calls: number;
+  unmeasured: number;
+  byStep: Record<string, TokenUsage & { calls: number }>;
+}
+
+const NO_USE: TokenUsage = { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, turns: 0 };
+const plus = (a: TokenUsage, b: TokenUsage): TokenUsage => ({ input: a.input + b.input, output: a.output + b.output, cacheRead: a.cacheRead + b.cacheRead, cacheWrite: a.cacheWrite + b.cacheWrite, turns: a.turns + b.turns });
+
+/** Adds one Claude call to a film's usage; `used` undefined = the call ended without the CLI reporting tokens. */
+export function addUsage(st: StyledState, step: string, used: TokenUsage | undefined): void {
+  const u = (st.usage ??= { total: { ...NO_USE }, calls: 0, unmeasured: 0, byStep: {} });
+  if (!used) {
+    u.unmeasured++;
+    return;
+  }
+  u.total = plus(u.total, used);
+  u.calls++;
+  const was = u.byStep[step] ?? { ...NO_USE, calls: 0 };
+  u.byStep[step] = { ...plus(was, used), calls: was.calls + 1 };
+}
+
+/** Claude as the styled film uses it: every call asks for its tokens and is added to the film's usage under `step()`. */
+export function countingClaude(claude: Agent, st: () => StyledState | undefined, step: () => string, changed?: () => void): Agent {
+  return {
+    role: claude.role,
+    async send(prompt, context, opts) {
+      try {
+        const res = await claude.send(prompt, context, { ...opts, wantUsage: true });
+        const s = st();
+        if (s) addUsage(s, step(), res.usage);
+        changed?.();
+        return res;
+      } catch (err) {
+        const s = st();
+        if (s) addUsage(s, step(), undefined);
+        throw err;
+      }
+    },
+  };
+}
+
 /** A styled film's state on its job. `slug` is "" until the AIs have chosen. */
 export interface StyledState {
   slug: string;
   name: string;
+  /** Set in the form: the script review is approved by itself, the video runs on to the final review. */
+  autoApprove?: boolean;
+  /** Claude's token use over the whole making of this film. */
+  usage?: StyledUsage;
   /** Who chose the style: the AIs, or the owner (in the form or at the script review). */
   by?: "ai" | "ceo";
   /** How the film will look in the style, agreed by Claude and Gemini (Vietnamese): the script and the build follow it. */

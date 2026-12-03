@@ -1,7 +1,7 @@
 import { spawn } from "node:child_process";
-import type { Agent, AgentResponse, SendOptions, TaskContext } from "../types.js";
+import type { Agent, AgentResponse, SendOptions, TaskContext, TokenUsage } from "../types.js";
 import { formatContext } from "./context.js";
-import { LineDecoder, parseClaudeCliLine } from "./streamParsers.js";
+import { LineDecoder, parseClaudeCliLine, usageOf } from "./streamParsers.js";
 import { verdictFor } from "./verdict.js";
 
 class StreamFlagsUnsupported extends Error {}
@@ -148,12 +148,12 @@ export function createClaudeCliAgent(
     ...(call.permit && call.tools && call.tools !== "default" ? ["--allowedTools", call.tools] : []),
   ];
 
-  async function runStreaming(input: string, call: CallSetup, onChunk?: (t: string) => void, signal?: AbortSignal): Promise<{ text: string }> {
+  async function runStreaming(input: string, call: CallSetup, onChunk?: (t: string) => void, signal?: AbortSignal): Promise<{ text: string; usage?: TokenUsage }> {
     const lines = new LineDecoder();
     let partial = "";
     let assistant = "";
     let sawDelta = false;
-    let result: { text: string; isError: boolean; subtype?: string } | undefined;
+    let result: { text: string; isError: boolean; subtype?: string; usage?: TokenUsage } | undefined;
     const handle = (line: string): void => {
       const ev = parseClaudeCliLine(line);
       if (ev.delta) {
@@ -185,7 +185,33 @@ export function createClaudeCliAgent(
     }
     if (result?.subtype === "error_max_turns") throw new MaxTurnsReached(`claude CLI used up its ${call.maxTurns} turns before answering`);
     if (result?.isError) throw new Error(`claude CLI reported an error: ${result.text.slice(0, 2000)}`);
-    return { text: (result?.text || assistant || partial).trim() };
+    return { text: (result?.text || assistant || partial).trim(), usage: result?.usage };
+  }
+
+  /** One `--output-format json` call: the answer plus the tokens every turn of it used. */
+  async function runJson(input: string, call: CallSetup, onChunk?: (t: string) => void, signal?: AbortSignal): Promise<{ text: string; usage?: TokenUsage }> {
+    const proc = await runCli(bin, ["-p", "--output-format", "json", ...modelArgs(call), ...leanArgs(call.tools), ...sourceArgs, ...turnArgs(call)], input, call.cwd, call.timeoutMs ?? timeoutMs, undefined, signal);
+    let obj: any;
+    try {
+      const parsed = JSON.parse(proc.stdout);
+      obj = Array.isArray(parsed) ? parsed.find((x) => x?.type === "result") : parsed;
+    } catch {
+      obj = undefined;
+    }
+    // An error result (out of turns, …) may carry no "result" text: it still has to be told apart from a missing answer.
+    if (obj?.subtype === "error_max_turns") throw new MaxTurnsReached(`claude CLI used up its ${call.maxTurns} turns before answering`);
+    if (!obj || (typeof obj.result !== "string" && obj.is_error !== true)) {
+      if (proc.code !== 0) {
+        if (lean && /unknown option[^\n]*(--tools|--strict-mcp-config|--mcp-config|--disable-slash-commands)/i.test(proc.stderr)) throw new LeanFlagsUnsupported(proc.stderr);
+        throw new Error(`claude CLI exited with code ${proc.code}: ${proc.stderr.slice(-2000)}`);
+      }
+      // No JSON where JSON was asked for: the answer still counts, the tokens are unknown.
+      onChunk?.(proc.stdout.trim());
+      return { text: proc.stdout.trim() };
+    }
+    if (obj.is_error === true) throw new Error(`claude CLI reported an error: ${String(obj.result ?? obj.subtype ?? "").slice(0, 2000)}`);
+    onChunk?.(obj.result);
+    return { text: obj.result.trim(), usage: usageOf(obj) };
   }
 
   async function runPlain(input: string, call: CallSetup, onChunk?: (t: string) => void, signal?: AbortSignal): Promise<{ text: string }> {
@@ -219,7 +245,8 @@ export function createClaudeCliAgent(
         permit: sendOpts?.permitTools,
         timeoutMs: sendOpts?.timeoutSec ? sendOpts.timeoutSec * 1000 : undefined,
       };
-      const attempt = async (): Promise<{ text: string }> => {
+      const attempt = async (): Promise<{ text: string; usage?: TokenUsage }> => {
+        if (!streaming && sendOpts?.wantUsage) return runJson(input, call, sendOpts?.onChunk, signal);
         if (!streaming) return runPlain(input, call, sendOpts?.onChunk, signal);
         try {
           return await runStreaming(input, call, sendOpts?.onChunk, signal);
@@ -229,7 +256,7 @@ export function createClaudeCliAgent(
           return runPlain(input, call, sendOpts?.onChunk, signal);
         }
       };
-      let out: { text: string };
+      let out: { text: string; usage?: TokenUsage };
       try {
         out = await attempt();
       } catch (err) {
@@ -238,7 +265,7 @@ export function createClaudeCliAgent(
         out = await attempt();
       }
       const verdict = verdictFor(prompt, out.text);
-      return { role: "claude", content: out.text, verdict };
+      return { role: "claude", content: out.text, verdict, usage: out.usage };
     },
   };
 }

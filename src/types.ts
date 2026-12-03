@@ -18,6 +18,17 @@ export interface AgentResponse {
   content: string;
   /** Structured verdict for review-type stages; absent for free-form output. */
   verdict?: "approve" | "reject";
+  /** Tokens this call used; only when the call asked for them (`wantUsage`) and the agent can tell. */
+  usage?: TokenUsage;
+}
+
+/** Tokens one Claude call used, every agentic turn of it added up. */
+export interface TokenUsage {
+  input: number;
+  output: number;
+  cacheRead: number;
+  cacheWrite: number;
+  turns: number;
 }
 
 export interface SendOptions {
@@ -51,6 +62,8 @@ export interface SendOptions {
   tier?: "strong";
   /** Muse pool: keep this chat on the accounts set aside for talking (those that cannot make videos), leaving the clip accounts' browsers closed. */
   talkOnly?: boolean;
+  /** Claude CLI: report the tokens this call used in `AgentResponse.usage` (only styled films ask). */
+  wantUsage?: boolean;
   /** Gemini strong calls: calls with the same key continue one Antigravity conversation (e.g. "video-<id>"). */
   session?: string;
 }

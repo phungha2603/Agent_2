@@ -1,4 +1,5 @@
 import { HttpStatusError } from "./retry.js";
+import type { TokenUsage } from "../types.js";
 
 /**
  * Incremental Server-Sent Events decoder: feed it raw text chunks as they
@@ -77,10 +78,18 @@ export interface ClaudeCliEvent {
   /** Text of a completed assistant turn — a fallback when there are no partial deltas. */
   assistantText?: string;
   /** The final result line. */
-  result?: { text: string; isError: boolean; subtype?: string };
+  result?: { text: string; isError: boolean; subtype?: string; usage?: TokenUsage };
 }
 
 /** One line of `claude -p --output-format stream-json --verbose [--include-partial-messages]`. */
+/** The `usage` block of a `claude -p` result (json or stream-json), or undefined when it has none. */
+export function usageOf(obj: any): TokenUsage | undefined {
+  const u = obj?.usage;
+  if (!u || typeof u !== "object") return undefined;
+  const n = (v: unknown) => (typeof v === "number" && Number.isFinite(v) ? v : 0);
+  return { input: n(u.input_tokens), output: n(u.output_tokens), cacheRead: n(u.cache_read_input_tokens), cacheWrite: n(u.cache_creation_input_tokens), turns: n(obj.num_turns) };
+}
+
 export function parseClaudeCliLine(line: string): ClaudeCliEvent {
   let obj: any;
   try {
@@ -101,7 +110,7 @@ export function parseClaudeCliLine(line: string): ClaudeCliEvent {
   }
   if (obj?.type === "result") {
     const isError = obj.is_error === true || (typeof obj.subtype === "string" && obj.subtype !== "success");
-    return { result: { text: typeof obj.result === "string" ? obj.result : "", isError, subtype: typeof obj.subtype === "string" ? obj.subtype : undefined } };
+    return { result: { text: typeof obj.result === "string" ? obj.result : "", isError, subtype: typeof obj.subtype === "string" ? obj.subtype : undefined, usage: usageOf(obj) } };
   }
   return {};
 }
