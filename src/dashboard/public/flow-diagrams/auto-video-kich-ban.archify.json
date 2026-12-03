@@ -11,7 +11,7 @@
       "url": "https://github.com/phungha2603/Agent_2.git",
       "provider": "github",
       "link_mode": "local-only",
-      "revision": "fe00fc9f53010799207fe3df648f88fa9dd35b96"
+      "revision": "affb5097ed797b15907cec5c473e697cb7640eac"
     },
     "translations": {
       "page.title": "{title}",
@@ -61,6 +61,10 @@
       "label": "CEO"
     },
     {
+      "id": "web",
+      "label": "Gemini (Hydrogen high, tìm web)"
+    },
+    {
       "id": "claude",
       "label": "Claude (Opus)"
     },
@@ -96,6 +100,7 @@
   ],
   "mainPath": [
     "create",
+    "field",
     "research",
     "critique",
     "script",
@@ -114,16 +119,31 @@
       "sublabel": "chủ đề hoặc tập phim"
     },
     {
+      "id": "field",
+      "lane": "web",
+      "col": 1,
+      "type": "cloud",
+      "label": "Tra cứu web",
+      "sublabel": "dữ kiện + ngoài đời trông ra sao",
+      "sources": [
+        {
+          "path": "src/integrations/video/script.ts",
+          "line": 197,
+          "label": "fieldResearchPrompt"
+        }
+      ]
+    },
+    {
       "id": "research",
       "lane": "claude",
       "col": 1,
       "type": "backend",
       "label": "Viết bản nghiên cứu",
-      "sublabel": "video giải thích",
+      "sublabel": "từ bản tra cứu; xét lại mục ngoài đời",
       "sources": [
         {
           "path": "src/integrations/video/collab.ts",
-          "line": 242,
+          "line": 255,
           "label": "researchDebate"
         }
       ]
@@ -138,7 +158,7 @@
       "sources": [
         {
           "path": "src/integrations/video/service.ts",
-          "line": 1373,
+          "line": 1390,
           "label": "research"
         }
       ]
@@ -149,7 +169,7 @@
       "col": 2,
       "type": "cloud",
       "label": "Góp ý nghiên cứu",
-      "sublabel": "đến khi đồng ý, tối đa 4 vòng"
+      "sublabel": "cả mục ngoài đời; tối đa 5 vòng"
     },
     {
       "id": "script",
@@ -157,12 +177,17 @@
       "col": 3,
       "type": "cloud",
       "label": "Viết kịch bản",
-      "sublabel": "lời đọc + ý tưởng hình",
+      "sublabel": "lời đọc + cách làm từng cảnh",
       "sources": [
         {
           "path": "src/integrations/video/collab.ts",
-          "line": 343,
+          "line": 368,
           "label": "scriptDebate"
+        },
+        {
+          "path": "src/integrations/video/script.ts",
+          "line": 338,
+          "label": "parseScript"
         }
       ]
     },
@@ -192,7 +217,7 @@
       "sources": [
         {
           "path": "src/integrations/video/service.ts",
-          "line": 1468,
+          "line": 1485,
           "label": "polishScript"
         }
       ]
@@ -207,7 +232,7 @@
       "sources": [
         {
           "path": "src/integrations/video/service.ts",
-          "line": 1102,
+          "line": 1119,
           "label": "decideScript"
         }
       ]
@@ -216,8 +241,14 @@
   "edges": [
     {
       "from": "create",
-      "to": "research",
+      "to": "field",
       "label": "giải thích",
+      "variant": "emphasis"
+    },
+    {
+      "from": "field",
+      "to": "research",
+      "label": "bản tra cứu",
       "variant": "emphasis"
     },
     {
@@ -299,11 +330,22 @@
       ]
     },
     {
+      "dot": "emerald",
+      "title": "Mỗi cảnh trong kịch bản ghi",
+      "items": [
+        "Cách làm: clip AI, ảnh tĩnh có chú thích, hoặc sơ đồ",
+        "Từ khớp hình: cụm từ trong lời đọc mà hình phải hiện đúng lúc",
+        "Vật thật: trông ra sao, ở đâu (lấy từ mục ngoài đời)",
+        "Chú thích của cảnh ảnh tĩnh: khoanh, mũi tên hoặc kính lúp"
+      ]
+    },
+    {
       "dot": "cyan",
       "title": "Kiểu dựng khác",
       "items": [
         "LumReels và phim phong cách: Gemini Neon nghiên cứu một lượt, Claude viết kịch bản rồi đánh bóng",
-        "Phim dài tập: lời thoại theo nhân vật, không đánh bóng"
+        "Phim dài tập: lời thoại theo nhân vật, không đánh bóng",
+        "Không tra cứu được web: Claude viết từ kiến thức sẵn có"
       ]
     }
   ]

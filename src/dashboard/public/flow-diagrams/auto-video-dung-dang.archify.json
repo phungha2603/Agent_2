@@ -11,7 +11,7 @@
       "url": "https://github.com/phungha2603/Agent_2.git",
       "provider": "github",
       "link_mode": "local-only",
-      "revision": "fe00fc9f53010799207fe3df648f88fa9dd35b96"
+      "revision": "affb5097ed797b15907cec5c473e697cb7640eac"
     },
     "translations": {
       "page.title": "{title}",
@@ -141,11 +141,11 @@
       "col": 1,
       "type": "cloud",
       "label": "Viết yêu cầu vẽ ảnh",
-      "sublabel": "Neon; nhân vật/đồ vật giữ nguyên",
+      "sublabel": "Hydrogen high, theo vật thật của cảnh",
       "sources": [
         {
           "path": "src/integrations/video/collab.ts",
-          "line": 540,
+          "line": 567,
           "label": "imageRequests"
         }
       ]
@@ -160,7 +160,7 @@
       "sources": [
         {
           "path": "src/integrations/video/service.ts",
-          "line": 2335,
+          "line": 2362,
           "label": "drawPicture"
         },
         {
@@ -188,12 +188,12 @@
       "sources": [
         {
           "path": "src/integrations/video/service.ts",
-          "line": 1787,
+          "line": 1804,
           "label": "checkImages"
         },
         {
           "path": "src/integrations/video/service.ts",
-          "line": 1822,
+          "line": 1839,
           "label": "paintOutText"
         }
       ]
@@ -208,7 +208,7 @@
       "sources": [
         {
           "path": "src/integrations/video/service.ts",
-          "line": 1015,
+          "line": 1032,
           "label": "decideImages"
         }
       ]
@@ -219,11 +219,11 @@
       "col": 3,
       "type": "cloud",
       "label": "Viết yêu cầu chuyển động",
-      "sublabel": "ba nhịp có mốc giây; góc hai có ảnh riêng",
+      "sublabel": "chỉ cảnh clip AI; ba nhịp có mốc giây",
       "sources": [
         {
           "path": "src/integrations/video/collab.ts",
-          "line": 547,
+          "line": 595,
           "label": "motionRequests"
         }
       ]
@@ -234,16 +234,21 @@
       "col": 4,
       "type": "messagebus",
       "label": "Làm clip 10 giây",
-      "sublabel": "góc hai: ảnh Gemini vẽ lại riêng",
+      "sublabel": "chỉ cảnh clip AI; góc hai có ảnh riêng",
       "sources": [
         {
           "path": "src/integrations/video/service.ts",
-          "line": 2592,
+          "line": 2620,
           "label": "animate"
         },
         {
           "path": "src/integrations/video/service.ts",
-          "line": 2701,
+          "line": 2798,
+          "label": "wantsClip"
+        },
+        {
+          "path": "src/integrations/video/service.ts",
+          "line": 2883,
           "label": "clipStart"
         }
       ]
@@ -254,12 +259,22 @@
       "col": 4,
       "type": "backend",
       "label": "Kế hoạch dựng",
-      "sublabel": "chia đoạn quay 2,5–4,5 giây",
+      "sublabel": "đoạn quay 2,5–4,5 giây + chú thích",
       "sources": [
         {
           "path": "src/integrations/video/collab.ts",
-          "line": 726,
+          "line": 790,
           "label": "editPlan"
+        },
+        {
+          "path": "src/integrations/video/service.ts",
+          "line": 2784,
+          "label": "keepCallouts"
+        },
+        {
+          "path": "src/integrations/video/service.ts",
+          "line": 2814,
+          "label": "locateMarks"
         }
       ]
     },
@@ -273,7 +288,7 @@
       "sources": [
         {
           "path": "src/integrations/video/service.ts",
-          "line": 1871,
+          "line": 1888,
           "label": "renderNow"
         }
       ]
@@ -288,7 +303,7 @@
       "sources": [
         {
           "path": "src/integrations/video/collab.ts",
-          "line": 761,
+          "line": 825,
           "label": "reviewEdit"
         }
       ]
@@ -303,7 +318,7 @@
       "sources": [
         {
           "path": "src/integrations/video/service.ts",
-          "line": 2161,
+          "line": 2187,
           "label": "seoJob"
         }
       ]
@@ -318,13 +333,33 @@
       "sources": [
         {
           "path": "src/integrations/video/service.ts",
-          "line": 1120,
+          "line": 1137,
           "label": "decideFinal"
         },
         {
           "path": "src/integrations/video/service.ts",
-          "line": 2248,
+          "line": 2274,
           "label": "publishJob"
+        }
+      ]
+    },
+    {
+      "id": "clipWatch",
+      "lane": "muse",
+      "col": 5,
+      "type": "cloud",
+      "label": "Gemini xem clip",
+      "sublabel": "Hydrogen; hết đoạn sạch: làm lại 1 lần",
+      "sources": [
+        {
+          "path": "src/integrations/video/service.ts",
+          "line": 2852,
+          "label": "watchClip"
+        },
+        {
+          "path": "src/integrations/video/clipWatch.ts",
+          "line": 47,
+          "label": "clipWatch"
         }
       ]
     }
@@ -386,7 +421,7 @@
     {
       "from": "clip",
       "to": "editPlan",
-      "label": "clip",
+      "label": "clip sạch",
       "variant": "emphasis"
     },
     {
@@ -417,6 +452,13 @@
       "from": "seo",
       "to": "final",
       "variant": "emphasis"
+    },
+    {
+      "from": "clip",
+      "to": "clipWatch",
+      "label": "xem lại",
+      "variant": "default",
+      "role": "branch"
     }
   ],
   "cards": [
@@ -431,12 +473,22 @@
       ]
     },
     {
+      "dot": "emerald",
+      "title": "Cảnh làm theo kịch bản",
+      "items": [
+        "Clip AI: Muse làm clip, Gemini xem lại từng clip",
+        "Ảnh tĩnh: giữ ảnh nét, Claude cắt cận; Gemini tìm vật, Remotion vẽ chú thích đúng lúc từ được đọc",
+        "Clip hỏng hai lần: cảnh hạ xuống ảnh tĩnh đã duyệt",
+        "Đoạn clip dính chữ hoặc lộ AI được thay bằng khung cắt ảnh"
+      ]
+    },
+    {
       "dot": "cyan",
       "title": "Kiểu dựng khác",
       "items": [
         "LumReels: LumReels tự dựng cả video từ kịch bản, rồi SEO",
         "Phim phong cách: Claude dựng cả phim bằng code từ giọng đọc",
-        "Cảnh so sánh/quy trình có thể thành sơ đồ HyperFrames (Claude Sonnet)"
+        "Cảnh sơ đồ trong kịch bản thành sơ đồ HyperFrames (Claude Sonnet)"
       ]
     }
   ]
