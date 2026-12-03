@@ -258,8 +258,13 @@ export async function researchDebate(job: VideoJob, ctx: CollabCtx): Promise<{ b
   if (ctx.visual) {
     ctx.log(`Gemini ${ctx.visualModel ?? ""} tra cứu web: dữ kiện và "ngoài đời trông ra sao"…`);
     try {
-      field = (await ctx.visual(fieldResearchPrompt(job))).trim() || undefined;
+      // Two turns at once, one per half: each half that comes back is used.
+      const parts = await Promise.allSettled((["facts", "looks"] as const).map((part) => ctx.visual!(fieldResearchPrompt(job, part))));
+      if (ctx.signal?.aborted) throw new Error("aborted");
+      for (const p of parts) if (p.status === "rejected") ctx.log(`⚠ Gemini không tra cứu được một phần (${String((p.reason as Error)?.message ?? p.reason).slice(0, 160)}).`);
+      field = parts.flatMap((p) => (p.status === "fulfilled" && p.value.trim() ? [p.value.trim()] : [])).join("\n\n") || undefined;
       if (field) ctx.record({ stage: "research", who: "gemini", text: field });
+      else ctx.log("⚠ Gemini không tra cứu được — Claude viết bản nghiên cứu từ kiến thức sẵn có.");
     } catch (err) {
       if (ctx.signal?.aborted) throw err;
       ctx.log(`⚠ Gemini không tra cứu được (${(err as Error).message.slice(0, 160)}) — Claude viết bản nghiên cứu từ kiến thức sẵn có.`);

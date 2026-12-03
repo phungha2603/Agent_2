@@ -524,25 +524,28 @@ export class VideoService extends EventEmitter {
     const seen: typeof all = [];
     for (const g of all) if ((await Promise.all(shotFrames(g.n).map((f) => exists(path.join(look, f))))).every(Boolean)) seen.push(g);
     if (!seen.length) throw new Error("rea-video không để lại khung hình của đoạn nào để xem.");
-    const out: ShotReview[] = [];
-    for (let k = 0; k < seen.length; k += 4) {
-      const group = seen.slice(k, k + 4);
-      const files = group.flatMap((g) => shotFrames(g.n).map((f) => path.join(look, f)));
-      const prompt = reviewPrompt(job, group);
-      let res = await strong.ask(prompt, undefined, undefined, { model: this.deps.aiFixModels!.review, files });
-      this.addAgy(job, job.stage, res.usage ?? { inputTokens: 0, outputTokens: 0 });
-      let review: ShotReview[];
-      try {
-        review = parseReview(res.text, group);
-      } catch (err) {
-        res = await strong.ask(`${prompt}\n\nYour previous answer could not be used: ${(err as Error).message}. Answer again with only the corrected \`\`\`json block.`, undefined, undefined, { model: this.deps.aiFixModels!.review, files });
+    // The groups go to agy together; its own queue (ANTIGRAVITY_CONCURRENCY) decides how many run at once.
+    const groups: (typeof seen)[] = [];
+    for (let k = 0; k < seen.length; k += 4) groups.push(seen.slice(k, k + 4));
+    const out = await Promise.all(
+      groups.map(async (group) => {
+        const files = group.flatMap((g) => shotFrames(g.n).map((f) => path.join(look, f)));
+        const prompt = reviewPrompt(job, group);
+        let res = await strong.ask(prompt, undefined, undefined, { model: this.deps.aiFixModels!.review, files });
         this.addAgy(job, job.stage, res.usage ?? { inputTokens: 0, outputTokens: 0 });
-        review = parseReview(res.text, group);
-      }
-      out.push(...review);
-      this.log(job, `Gemini ${this.deps.aiFixModels!.review} xem xong đoạn ${group.map((g) => g.n).join(", ")}.`);
-    }
-    return out;
+        let review: ShotReview[];
+        try {
+          review = parseReview(res.text, group);
+        } catch (err) {
+          res = await strong.ask(`${prompt}\n\nYour previous answer could not be used: ${(err as Error).message}. Answer again with only the corrected \`\`\`json block.`, undefined, undefined, { model: this.deps.aiFixModels!.review, files });
+          this.addAgy(job, job.stage, res.usage ?? { inputTokens: 0, outputTokens: 0 });
+          review = parseReview(res.text, group);
+        }
+        this.log(job, `Gemini ${this.deps.aiFixModels!.review} xem xong đoạn ${group.map((g) => g.n).join(", ")}.`);
+        return review;
+      }),
+    );
+    return out.flat();
   }
 
   /**

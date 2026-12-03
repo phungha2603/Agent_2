@@ -194,15 +194,21 @@ export function bibleText(s: Series): string {
 }
 
 /** What the visual researcher is asked first: it can search the web, so it brings what is published and what the things look like. */
-export function fieldResearchPrompt(job: VideoJob): string {
+/** The two parts of the field research, asked as two turns at once: each searches for its own half. */
+export const FIELD_PARTS = { facts: "ĐÃ TRA CỨU", looks: "NGOÀI ĐỜI TRÔNG RA SAO" } as const;
+
+export function fieldResearchPrompt(job: VideoJob, part: keyof typeof FIELD_PARTS): string {
+  const body = {
+    facts: `The facts this video stands on — numbers, how the thing works, what it is made of, how it is sold and used in Vietnam — each on its own line with the site you found it on. Prefer a maker's manual, a standard, a textbook, a public agency or a trade publication to a blog. A fact you looked for and did not find: say so. Never invent a number or a source.`,
+    looks: `The 3–6 things this video will have to show. For each, what a person standing in front of it in Vietnam sees: its shape and its size next to something familiar, its parts and where each sits, what it is made of and its usual colours, the place it is normally found and how it is held or used — and the one thing pictures of it usually get wrong. Plain description from product pages, manuals and repair guides; no comparisons to other things; "không chắc" for a detail you could not confirm.`,
+  };
   return `FIELD RESEARCH: You are the field researcher of a Vietnamese-language channel that explains knowledge. A colleague will write the research brief and an art director the pictures; neither can look anything up, so they work from what you bring back. Search the web before you answer.
 Topic: ${job.topic}
 ${job.notes ? `Notes from the channel owner: ${job.notes}\n` : ""}${briefControls(job, "research")}
-Answer in Vietnamese, plain text, at most about 900 words, in two parts with exactly these headings:
-ĐÃ TRA CỨU
-The facts this video stands on — numbers, how the thing works, what it is made of, how it is sold and used in Vietnam — each on its own line with the site you found it on. Prefer a maker's manual, a standard, a textbook, a public agency or a trade publication to a blog. A fact you looked for and did not find: say so. Never invent a number or a source.
-NGOÀI ĐỜI TRÔNG RA SAO
-The 3–6 things this video will have to show. For each, what a person standing in front of it in Vietnam sees: its shape and its size next to something familiar, its parts and where each sits, what it is made of and its usual colours, the place it is normally found and how it is held or used — and the one thing pictures of it usually get wrong. Plain description from product pages, manuals and repair guides; no comparisons to other things; "không chắc" for a detail you could not confirm.`;
+Another researcher is covering ${part === "facts" ? "what the things look like in real life" : "the facts and figures"}: leave that to them.
+Answer in Vietnamese, plain text, at most about 500 words, under exactly this heading:
+${FIELD_PARTS[part]}
+${body[part]}`;
 }
 
 /** `field` = what the field researcher found on the web: the brief is then checked against it, and its section 6 starts from it. */

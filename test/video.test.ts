@@ -2547,7 +2547,7 @@ describe("explainers that stay clear: still scenes, marks, the clip watch, resea
       async ask(prompt: string, _s: unknown, _session: unknown, extra: any) {
         asked.push({ prompt, model: extra?.model });
         if (down) throw new Error("agy failed");
-        if (prompt.startsWith("FIELD RESEARCH:")) return { text: "ĐÃ TRA CỨU\n- Nước sôi ở 100 độ (sgk)\nNGOÀI ĐỜI TRÔNG RA SAO\n- Nồi áp suất: nắp có van xả ở giữa" };
+        if (prompt.startsWith("FIELD RESEARCH:")) return { text: prompt.includes("\nNGOÀI ĐỜI TRÔNG RA SAO\n") ? "NGOÀI ĐỜI TRÔNG RA SAO\n- Nồi áp suất: nắp có van xả ở giữa" : "ĐÃ TRA CỨU\n- Nước sôi ở 100 độ (sgk)" };
         return { text: JSON.stringify({ style: "ảnh chụp đời thường", scenes: [1, 2, 3].map((n) => ({ scene: n, request: `field draw ${n}` })) }) };
       },
       end: async () => {},
@@ -2555,14 +2555,17 @@ describe("explainers that stay clear: still scenes, marks, the clip watch, resea
     const { svc, a } = await collabService({ strong, collab: { claudeModel: "claude-opus-5-5", geminiModel: "gemini-3.5-flash-lite", rounds: 3, visualModel: "gemini-4-hydrogen-high" } });
     const job: any = await svc.createExplainer({ topic: "Vì sao nồi áp suất nấu nhanh", engine: "collab" });
     await until(() => job.stage === "script_review");
-    expect(asked[0]).toMatchObject({ model: "gemini-4-hydrogen-high" });
+    // The lookup is two turns at once, one per half; both halves reach Claude.
+    expect(asked.slice(0, 2).map((x) => x.model)).toEqual(["gemini-4-hydrogen-high", "gemini-4-hydrogen-high"]);
+    expect(asked.slice(0, 2).every((x) => x.prompt.startsWith("FIELD RESEARCH:"))).toBe(true);
     const research = a.prompts.find((p) => p.startsWith("RESEARCH:"))!;
     expect(research).toContain("nắp có van xả ở giữa");
+    expect(research).toContain("Nước sôi ở 100 độ");
     expect(research).toContain("Claude sửa");
     expect(job.collab.debate[0]).toMatchObject({ stage: "research", who: "gemini" });
     await svc.decideScript(job.id, "approve");
     await until(() => job.stage === "image_review");
-    expect(asked[1].prompt.startsWith("IMAGE REQUESTS:")).toBe(true);
+    expect(asked[2].prompt.startsWith("IMAGE REQUESTS:")).toBe(true);
     expect(a.mediaCalls[0].prompt).toContain("field draw");
     expect(a.prompts.some((p) => p.startsWith("IMAGE REQUESTS:"))).toBe(false);
 
