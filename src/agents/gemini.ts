@@ -34,7 +34,7 @@ export function parseGoogleRetryDelayMs(errorBodyText: string): number | undefin
  * answered by the light model here. Text only: images a REVIEW: call carries
  * reach the light model alone.
  */
-export function createGeminiAgent(opts: { apiKeys: string[]; model?: string; strong?: StrongGemini }): Agent {
+export function createGeminiAgent(opts: { apiKeys: string[]; model?: string; strong?: StrongGemini; /** A lost Antigravity sign-in fails the call instead of answering with the light model (the video stops and tells the CEO). */ stopWhenSignedOut?: boolean }): Agent {
   const model = opts.model ?? DEFAULT_MODEL;
   const keyPool = createKeyPool(opts.apiKeys);
   const strong = opts.strong;
@@ -88,7 +88,7 @@ export function createGeminiAgent(opts: { apiKeys: string[]; model?: string; str
           onChunk?.(text);
           return { role: "gemini", content: text, verdict: verdictFor(prompt, text), usage };
         } catch (err) {
-          if (sendOpts?.signal?.aborted) throw err;
+          if (sendOpts?.signal?.aborted || (opts.stopWhenSignedOut && (err as Error).name === "AntigravitySignedOut")) throw err;
           console.warn(`Gemini ${strong.model} unavailable (${(err as Error).message}); answering with ${model}.`);
           onChunk?.(`\n…(${strong.model} unavailable, switching to ${model})…\n`);
         }

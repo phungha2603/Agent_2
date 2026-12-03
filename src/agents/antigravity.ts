@@ -21,6 +21,31 @@ export interface StrongGemini {
   end(session: string): Promise<void>;
 }
 
+/** `agy` has no Google sign-in left: only the CEO can fix it (run `agy`, sign in). The message is shown on the dashboard. */
+export class AntigravitySignedOut extends Error {
+  constructor() {
+    super("Antigravity (agy) đã mất đăng nhập Google — mở Terminal, chạy `agy`, đăng nhập lại rồi bấm Chạy lại");
+    this.name = "AntigravitySignedOut";
+  }
+}
+
+// At the start of a line: the JSON result is one line starting with "{", so a reply that quotes these words does not match.
+const SIGNED_OUT = /^\s*Authentication required\. Please visit/m;
+/** After a sign-out is seen, calls fail at once for this long instead of each starting an OAuth prompt that nobody answers. */
+const SIGNED_OUT_HOLD_MS = 60_000;
+/** agy renews its token when under ~5 minutes are left (seen: kept at 7.5, renewed at 3.9); calls go one at a time from here on. */
+const RENEW_MARGIN_MS = 10 * 60_000;
+
+/** The latest token expiry agy's log tells of (the one loaded, or the new one after a renewal), in ms. */
+export function tokenExpiry(log: string): number | undefined {
+  let latest: number | undefined;
+  for (const m of log.matchAll(/expiry=(\d{4}-\d\d-\d\d) (\d\d:\d\d:\d\d)(?:\.\d+)? ([+-]\d\d)(\d\d)/g)) {
+    const t = Date.parse(`${m[1]}T${m[2]}${m[3]}:${m[4]}`);
+    if (Number.isFinite(t) && (latest === undefined || t > latest)) latest = t;
+  }
+  return latest;
+}
+
 interface PrintResult {
   conversation_id?: string;
   status?: string;
@@ -146,8 +171,78 @@ export function createAntigravityRunner(opts: {
   const load = async () => (sessions ??= JSON.parse(await readFile(sessionsFile, "utf8").catch(() => "{}")) as Record<string, SessionState>);
   const save = () => writeFileAtomic(sessionsFile, JSON.stringify(sessions ?? {}, null, 2));
 
-  const run = (args: string[], timeoutSec: number, signal?: AbortSignal, cwd = opts.workDir) =>
-    runCli(opts.bin, args, "", cwd, timeoutSec * 1000, undefined, signal, "agy", " — set ANTIGRAVITY_CLI to the absolute path of agy");
+  /**
+   * Several agy processes that start while the token is about to expire each
+   * renew it, and the sign-in was lost that way (03/12/2026: five `/usage`
+   * readings in one second, the next call found no token). So while the
+   * expiry is unknown or near, processes start one after another; each holds
+   * the line until its log tells an expiry that is far enough away.
+   */
+  let expiry: number | undefined;
+  /** agy's log stopped telling the expiry (another version): no line to hold, calls run as before. */
+  let blind = false;
+  let signedOutAt = 0;
+  let line: Promise<unknown> = Promise.resolve();
+  const settled = () => blind || (expiry !== undefined && Date.now() < expiry - RENEW_MARGIN_MS);
+  const learn = async (logFile: string) => {
+    const t = tokenExpiry(await readFile(logFile, "utf8").catch(() => ""));
+    if (t !== undefined) expiry = t;
+    return t !== undefined;
+  };
+
+  async function spawnAgy(args: string[], timeoutSec: number, signal?: AbortSignal, cwd = opts.workDir) {
+    const stop = new AbortController();
+    const onAbort = () => stop.abort();
+    signal?.addEventListener("abort", onAbort, { once: true });
+    let signedOut = false;
+    const watch = (chunk: string) => {
+      if (!SIGNED_OUT.test(chunk)) return;
+      signedOut = true;
+      stop.abort();
+    };
+    try {
+      const proc = await runCli(opts.bin, args, "", cwd, timeoutSec * 1000, watch, stop.signal, "agy", " — set ANTIGRAVITY_CLI to the absolute path of agy", watch);
+      if (SIGNED_OUT.test(proc.stdout) || SIGNED_OUT.test(proc.stderr)) signedOut = true;
+      if (!signedOut) return proc;
+    } catch (err) {
+      if (!signedOut || signal?.aborted) throw err;
+    } finally {
+      signal?.removeEventListener("abort", onAbort);
+    }
+    signedOutAt = Date.now();
+    expiry = undefined;
+    throw new AntigravitySignedOut();
+  }
+
+  /** `logFile`: where this process writes its log, when it has one to learn the expiry from. */
+  async function run(args: string[], timeoutSec: number, signal?: AbortSignal, cwd = opts.workDir, logFile?: string) {
+    if (signal?.aborted) return spawnAgy(args, timeoutSec, signal, cwd);
+    if (Date.now() - signedOutAt < SIGNED_OUT_HOLD_MS) throw new AntigravitySignedOut();
+    if (settled()) return spawnAgy(args, timeoutSec, signal, cwd);
+    let free!: () => void;
+    const before = line;
+    line = new Promise<void>((r) => (free = r));
+    await before;
+    try {
+      if (Date.now() - signedOutAt < SIGNED_OUT_HOLD_MS) throw new AntigravitySignedOut();
+      if (settled()) free();
+      if (settled() || !logFile) return await spawnAgy(args, timeoutSec, signal, cwd);
+      const proc = spawnAgy(args, timeoutSec, signal, cwd);
+      // The token is loaded (and renewed) in the first second or two; the rest of a long turn need not hold the others.
+      let done = false;
+      const ended = proc.then(() => undefined, () => undefined).then(() => void (done = true));
+      while (!done && !((await learn(logFile)) && settled())) await Promise.race([ended, new Promise((r) => setTimeout(r, 250))]);
+      free();
+      const res = await proc;
+      if (!(await learn(logFile)) && expiry === undefined && !blind) {
+        blind = true;
+        log("Antigravity: agy's log no longer tells the token expiry; calls are not lined up around a renewal.");
+      }
+      return res;
+    } finally {
+      free();
+    }
+  }
   const clean = (conversationId: string) => run(["conversations", "clean", "-y", conversationId], 30).catch(() => undefined);
 
   /** One `agy -p` call; checks the status and (for a real turn) that the requested model served it. */
@@ -170,7 +265,7 @@ export function createAntigravityRunner(opts: {
         "--log-file",
         logFile,
       ];
-      const proc = await run(args, opts.timeoutSec + 30, signal, cwd);
+      const proc = await run(args, opts.timeoutSec + 30, signal, cwd, logFile);
       const result = parsePrintResult(proc.stdout);
       if (!result || result.status !== "SUCCESS" || typeof result.response !== "string") {
         if (result?.conversation_id && !conversationId) await clean(result.conversation_id);
@@ -206,7 +301,12 @@ export function createAntigravityRunner(opts: {
   let last: { quota: AgyQuota; t: number } | undefined;
   const readOnce = async () => {
     await mkdir(opts.workDir, { recursive: true });
-    return parseQuota((await run(["-p", "/usage", "--output-format", "json"], 30)).stdout);
+    const logFile = path.join(opts.workDir, `agy-${randomUUID()}.log`);
+    try {
+      return parseQuota((await run(["-p", "/usage", "--output-format", "json", "--log-file", logFile], 30, undefined, opts.workDir, logFile)).stdout);
+    } finally {
+      await rm(logFile, { force: true });
+    }
   };
   async function readQuota(): Promise<AgyQuota | undefined> {
     if (opts.trackQuota === false) return undefined;
@@ -253,7 +353,7 @@ export function createAntigravityRunner(opts: {
         s = { ...s, ...totalsOf(c), compactions: s.compactions + 1 };
         log(`Antigravity: compacted ${key} (${s.contextTokens} tokens of context).`);
       } catch (err) {
-        if (signal?.aborted) throw err;
+        if (signal?.aborted || err instanceof AntigravitySignedOut) throw err;
         log(`Antigravity: /compact failed for ${key} (${(err as Error).message.slice(0, 160)}); continuing.`);
       }
     }
@@ -261,7 +361,7 @@ export function createAntigravityRunner(opts: {
     try {
       r = await call(prompt, s?.conversationId, signal);
     } catch (err) {
-      if (!s || signal?.aborted) throw err;
+      if (!s || signal?.aborted || err instanceof AntigravitySignedOut) throw err;
       // The conversation may be gone (deleted in the app): start this session over once.
       log(`Antigravity: ${key} could not continue (${(err as Error).message.slice(0, 160)}); starting a new conversation.`);
       await forget(key);

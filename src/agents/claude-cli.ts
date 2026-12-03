@@ -38,6 +38,7 @@ export function runCli(
   signal?: AbortSignal,
   name = "claude CLI",
   startHint = " — set CLAUDE_CLI_COMMAND to the absolute path from `which claude`",
+  onStderr?: (chunk: string) => void,
 ): Promise<ProcessResult> {
   return new Promise((resolve, reject) => {
     if (signal?.aborted) return reject(abortError());
@@ -67,6 +68,7 @@ export function runCli(
     });
     child.stderr.on("data", (chunk: string) => {
       stderr += chunk;
+      onStderr?.(chunk);
     });
     child.on("error", (err) => {
       clearTimeout(timer);

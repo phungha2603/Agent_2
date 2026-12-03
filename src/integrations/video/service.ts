@@ -1,7 +1,7 @@
 import { AsyncLocalStorage } from "node:async_hooks";
 import { createHash } from "node:crypto";
 import { EventEmitter } from "node:events";
-import { access, copyFile, mkdir, readFile, readdir, rename, rm, writeFile } from "node:fs/promises";
+import { access, copyFile, mkdir, open, readFile, readdir, rename, rm, writeFile } from "node:fs/promises";
 import path from "node:path";
 import type { Agent, AgyQuota, ClaudeQuota, Usage } from "../../types.js";
 import { onQuota } from "../../agents/claudeQuota.js";
@@ -28,7 +28,7 @@ import { MAX_SOURCES, fetchSources, linksIn, parseAudience, parseHook } from "./
 import type { TextCheck, TextVerdict } from "./textCheck.js";
 import type { Locate } from "./locate.js";
 import type { ClipWatch } from "./clipWatch.js";
-import type { ImageFix } from "./imageFix.js";
+import { drawerLogoBox, pngSize, type ImageFix } from "./imageFix.js";
 import { BED_LUFS, BED_UNDER_VOICE_DB, SPOT_MEAN_DB, SPOT_UNDER_VOICE_DB, gainUnder, voiceDb, type SfxKind, type SfxLibrary } from "./sfx.js";
 import { parseBreakdown, referenceBrief, type ReaVideo } from "./aiLook.js";
 import type { ModelRow } from "./modelMap.js";
@@ -2372,6 +2372,7 @@ export class VideoService extends EventEmitter {
       try {
         const file = await drawer.draw(prompt, out.dir, `gw-img-${id}`, refs, signal);
         onWeb?.(true, (Date.now() - t0) / 1000);
+        await this.eraseDrawerLogo(out, file, signal);
         return file;
       } catch (e) {
         if (signal.aborted) throw e;
@@ -2385,6 +2386,30 @@ export class VideoService extends EventEmitter {
         out.log(`⚠ ${drawer.name} lỗi lần ${n}/${tries}: ${why} — vẽ lại sau ${wait} giây.`);
         await sleep(wait * 1000, signal);
       }
+    }
+  }
+
+  /**
+   * The Gemini app's mark is painted out of a new picture in place, before
+   * anything looks at it: the review, the second-camera picture drawn from
+   * it and Muse's clips all start from this file.
+   */
+  private async eraseDrawerLogo(out: Out, file: string, signal: AbortSignal): Promise<void> {
+    const fix = this.deps.imageFix;
+    if (!fix) return;
+    const src = path.join(out.dir, file);
+    try {
+      const fh = await open(src, "r");
+      const head = Buffer.alloc(24);
+      await fh.read(head, 0, 24, 0).finally(() => fh.close());
+      const size = pngSize(head);
+      const box = size && drawerLogoBox(size.width, size.height);
+      if (!box) return;
+      const tmp = path.join(out.dir, `nologo-${file}`);
+      await fix.inpaint(src, tmp, [box], signal);
+      await rename(tmp, src);
+    } catch (e) {
+      if (!signal.aborted) out.log(`⚠ Không xoá được logo Gemini ở góc ảnh (${(e as Error).message.slice(0, 160)}) — bước dò chữ kiểm tiếp.`);
     }
   }
 
@@ -2714,6 +2739,7 @@ export class VideoService extends EventEmitter {
       const res = await Promise.all(looking.get(i) ?? []);
       if (signal.aborted) return;
       const broke = res.find((r): r is Error => r instanceof Error);
+      if (broke instanceof DrawerDown) throw broke;
       if (broke) {
         failed.add(i);
         clipErrors.push({ scene: i + 1, error: broke.message });
@@ -2900,6 +2926,8 @@ export class VideoService extends EventEmitter {
       try {
         seen[file] = await watch(path.join(this.jobDir(job.id), file), request);
       } catch (e) {
+        // Unwatched clips must not reach the cut unnoticed: the stage stops, and a retry watches the clips still unseen.
+        if ((e as Error).name === "AntigravitySignedOut") throw new DrawerDown(`${(e as Error).message}. Đã ngưng ở bước xem clip — clip đã làm được giữ nguyên.`);
         if (!signal.aborted) this.log(job, `⚠ Gemini không xem được clip ${label} (${(e as Error).message.slice(0, 160)}) — clip vẫn dùng, chỉ kiểm theo khung hình.`);
         return [];
       }

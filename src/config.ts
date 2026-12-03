@@ -342,7 +342,7 @@ export function buildVideoDeps(muse?: MuseAgent): VideoDeps {
   let gemini: Agent | null = null;
   let claude: Agent | null = null;
   if (writer === "real") {
-    gemini = createGeminiAgent({ apiKeys: geminiApiKeys(), model: process.env.VIDEO_GEMINI_MODEL || process.env.GEMINI_MODEL, strong: geminiStrong() });
+    gemini = createGeminiAgent({ apiKeys: geminiApiKeys(), model: process.env.VIDEO_GEMINI_MODEL || process.env.GEMINI_MODEL, strong: geminiStrong(), stopWhenSignedOut: true });
     claude =
       claudeProvider() === "api"
         ? createClaudeAgent({ apiKey: requireEnv("ANTHROPIC_API_KEY"), model: process.env.VIDEO_CLAUDE_MODEL || process.env.CLAUDE_MODEL })

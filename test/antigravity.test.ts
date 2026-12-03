@@ -3,7 +3,7 @@ import { existsSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { describe, expect, it } from "vitest";
-import { createAntigravityRunner, newestQuota, parsePrintResult, parseQuota, servedModel } from "../src/agents/antigravity.js";
+import { AntigravitySignedOut, createAntigravityRunner, newestQuota, parsePrintResult, parseQuota, servedModel, tokenExpiry } from "../src/agents/antigravity.js";
 
 /** A stand-in for `agy`: logs its args, writes the log the real one writes, prints the JSON result. */
 async function fakeAgy(dir: string, opts: { logModel: string; status?: string }) {
@@ -222,5 +222,67 @@ echo '{"conversation_id":"c","status":"SUCCESS","response":"ok","usage":{"input_
     const second = calls.findIndex((c) => c.startsWith("-p b"));
     expect(calls[second - 1]).toMatch(/^(-p \/usage|conversations clean)/);
     expect(calls.slice(0, second).filter((c) => c.startsWith("-p a")).length).toBe(1);
+  });
+});
+
+describe("Antigravity sign-in", () => {
+  const stamp = (ms: number) => `${new Date(ms).toISOString().replace("T", " ").replace("Z", "000")} +0000 UTC`;
+
+  it("reads the latest token expiry from agy's log", () => {
+    const log = "keyring.go:64] keyringAuth: loaded token, expiry=2026-12-03 14:26:38.083499 +0700 +07 expired=false\nbrowser.go:268] token refreshed, new expiry=2026-12-03 15:22:41.535678 +0700 +07 m=+3599.2";
+    expect(tokenExpiry(log)).toBe(Date.parse("2026-12-03T15:22:41+07:00"));
+    expect(tokenExpiry("no such line")).toBeUndefined();
+  });
+
+  it("fails with AntigravitySignedOut, at once on the next call, and keeps the session", async () => {
+    const dir = await mkdtemp(path.join(os.tmpdir(), "agy-"));
+    const bin = path.join(dir, "agy");
+    await writeFile(bin, `#!/bin/sh\necho "$*" >> "${dir}/calls.txt"\necho 'Authentication required. Please visit the URL to log in:'\necho '  https://accounts.google.com/o/oauth2/auth'\nexec sleep 20\n`);
+    await chmod(bin, 0o755);
+    const workDir = path.join(dir, "work");
+    const runner = createAntigravityRunner({ bin, model: "m", workDir, timeoutSec: 30, concurrency: 2, trackQuota: false });
+    const t = Date.now();
+    await expect(runner.ask("hi", undefined, "video-1")).rejects.toBeInstanceOf(AntigravitySignedOut);
+    await expect(runner.ask("again")).rejects.toBeInstanceOf(AntigravitySignedOut);
+    expect(Date.now() - t).toBeLessThan(10_000);
+    expect((await readFile(path.join(dir, "calls.txt"), "utf8")).trim().split("\n")).toHaveLength(1);
+  });
+
+  it("does not take a reply that quotes the sign-in words for a sign-out", async () => {
+    const dir = await mkdtemp(path.join(os.tmpdir(), "agy-"));
+    const bin = path.join(dir, "agy");
+    await writeFile(
+      bin,
+      `#!/bin/sh\nif [ "$1" = "conversations" ]; then exit 0; fi\nwhile [ $# -gt 0 ]; do if [ "$1" = "--log-file" ]; then LOG="$2"; fi; shift; done\nprintf 'Resolving model m\\nPropagating selected model override to backend\\n' > "$LOG"\necho '{"conversation_id":"c","status":"SUCCESS","response":"Authentication required. Please visit the page","usage":{}}'\n`,
+    );
+    await chmod(bin, 0o755);
+    const runner = createAntigravityRunner({ bin, model: "m", workDir: path.join(dir, "work"), timeoutSec: 30, concurrency: 1, trackQuota: false });
+    expect((await runner.ask("hi")).text).toContain("Authentication required");
+  });
+
+  it("starts processes one after another until a log tells an expiry that is far away", async () => {
+    const dir = await mkdtemp(path.join(os.tmpdir(), "agy-"));
+    const bin = path.join(dir, "agy");
+    // Each process tells when it starts and when it has loaded its token; only the first has to renew (slow).
+    await writeFile(
+      bin,
+      `#!/bin/sh
+if [ "$1" = "conversations" ]; then exit 0; fi
+echo start >> "${dir}/calls.txt"
+while [ $# -gt 0 ]; do if [ "$1" = "--log-file" ]; then LOG="$2"; fi; shift; done
+if [ ! -f "${dir}/renewed" ]; then sleep 0.6; touch "${dir}/renewed"; fi
+printf 'token refreshed, new expiry=${stamp(Date.now() + 3_600_000)}\\nResolving model m\\nPropagating selected model override to backend\\n' > "$LOG"
+echo auth >> "${dir}/calls.txt"
+sleep 0.3
+echo '{"conversation_id":"c","status":"SUCCESS","response":"ok","usage":{}}'
+`,
+    );
+    await chmod(bin, 0o755);
+    const runner = createAntigravityRunner({ bin, model: "m", workDir: path.join(dir, "work"), timeoutSec: 30, concurrency: 3, trackQuota: false });
+    await Promise.all([runner.ask("a"), runner.ask("b"), runner.ask("c")]);
+    const order = (await readFile(path.join(dir, "calls.txt"), "utf8")).trim().split("\n");
+    // The first alone until its token is there; the other two then start together.
+    expect(order).toEqual(["start", "auth", "start", "start", "auth", "auth"]);
+    await runner.ask("d");
   });
 });

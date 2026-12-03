@@ -65,3 +65,22 @@ export function createImageFix(opts: { uv?: string; timeoutSec?: number } = {}):
     },
   };
 }
+
+/**
+ * Where the Gemini app stamps its four-pointed star, as an inpaint box
+ * ([ymin, xmin, ymax, xmax], 0–1000). Measured on 1536×2752 pictures
+ * (03/12/2026, five out of five): a 96 px mark, 64–160 px from the right
+ * and bottom edges. The text check called every one of them clean, so the
+ * mark is painted out by position. Another shape of picture is left to the
+ * text check: the mark's place there has not been measured.
+ */
+export function drawerLogoBox(width: number, height: number): number[] | undefined {
+  if (!(width > 0) || Math.abs(height / width - 2752 / 1536) > 0.03) return undefined;
+  return [942, 896, 977, 958];
+}
+
+/** Width and height from a PNG's header. */
+export function pngSize(head: Buffer): { width: number; height: number } | undefined {
+  if (head.length < 24 || head.readUInt32BE(0) !== 0x89504e47 || head.toString("ascii", 12, 16) !== "IHDR") return undefined;
+  return { width: head.readUInt32BE(16), height: head.readUInt32BE(20) };
+}
