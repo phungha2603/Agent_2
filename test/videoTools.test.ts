@@ -206,6 +206,10 @@ describe("video tools: parsing and prompts", () => {
     expect(parseProposal('{"agree": true, "style": "blueprint", "idea": ""}', styles, theirs).agree).toBe(true);
     expect(parseProposal('{"agree": true, "style": "chalkboard", "idea": "' + idea + '"}', styles, theirs).agree).toBe(false);
     expect(parseProposal('{"style": "chalkboard", "alternates": ["blueprint", "nope", "chalkboard"], "idea": "' + idea + '"}', styles).alternates).toEqual(["blueprint"]);
+    // Claude, 03/12/2026: a first block without "idea", then the complete one.
+    const twice = '```json\n{"style": "chalkboard", "why": "x"}\n```\n\nBản đầy đủ:\n\n```json\n{"style": "chalkboard", "why": "x", "idea": "' + idea + '"}\n```';
+    expect(parseProposal(twice, styles).idea).toBe(idea);
+    expect(() => parseProposal('```json\n{"style": "chalkboard"}\n```\n```json\n{"style": "chalkboard", "idea": "ngắn"}\n```', styles)).toThrow(/idea/);
   });
 
   it("lets Claude and Gemini settle the style: blind first, then in turn, five turns each at most", async () => {

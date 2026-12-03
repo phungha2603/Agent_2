@@ -1,4 +1,4 @@
-import { existsSync } from "node:fs";
+import { existsSync, mkdirSync } from "node:fs";
 import "dotenv/config";
 import { createRoleSupport } from "./org/runtime.js";
 import os from "node:os";
@@ -331,6 +331,9 @@ export function buildVideoDeps(muse?: MuseAgent): VideoDeps {
   let gemini: Agent | null = null;
   let claude: Agent | null = null;
   if (writer === "real") {
+    // Outside the repo: a turn run inside it is sent this project's CLAUDE.md with every prompt.
+    const claudeDir = path.join(os.homedir(), ".cache", "agent2-claude");
+    if (claudeProvider() !== "api") mkdirSync(claudeDir, { recursive: true });
     gemini = createGeminiAgent({ apiKeys: geminiApiKeys(), model: process.env.VIDEO_GEMINI_MODEL || process.env.GEMINI_MODEL, strong: geminiStrong(), stopWhenSignedOut: true });
     claude =
       claudeProvider() === "api"
@@ -338,7 +341,9 @@ export function buildVideoDeps(muse?: MuseAgent): VideoDeps {
         : createClaudeCliAgent({
             command: process.env.CLAUDE_CLI_COMMAND,
             model: process.env.VIDEO_CLAUDE_MODEL || process.env.CLAUDE_MODEL,
-            cwd: dataDir,
+            cwd: claudeDir,
+            // Turns that must run in a video's folder (frames, HyperFrames, styled film) are still inside the repo.
+            userSettingsOnly: true,
             stream: false,
             timeoutSec: num("CLAUDE_CLI_TIMEOUT_SEC", 900),
             tools: "", // the prompt carries everything; no file access needed

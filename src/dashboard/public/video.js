@@ -604,12 +604,12 @@ function filmStyleBlock(job) {
   if (!state.filmStyles) loadFilmStyles();
   const list = state.filmStyles ?? [];
   const cats = [...new Set(list.map((s) => s.category))];
-  const options = cats.map((c) => `<optgroup label="${esc(c)}">${list.filter((s) => s.category === c && s.slug !== st.slug).map((s) => `<option value="${esc(s.slug)}"${s.slug === st.runnerUp?.slug ? " selected" : ""}>${esc(s.name)}</option>`).join("")}</optgroup>`).join("");
+  const options = cats.map((c) => `<optgroup label="${esc(c)}">${list.filter((s) => s.category === c && s.slug !== st.slug).map((s) => `<option value="${esc(s.slug)}">${esc(s.name)}</option>`).join("")}</optgroup>`).join("");
   return `<div class="vid-ailook small">
     <div><b>Phong cách phim: ${esc(st.name)}</b> · ${st.by === "ceo" ? "bạn chọn" : "AI chọn"} <span class="qstate ${st.agreed ? "q-done" : "q-error"}">${st.agreed ? `Claude + Gemini cùng ý (${st.rounds} lượt)` : "Claude và Gemini chưa cùng ý sau 5 lượt — Gemini quyết định"}</span></div>
     ${st.idea ? `<div><span class="muted">Hướng hình:</span> ${esc(st.idea)}</div>` : ""}
     ${st.runnerUp ? `<div class="muted">Lựa chọn thứ hai: ${esc(st.runnerUp.name)}${st.runnerUp.why ? ` — ${esc(st.runnerUp.why)}` : ""}</div>` : ""}
-    ${list.length ? `<label class="panel-sub">Đổi phong cách (AI bàn lại hướng hình và viết lại phần hình của kịch bản)<span class="vid-inline-row"><select data-k="film-style">${options}</select><button class="btn btn-small" data-action="vid-film-style" data-job="${esc(job.id)}">Đổi phong cách</button></span></label>` : ""}
+    ${list.length ? `<label class="panel-sub">Đổi phong cách (AI bàn lại hướng hình và viết lại phần hình của kịch bản)<span class="vid-inline-row"><select data-k="film-style"><option value="">— chọn phong cách —</option>${options}</select><button class="btn btn-small" data-action="vid-film-style" data-job="${esc(job.id)}">Đổi phong cách</button></span></label>` : ""}
   </div>`;
 }
 
@@ -1554,7 +1554,11 @@ async function videoAction(action, ds) {
   }
   if (action === "vid-film-style") {
     const pick = val("film-style");
-    if (pick?.value && (await post(jobUrl("style"), { style: pick.value }))) toast(`Đã đổi phong cách sang "${pick.selectedOptions[0]?.textContent ?? pick.value}": AI bàn lại hướng hình và viết lại phần hình.`);
+    if (!pick?.value) return toast("Chọn một phong cách trong danh sách trước.");
+    const name = pick.selectedOptions[0]?.textContent ?? pick.value;
+    // One stray click used to throw away the look the AIs had agreed on (03/12/2026).
+    if (!confirm(`Đổi phong cách phim sang "${name}"? Hướng hình đã thống nhất sẽ bị bỏ: AI bàn lại hướng hình và viết lại phần hình của kịch bản (lời đọc giữ nguyên).`)) return;
+    if (await post(jobUrl("style"), { style: pick.value })) toast(`Đã đổi phong cách sang "${name}": AI bàn lại hướng hình và viết lại phần hình.`);
     return;
   }
   if (action === "vid-music-mood") {

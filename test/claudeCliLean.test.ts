@@ -36,6 +36,12 @@ describe("Claude CLI lean mode", () => {
     expect(args[args.indexOf("--mcp-config") + 1]).toBe('{"mcpServers":{}}');
   });
 
+  it("leaves the project's CLAUDE.md and settings out when asked", async () => {
+    const own = await argsOf(createClaudeCliAgent({ command: fakeClaude(), userSettingsOnly: true }));
+    expect(own[own.indexOf("--setting-sources") + 1]).toBe("user");
+    expect(await argsOf(createClaudeCliAgent({ command: fakeClaude() }))).not.toContain("--setting-sources");
+  });
+
   it("can allow just file reading, or restore the full CLI", async () => {
     const read = await argsOf(createClaudeCliAgent({ command: fakeClaude(), tools: "Read,Grep,Glob" }));
     expect(read[read.indexOf("--tools") + 1]).toBe("Read,Grep,Glob");

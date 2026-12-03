@@ -151,25 +151,45 @@ Answer with exactly one \`\`\`json block:
 {"choice": "A" or "B", "why": "2–3 Vietnamese sentences: what decided it"}`;
 }
 
+/**
+ * A reply sometimes carries several ```json blocks — a first one cut short,
+ * then "here is the complete one". The last block that reads is the answer.
+ */
+function lastUsable<T>(text: string, read: (o: any) => T): T {
+  const blocks = [...text.matchAll(/```(?:json)?\s*\n([\s\S]*?)```/g)].map((m) => m[1]);
+  if (blocks.length < 2) return read(extractJson(text));
+  let first: unknown;
+  for (const raw of blocks.reverse()) {
+    try {
+      return read(JSON.parse(raw));
+    } catch (err) {
+      first ??= err;
+    }
+  }
+  throw first;
+}
+
 export function parseRuling(text: string): { choice: "claude" | "gemini"; why: string } {
-  const o = extractJson(text) as any;
-  const c = str(o?.choice).toUpperCase();
-  if (c !== "A" && c !== "B") throw new Error('"choice" must be "A" or "B"');
-  return { choice: c === "A" ? "claude" : "gemini", why: str(o?.why).slice(0, 800) };
+  return lastUsable(text, (o) => {
+    const c = str(o?.choice).toUpperCase();
+    if (c !== "A" && c !== "B") throw new Error('"choice" must be "A" or "B"');
+    return { choice: c === "A" ? ("claude" as const) : ("gemini" as const), why: str(o?.why).slice(0, 800) };
+  });
 }
 
 const str = (v: unknown) => (typeof v === "string" ? v.trim() : "");
 
 export function parseProposal(text: string, styles: FilmStyle[], theirs?: Proposal): Proposal {
-  const o = extractJson(text) as any;
-  const style = str(o?.style).toLowerCase();
-  if (!styles.some((s) => s.slug === style)) throw new Error(`"style" must be one of the listed slugs, got "${style}"`);
-  // A yes to another style than the one on the table is not a yes.
-  const agree = Boolean(theirs) && o?.agree === true && style === theirs!.style;
-  const idea = str(o?.idea).slice(0, 2500);
-  if (!agree && idea.length < 40) throw new Error('"idea" is missing: the full visual direction is needed');
-  const alternates = (Array.isArray(o?.alternates) ? o.alternates : []).map((a: unknown) => str(a).toLowerCase()).filter((a: string) => a !== style && styles.some((s) => s.slug === a));
-  return { style, why: str(o?.why).slice(0, 800), idea, alternates, agree };
+  return lastUsable(text, (o) => {
+    const style = str(o?.style).toLowerCase();
+    if (!styles.some((s) => s.slug === style)) throw new Error(`"style" must be one of the listed slugs, got "${style}"`);
+    // A yes to another style than the one on the table is not a yes.
+    const agree = Boolean(theirs) && o?.agree === true && style === theirs!.style;
+    const idea = str(o?.idea).slice(0, 2500);
+    if (!agree && idea.length < 40) throw new Error('"idea" is missing: the full visual direction is needed');
+    const alternates = (Array.isArray(o?.alternates) ? o.alternates : []).map((a: unknown) => str(a).toLowerCase()).filter((a: string) => a !== style && styles.some((s) => s.slug === a));
+    return { style, why: str(o?.why).slice(0, 800), idea, alternates, agree };
+  });
 }
 
 /**

@@ -105,7 +105,21 @@ export function runCli(
  * and "default" restores the full CLI.
  */
 export function createClaudeCliAgent(
-  opts: { command?: string; model?: string; cwd?: string; stream?: boolean; timeoutSec?: number; tools?: string } = {},
+  opts: {
+    command?: string;
+    model?: string;
+    cwd?: string;
+    stream?: boolean;
+    timeoutSec?: number;
+    tools?: string;
+    /**
+     * Leave out what the directory it runs in would add: CLAUDE.md, project
+     * settings and their hooks. For calls about something other than that
+     * project — a video turn inside this repo was sent the whole CLAUDE.md
+     * (a 33 KB prompt went out as 84 KB, measured 03/12/2026).
+     */
+    userSettingsOnly?: boolean;
+  } = {},
 ): Agent {
   const bin = opts.command ?? "claude";
   const timeoutMs = (opts.timeoutSec ?? 900) * 1000;
@@ -119,6 +133,7 @@ export function createClaudeCliAgent(
   let lean = toolsSetting !== "default";
   const leanArgs = (tools: string) =>
     lean ? ["--tools", tools, "--strict-mcp-config", "--mcp-config", '{"mcpServers":{}}', "--disable-slash-commands"] : [];
+  const sourceArgs = opts.userSettingsOnly ? ["--setting-sources", "user"] : [];
 
   interface CallSetup {
     cwd?: string;
@@ -155,7 +170,7 @@ export function createClaudeCliAgent(
     };
     const proc = await runCli(
       bin,
-      ["-p", "--output-format", "stream-json", "--verbose", "--include-partial-messages", ...modelArgs(call), ...leanArgs(call.tools), ...turnArgs(call)],
+      ["-p", "--output-format", "stream-json", "--verbose", "--include-partial-messages", ...modelArgs(call), ...leanArgs(call.tools), ...sourceArgs, ...turnArgs(call)],
       input,
       call.cwd,
       call.timeoutMs ?? timeoutMs,
@@ -174,7 +189,7 @@ export function createClaudeCliAgent(
   }
 
   async function runPlain(input: string, call: CallSetup, onChunk?: (t: string) => void, signal?: AbortSignal): Promise<{ text: string }> {
-    const proc = await runCli(bin, ["-p", ...modelArgs(call), ...leanArgs(call.tools), ...turnArgs(call)], input, call.cwd, call.timeoutMs ?? timeoutMs, undefined, signal);
+    const proc = await runCli(bin, ["-p", ...modelArgs(call), ...leanArgs(call.tools), ...sourceArgs, ...turnArgs(call)], input, call.cwd, call.timeoutMs ?? timeoutMs, undefined, signal);
     if (proc.code !== 0) {
       if (call.maxTurns && /max(imum)?[ _-]?turns/i.test(`${proc.stdout}\n${proc.stderr}`)) {
         throw new MaxTurnsReached(`claude CLI used up its ${call.maxTurns} turns before answering`);
