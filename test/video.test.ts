@@ -1447,7 +1447,7 @@ describe("collab engine (Claude · Gemini · Muse)", async () => {
         async close() {},
       };
       const { svc } = await service({ claude: a.claude, gemini: a.gemini, muse: a.muse, renderer, geminiWeb, geminiWebRetrySec: 0, geminiWebAttempts: 1, collab: { claudeModel: "m", geminiModel: "g", rounds: 1 } });
-      const job: any = await svc.createExplainer({ topic: "Vì sao trời xanh", engine: "collab", format: "short" });
+      const job: any = await svc.createExplainer({ topic: "Vì sao trời xanh", engine: "collab", format: "short", clips: "all" });
       await until(() => job.stage === "script_review");
       await svc.decideScript(job.id, "approve");
       await until(() => job.stage === "image_review");
@@ -1503,7 +1503,7 @@ describe("collab engine (Claude · Gemini · Muse)", async () => {
       clipTools: tools,
       collab: { claudeModel: "claude-opus-5-5", geminiModel: "gemini-3.5-flash-lite", rounds: 1, reviewRounds: 1 },
     });
-    const job: any = await svc.createExplainer({ topic: "Vì sao trời xanh", engine: "collab", format: "short" });
+    const job: any = await svc.createExplainer({ topic: "Vì sao trời xanh", engine: "collab", format: "short", clips: "all" });
     await until(() => job.stage === "script_review");
     await svc.decideScript(job.id, "approve");
     await until(() => job.stage === "image_review");
@@ -1943,7 +1943,7 @@ describe("collab engine (Claude · Gemini · Muse)", async () => {
       collab: { claudeModel: "claude-opus-5-5", geminiModel: "gemini-3.5-flash-lite", rounds: 3 },
     });
     expect(svc.snapshot().config.collab).toBe(true);
-    const job: any = await svc.createExplainer({ topic: "Vì sao trời xanh", engine: "collab", format: "short" });
+    const job: any = await svc.createExplainer({ topic: "Vì sao trời xanh", engine: "collab", format: "short", clips: "all" });
     await until(() => job.stage === "script_review");
     expect(job.research).toBe("bản nghiên cứu v2");
     expect(job.collab).toMatchObject({ researchAgreed: true, researchRounds: 2, scriptAgreed: true, claudeApproved: true });
@@ -2270,7 +2270,7 @@ describe("collab engine (Claude · Gemini · Muse)", async () => {
     };
     const { svc, a } = await collabService({ reaVideo, strong, aiFixModels: { review: "hydrogen", propose: "neon-high" } });
     expect(svc.snapshot().config.aiFix).toEqual({ review: "hydrogen", propose: "neon-high" });
-    video = await svc.createExplainer({ topic: "Vì sao trời xanh", engine: "collab" });
+    video = await svc.createExplainer({ topic: "Vì sao trời xanh", engine: "collab", clips: "all" });
     await approveToFinal(svc, video);
     await until(() => Boolean(video.aiLook));
     await svc.analyzeAiLook(video.id);
@@ -2340,5 +2340,215 @@ describe("collab engine (Claude · Gemini · Muse)", async () => {
     const { svc } = await service({ claude: a.claude, gemini: a.gemini, muse: { role: "muse", send: a.muse.send } as any, collab: { claudeModel: "x", geminiModel: "y", rounds: 2 } });
     expect(svc.snapshot().config.collab).toBe(false);
     await expect(svc.createExplainer({ topic: "Trời xanh", engine: "collab" })).rejects.toThrow(/Muse thật/);
+  });
+});
+
+describe("explainers that stay clear: still scenes, marks, the clip watch, research on the web", async () => {
+  const { markOf, normalizeShots, timeMarks } = await import("../src/integrations/video/shots.js");
+  const { parseLocated } = await import("../src/integrations/video/locate.js");
+  const { parseWatched } = await import("../src/integrations/video/clipWatch.js");
+
+  it("keeps a mark on a still shot, frames the shot on the marked thing and never marks a clip", () => {
+    const box = { x: 60, y: 20, w: 10, h: 10 };
+    const shots = normalizeShots(
+      [
+        { sec: 3, source: "still", zoom: 1.6, cut: "punch", mark: { what: "van xả", kind: "arrow", label: "Van xả trên nắp nồi áp suất", box } },
+        { sec: 3, source: "clip", clip: 0, from: 0, mark: { what: "nắp nồi", kind: "ring", box } },
+        { sec: 3, source: "still", mark: { what: "kính lúp", kind: "loupe", box } },
+      ],
+      9,
+      [{ sec: 10 }],
+    );
+    expect(shots[0].mark).toMatchObject({ what: "van xả", kind: "arrow", box });
+    expect(shots[0].mark!.label!.split(" ").length).toBeLessThanOrEqual(4);
+    expect(shots[0].focus).toEqual({ x: 65, y: 25 });
+    expect(shots[1].mark).toBeUndefined();
+    // A magnifier is shown over a wide frame.
+    expect(shots[2].zoom).toBeLessThanOrEqual(1.15);
+    expect(shots[2].cut).not.toBe("punch");
+    expect(markOf({ what: "  ", kind: "ring" })).toBeUndefined();
+    expect(markOf({ what: "đáy nồi", kind: "sparkle" })!.kind).toBe("ring");
+  });
+
+  it("shows a mark when its words are said, drops one that was never located or would share the screen with the card", () => {
+    const captions = captionChunks("Nắp nồi đậy kín, có vòng cao su viền quanh.", 0, 5);
+    const box = { x: 10, y: 50, w: 30, h: 10 };
+    const said = captions.flatMap((c) => c.words!).find((w) => w.text === "vòng")!.start;
+    const [a, b] = timeMarks(
+      [
+        { sec: 5, source: "still", mark: { what: "vòng cao su", kind: "ring", say: "vòng cao su", box } },
+        { sec: 3, source: "still", mark: { what: "không thấy", kind: "ring" } },
+      ],
+      captions,
+    );
+    expect(a.mark!.at).toBeCloseTo(said, 1);
+    expect(b.mark).toBeUndefined();
+    const [c] = timeMarks([{ sec: 5, source: "still", mark: { what: "vòng cao su", kind: "ring", box } }], captions, { from: 1, to: 4 });
+    expect(c.mark).toBeUndefined();
+  });
+
+  it("reads the locator's boxes as percent and refuses a box that is a speck or the whole picture", () => {
+    const got = parseLocated('{"found":[{"n":1,"box":[492,452,563,532]},{"n":2,"box":null},{"n":3,"box":[0,0,1000,1000]},{"n":4,"box":[10,10,15,400]}]}', 4);
+    expect(got[0]).toEqual({ x: 45.2, y: 49.2, w: 8, h: 7.1 });
+    expect(got.slice(1)).toEqual([undefined, undefined, undefined]);
+  });
+
+  it("turns what the video watch saw into stretches no shot may use", () => {
+    const flags = parseWatched('{"problems":[{"from":7.6,"to":9.8,"what":"Người ngồi ghế tách thành hai người"},{"from":12,"to":13,"what":"ngoài clip"},{"from":3,"to":2,"what":"ngược"}]}', 10);
+    expect(flags).toEqual([{ from: 7.3, to: 10, note: "Chuyển động lộ AI: Người ngồi ghế tách thành hai người" }]);
+    expect(parseWatched('{"problems":[]}', 10)).toEqual([]);
+    expect(() => parseWatched("{}", 10)).toThrow(/problems/);
+  });
+
+  const stillScript = {
+    scenes: [
+      { kind: "example", lines: [{ speaker: "narrator", text: "Câu đọc của cảnh 1." }], visual: "sky picture 1" },
+      { kind: "example", lines: [{ speaker: "narrator", text: "Nắp nồi đậy thật kín, và có một vòng cao su viền quanh mép nắp, nên hơi gần như không thoát ra." }], visual: "pot lid" },
+      { kind: "motion", lines: [{ speaker: "narrator", text: "Câu đọc của cảnh 3." }], visual: "steam rising" },
+    ],
+  };
+  const markPlan = JSON.stringify({
+    scenes: [
+      { scene: 1, shots: [{ sec: 1.4, source: "clip", clip: 0, from: 0 }] },
+      { scene: 2, shots: [{ sec: 3.4, source: "still", zoom: 1.4, mark: { what: "vòng cao su quanh nắp", kind: "ring", label: "Vòng cao su", say: "vòng cao su" } }, { sec: 3.4, source: "still", mark: { what: "tay cầm bằng vàng", kind: "arrow", label: "Tay cầm" } }] },
+      { scene: 3, shots: [{ sec: 1.4, source: "clip", clip: 0, from: 0 }] },
+    ],
+    thumbnail: { scene: 2, text: "Vòng cao su" },
+  });
+
+  it("makes clips only for the opening and the scenes that move, marks what the locator finds and avoids what the watch flagged", async () => {
+    let rendered: any;
+    const renderer: Renderer = {
+      async render(jobDir, input) {
+        rendered = input;
+        await writeFile(path.join(jobDir, "final.mp4"), "mp4");
+        await writeFile(path.join(jobDir, "thumbnail.png"), "png");
+        return { video: path.join(jobDir, "final.mp4"), thumbnail: path.join(jobDir, "thumbnail.png") };
+      },
+    };
+    const located: string[][] = [];
+    const watched: string[] = [];
+    const { svc, a } = await collabService(
+      {
+        renderer,
+        locate: async (_image, things) => (located.push(things), things.map((t) => (t.includes("cao su") ? { x: 0, y: 50, w: 100, h: 10 } : undefined))),
+        clipWatch: async (file, request) => (watched.push(file), request?.includes("push-in 3") ? [{ from: 0, to: 10, note: "Chuyển động lộ AI: hơi nước chảy ngược" }] : []),
+      },
+      { script: stillScript, answer: (who, p) => (who === "claude" && p.startsWith("EDIT PLAN:") ? markPlan : undefined) },
+    );
+    const job: any = await svc.createExplainer({ topic: "Vì sao nồi áp suất nấu nhanh", engine: "collab", format: "short" });
+    expect(job.clipScenes).toBe("motion");
+    await approveToFinal(svc, job);
+    // Three pictures, then a clip for scene 1 (the opening) and scene 3 (motion) — and scene 3 once more, after the watch found no clean stretch.
+    expect(a.mediaCalls.filter((c) => c.prompt.includes("video")).length).toBe(3);
+    expect(job.collab.scenes[1].clip).toBeUndefined();
+    expect(a.prompts.find((p) => p.startsWith("EDIT PLAN:"))).toContain("NO CLIP");
+    expect(located).toEqual([["vòng cao su quanh nắp", "tay cầm bằng vàng"]]);
+    const [ring, missed] = rendered.scenes[1].shots;
+    expect(ring.mark).toMatchObject({ kind: "ring", label: "Vòng cao su", box: { x: 0, y: 50, w: 100, h: 10 } });
+    expect(ring.mark.at).toBeGreaterThan(0.3);
+    expect(ring.focus).toEqual({ x: 50, y: 55 });
+    expect(ring.zoom).toBe(1);
+    expect(missed.mark).toBeUndefined();
+    expect(job.collab.unfound[1]).toEqual(["tay cầm bằng vàng"]);
+    // Both clips of scene 3 gave the AI away: the scene falls back to its picture.
+    expect(watched.length).toBe(3);
+    expect(job.collab.scenes[2].degraded).toContain("hơi nước chảy ngược");
+    expect(rendered.scenes[2].clips).toEqual([]);
+    expect(rendered.scenes[2].shots.every((s: any) => s.source === "still")).toBe(true);
+    expect(rendered.scenes[0].shots[0].source).toBe("clip");
+  });
+
+  it("reads how each scene is made from the script: shotType routes it, the trigger word is timed, a still's callout reaches the cut", async () => {
+    const parsed = parseScript(
+      JSON.stringify({
+        title: "t",
+        scenes: [
+          { lines: [{ speaker: "narrator", text: "Nước sôi bùng lên trong nồi." }], visual: "boiling water", kind: "motion", shot_type: "[VIDEO_AI]", trigger_word: "sôi bùng lên", reality_anchor: { physical_truth: "Bọt khí nổi đều", setting_locale: "bếp nhà" }, callout: { what: "bọt khí", kind: "ring" } },
+          { lines: [{ speaker: "narrator", text: "Van xả nằm trên nắp." }], visual: "lid", kind: "example", shotType: "ANH_TINH", triggerWord: "tay cầm", callout: { what: "van xả trên nắp", kind: "zoom", label: "Van xả của nồi áp suất" } },
+          { lines: [{ speaker: "narrator", text: "Hơi dồn lại." }], visual: "steam", kind: "concept", shotType: "SO_DO" },
+        ],
+      }),
+    );
+    expect(parsed.scenes[0]).toMatchObject({ shotType: "video_ai", triggerWord: "sôi bùng lên", realityAnchor: { truth: "Bọt khí nổi đều", setting: "bếp nhà" } });
+    // A callout belongs to a still; a trigger word the lines do not say is dropped; a diagram is a process.
+    expect(parsed.scenes[0].callout).toBeUndefined();
+    expect(parsed.scenes[1]).toMatchObject({ shotType: "still", callout: { what: "van xả trên nắp", kind: "ring", label: "Van xả của nồi" } });
+    expect(parsed.scenes[1].triggerWord).toBeUndefined();
+    expect(parsed.scenes[2]).toMatchObject({ shotType: "diagram", kind: "process" });
+
+    let rendered: any;
+    const renderer: Renderer = {
+      async render(jobDir, input) {
+        rendered = input;
+        await writeFile(path.join(jobDir, "final.mp4"), "mp4");
+        await writeFile(path.join(jobDir, "thumbnail.png"), "png");
+        return { video: path.join(jobDir, "final.mp4"), thumbnail: path.join(jobDir, "thumbnail.png") };
+      },
+    };
+    const typed = {
+      scenes: [
+        { kind: "example", shotType: "still", lines: [{ speaker: "narrator", text: "Câu đọc của cảnh 1." }], visual: "pot" },
+        { kind: "example", shotType: "still", triggerWord: "vòng cao su", realityAnchor: { truth: "Vòng cao su đen nằm trong rãnh mép nắp", setting: "bếp nhà ở Việt Nam" }, callout: { what: "vòng cao su quanh nắp", kind: "ring", label: "Vòng cao su" }, lines: [{ speaker: "narrator", text: "Nắp nồi đậy thật kín, và có một vòng cao su viền quanh mép nắp, nên hơi gần như không thoát ra." }], visual: "pot lid" },
+        { kind: "motion", shotType: "video_ai", triggerWord: "cảnh 3", lines: [{ speaker: "narrator", text: "Câu đọc của cảnh 3." }], visual: "steam rising" },
+      ],
+    };
+    const { svc, a } = await collabService({ renderer, locate: async (_i, things) => things.map(() => ({ x: 0, y: 50, w: 100, h: 10 })) }, { script: typed });
+    const job: any = await svc.createExplainer({ topic: "Vì sao nồi áp suất nấu nhanh", engine: "collab", format: "short" });
+    await approveToFinal(svc, job);
+    const script = a.prompts.find((p) => p.startsWith("VIDEO SCRIPT:"))!;
+    expect(script).toContain('"shotType"');
+    expect(script).toContain("realityAnchor");
+    // Scene 1 is the opening, but the script made it a still: only scene 3 gets a clip.
+    expect(a.mediaCalls.filter((c) => c.prompt.includes("video")).length).toBe(1);
+    const requests = a.prompts.find((p) => p.startsWith("IMAGE REQUESTS:"))!;
+    expect(requests).toContain("the real thing (draw it as it is): Vòng cao su đen nằm trong rãnh mép nắp");
+    expect(requests).toContain('with a pointer on "vòng cao su quanh nắp"');
+    const plan = a.prompts.find((p) => p.startsWith("EDIT PLAN:"))!;
+    expect(plan).toMatch(/trigger word "vòng cao su" said at \d/);
+    expect(plan).toContain("the script's pointer: ring on");
+    // The fake editor planned no mark: the code put the script's callout on the cut, timed to the trigger word.
+    expect(job.scenes[1].triggerMs).toBeGreaterThan(1000);
+    const marked = rendered.scenes[1].shots.find((s: any) => s.mark);
+    expect(marked.mark).toMatchObject({ what: "vòng cao su quanh nắp", kind: "ring", label: "Vòng cao su", say: "vòng cao su" });
+    expect(marked.source).toBe("still");
+    expect(rendered.scenes[2].shots.some((s: any) => s.mark)).toBe(false);
+  });
+
+  it("lets the visual researcher search first, gives Claude its notes to judge, and has it write the picture requests", async () => {
+    const asked: { prompt: string; model?: string }[] = [];
+    let down = false;
+    const strong: any = {
+      model: "gemini-4-neon-medium",
+      async ask(prompt: string, _s: unknown, _session: unknown, extra: any) {
+        asked.push({ prompt, model: extra?.model });
+        if (down) throw new Error("agy failed");
+        if (prompt.startsWith("FIELD RESEARCH:")) return { text: "ĐÃ TRA CỨU\n- Nước sôi ở 100 độ (sgk)\nNGOÀI ĐỜI TRÔNG RA SAO\n- Nồi áp suất: nắp có van xả ở giữa" };
+        return { text: JSON.stringify({ style: "ảnh chụp đời thường", scenes: [1, 2, 3].map((n) => ({ scene: n, request: `field draw ${n}` })) }) };
+      },
+      end: async () => {},
+    };
+    const { svc, a } = await collabService({ strong, collab: { claudeModel: "claude-opus-5-5", geminiModel: "gemini-3.5-flash-lite", rounds: 3, visualModel: "gemini-4-hydrogen-high" } });
+    const job: any = await svc.createExplainer({ topic: "Vì sao nồi áp suất nấu nhanh", engine: "collab" });
+    await until(() => job.stage === "script_review");
+    expect(asked[0]).toMatchObject({ model: "gemini-4-hydrogen-high" });
+    const research = a.prompts.find((p) => p.startsWith("RESEARCH:"))!;
+    expect(research).toContain("nắp có van xả ở giữa");
+    expect(research).toContain("Claude sửa");
+    expect(job.collab.debate[0]).toMatchObject({ stage: "research", who: "gemini" });
+    await svc.decideScript(job.id, "approve");
+    await until(() => job.stage === "image_review");
+    expect(asked[1].prompt.startsWith("IMAGE REQUESTS:")).toBe(true);
+    expect(a.mediaCalls[0].prompt).toContain("field draw");
+    expect(a.prompts.some((p) => p.startsWith("IMAGE REQUESTS:"))).toBe(false);
+
+    // The researcher is down: Claude writes from recall and Gemini's own conversation writes the requests.
+    down = true;
+    const second: any = await svc.createExplainer({ topic: "Vì sao biển mặn", engine: "collab" });
+    await until(() => second.stage === "script_review");
+    expect(a.prompts.filter((p) => p.startsWith("RESEARCH:")).pop()).not.toContain("Field research");
+    await svc.decideScript(second.id, "approve");
+    await until(() => second.stage === "image_review");
+    expect(a.prompts.some((p) => p.startsWith("IMAGE REQUESTS:"))).toBe(true);
   });
 });

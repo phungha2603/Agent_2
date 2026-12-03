@@ -35,7 +35,7 @@ export const STILL_SCORE_LOCKED = 0.0005;
 /** YouTube, Facebook and most players normalise to about -14 LUFS; quieter videos simply play quieter. */
 export const TARGET_LUFS = -14;
 
-function run(bin: string, args: string[], keepErr = 800): Promise<string> {
+export function run(bin: string, args: string[], keepErr = 800): Promise<string> {
   return new Promise((resolve, reject) => {
     let out = "";
     let err = "";

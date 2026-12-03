@@ -2,7 +2,7 @@ import type { Agent } from "../../types.js";
 import { looksBlock, motionIssues, AGE_RULE_VI, MOTION_CAMERA, MOTION_LITERAL, MOTION_PEOPLE, MOTION_REALISM, MOTION_SIMPLE, NO_TEXT_VI, REALISM_AVOID, REALISM_GUIDE, REALISM_STYLE_VI, SINGLE_FRAME_VI } from "./realism.js";
 import { HOLD_SEC, MAX_HOLDS, SHOT_SEC, autoShots, normalizeShots } from "./shots.js";
 import { briefControls, referenceBlock } from "./brief.js";
-import { COMPARE_EXCEPTION_VI, ONE_SUBJECT_VI, bibleText, lengthOf, extractJson, parseScript, researchPrompt, scriptPrompt } from "./script.js";
+import { COMPARE_EXCEPTION_VI, ONE_SUBJECT_VI, bibleText, lengthOf, extractJson, fieldResearchPrompt, parseScript, researchPrompt, scriptPrompt } from "./script.js";
 import type { ClipFlag, Script, Series, Shot, VideoFormat, VideoJob } from "./types.js";
 
 /**
@@ -68,6 +68,8 @@ export interface CollabScene {
   graphic?: boolean;
   /** Per clip: still almost motionless after one remake, so the cut uses it sparingly. */
   clipStill?: boolean[];
+  /** Why this scene fell back from clips to its picture (the video watch found no clean stretch in two tries). */
+  degraded?: string;
   /** Hash of the picture and motions the clip was made from. */
   clipKey?: string;
 }
@@ -109,6 +111,10 @@ export interface CollabState {
   reviewLog?: string[];
   /** The owner's notes on the cut (AI-look fixes): every later plan keeps them. */
   editNotes?: string[];
+  /** Where each thing a mark points at was found, by picture file and name (null = not in the picture). */
+  markBoxes?: Record<string, { x: number; y: number; w: number; h: number } | null>;
+  /** Per scene, the marks of the last plan that were not found in the picture: told to the next review. */
+  unfound?: string[][];
   debate: DebateEntry[];
 }
 
@@ -131,6 +137,13 @@ export interface CollabCtx {
   rounds: number;
   /** Rounds of Claude looking at frames of the render and fixing the cut; 0 = off. */
   reviewRounds?: number;
+  /**
+   * The visual researcher: one turn on the plan's model that searches the web
+   * (field research, the picture requests). Unset = no field research, and the
+   * picture requests are written in Gemini's own conversation.
+   */
+  visual?: (prompt: string) => Promise<string>;
+  visualModel?: string;
   signal?: AbortSignal;
   log: (text: string) => void;
   record: (e: Omit<DebateEntry, "at">) => void;
@@ -219,7 +232,7 @@ Format: ${lengthOf(job)}
 ${job.notes ? `Notes from the channel owner: ${job.notes}\n` : ""}${briefControls(job, "review")}--- Claude's brief ---
 ${brief}
 ${previous ? `--- Your notes last round ---\n${previous.notes}\n--- Claude's answer to them ---\n${previous.answer || "(Claude revised the brief without comment)"}\nIf Claude rejected a note with a sound reason, drop it.\n` : ""}
-Check: wrong or unsupported facts, certainty labels that are off, important facts missing, misleading claims, a weak angle. In Vietnamese, list only the changes that matter, numbered, each with the reason. Do not rewrite the brief.
+Check: wrong or unsupported facts, certainty labels that are off, important facts missing, misleading claims, a weak angle, and section 6 — a part, material, place or way of use described differently from the real thing as it is found in Vietnam (the pictures are drawn from it). In Vietnamese, list only the changes that matter, numbered, each with the reason. Do not rewrite the brief.
 When nothing important is left to change, say so in one sentence.
 The last line must be exactly AGREE: YES (the brief is ready for the script) or AGREE: NO.`;
 }
@@ -236,12 +249,24 @@ For each note decide: accept it (change the brief) or reject it (say why in one 
 Answer in Vietnamese, in two parts:
 PHẢN HỒI: one line per note, "1. Nhận — …" or "1. Không nhận — …".
 ${BRIEF_MARK}
-then the full revised brief with the same five sections.`;
+then the full revised brief with the same sections.`;
 }
 
 export async function researchDebate(job: VideoJob, ctx: CollabCtx): Promise<{ brief: string; agreed: boolean; rounds: number }> {
-  ctx.log("Claude đang viết bản nghiên cứu…");
-  let brief = await ask(ctx, "claude", researchPrompt(job), job.topic);
+  // The field research comes first: what is published and what the things look like, from a model that can search.
+  let field: string | undefined;
+  if (ctx.visual) {
+    ctx.log(`Gemini ${ctx.visualModel ?? ""} tra cứu web: dữ kiện và "ngoài đời trông ra sao"…`);
+    try {
+      field = (await ctx.visual(fieldResearchPrompt(job))).trim() || undefined;
+      if (field) ctx.record({ stage: "research", who: "gemini", text: field });
+    } catch (err) {
+      if (ctx.signal?.aborted) throw err;
+      ctx.log(`⚠ Gemini không tra cứu được (${(err as Error).message.slice(0, 160)}) — Claude viết bản nghiên cứu từ kiến thức sẵn có.`);
+    }
+  }
+  ctx.log(field ? "Claude viết bản nghiên cứu từ kết quả tra cứu và xét mục \"ngoài đời trông ra sao\"…" : "Claude đang viết bản nghiên cứu…");
+  let brief = await ask(ctx, "claude", researchPrompt(job, field), job.topic);
   ctx.record({ stage: "research", who: "claude", text: brief });
   let previous: { notes: string; answer: string } | undefined;
   for (let round = 1; round <= ctx.rounds; round++) {
@@ -294,7 +319,7 @@ ${brief}
 --- Script (JSON) ---
 ${JSON.stringify(script)}
 
-Two tiers. REJECT only for what would make the video wrong or unusable: a claim that does not match the brief (a new fact, uncertainty dropped), something misleading or unsafe, a title that promises more than the video delivers, a "visual" that cannot be drawn as one picture or needs text in it, a scene whose lines are about one thing while its picture shows another (a scene whose lines move to another vehicle, part or place must be split — except a scene of kind "compare" or "process", whose picture holds both things), a length far from the target, Vietnamese that reads wrong aloud${job.hook && job.hook !== "auto" ? ", an opening that is not the kind the owner chose" : ""}.
+Two tiers. REJECT only for what would make the video wrong or unusable: a claim that does not match the brief (a new fact, uncertainty dropped), something misleading or unsafe, a title that promises more than the video delivers, a "visual" that cannot be drawn as one picture or needs text in it, a "visual" that contradicts its scene's "realityAnchor" or an anchor that is not what the brief says of the thing, a "video_ai" scene whose movement is a hand working a tool or several actions in a row (it belongs in a "still" with a callout), a "triggerWord" that does not name what the picture shows, a scene whose lines are about one thing while its picture shows another (a scene whose lines move to another vehicle, part or place must be split — except a scene of kind "compare" or "process", whose picture holds both things), a length far from the target, Vietnamese that reads wrong aloud${job.hook && job.hook !== "auto" ? ", an opening that is not the kind the owner chose" : ""}.
 Everything else is craft, and a matter of judgement rather than a checklist — does the opening give a reason to stay within about 3 seconds (no greeting), do the lines sound like someone talking, does the pace hold, do the words fit the audience, does the ending stay with the viewer (most often it closes the loop on the opening; cautions and tips come before the last line). A script can break a rule of thumb and still be good: judge the result, not the rule. Craft alone is never a reason to reject.
 When you reject: list the required changes in Vietnamese, numbered, blocking ones only. With either verdict you may add, under "GỢI Ý:", up to 4 craft suggestions the retention editor can take or leave.
 The last line must be exactly VERDICT: APPROVE or VERDICT: REJECT.`;
@@ -430,12 +455,14 @@ function parseRequests(text: string, want: number[]): { style?: string; cast: Ca
 
 const sceneBlock = (script: Script, n: number) => {
   const s = script.scenes[n - 1];
-  return `Scene ${n}${s.kind ? ` (${s.kind})` : ""}:\n  spoken: ${s.lines.map((l) => l.text).join(" ")}\n  visual idea: ${s.visual}`;
+  const anchor = s.realityAnchor ? `\n  the real thing (draw it as it is): ${s.realityAnchor.truth}${s.realityAnchor.setting ? `\n  where: ${s.realityAnchor.setting}` : ""}` : "";
+  const made = s.shotType === "still" ? `\n  shown as a still picture${s.callout ? ` with a pointer on "${s.callout.what}": that part is in the frame, large, sharp and unobstructed` : ""}` : s.shotType === "video_ai" ? "\n  shown as a moving clip made from this picture" : "";
+  return `Scene ${n}${s.kind ? ` (${s.kind})` : ""}:\n  spoken: ${s.lines.map((l) => l.text).join(" ")}${s.triggerWord ? `\n  the words the picture must match: "${s.triggerWord}"` : ""}\n  visual idea: ${s.visual}${anchor}${made}`;
 };
 
 export function imageRequestsPrompt(job: VideoJob, brief: string, script: Script, want: { scene: number; previous?: string; note?: string }[], style?: string, cast: CastItem[] = [], series?: Series): string {
   if (series) return episodeImagesPrompt(job, series, brief, script, want, cast);
-  return `IMAGE REQUESTS: You are the art director of a Vietnamese explainer video. Muse, an AI image generator, will draw one picture per scene from your request. Base every picture on Claude's research brief: show what is true, never a misleading picture.
+  return `IMAGE REQUESTS: You are the art director of a Vietnamese explainer video. Muse, an AI image generator, will draw one picture per scene from your request. Base every picture on Claude's research brief: show what is true, never a misleading picture. Where the brief says what a thing looks like in real life (its section 6: parts and where they sit, materials, colours, where it is found), the request describes it that way.
 Topic: ${job.topic}
 Aspect ratio: ${ASPECT[job.format]}
 --- Claude's research brief ---
@@ -538,8 +565,29 @@ export function parseMotions(text: string, want: { scene: number; seconds: numbe
 }
 
 export async function imageRequests(job: VideoJob, brief: string, script: Script, want: { scene: number; previous?: string; note?: string }[], ctx: CollabCtx, style?: string, cast: CastItem[] = [], series?: Series) {
+  const prompt = imageRequestsPrompt(job, brief, script, want, style, cast, series);
+  const parse = (t: string) => parseRequests(t, want.map((w) => w.scene));
+  // An explainer's requests are written by the model that looked the things up; when it cannot answer, Gemini's own conversation writes them.
+  if (ctx.visual && !series) {
+    ctx.log(`Gemini ${ctx.visualModel ?? ""} viết yêu cầu vẽ ảnh cho ${want.length} cảnh…`);
+    try {
+      let text = await ctx.visual(prompt);
+      let value;
+      try {
+        value = parse(text);
+      } catch (err) {
+        text = await ctx.visual(`${prompt}\n\nYour previous answer could not be used: ${(err as Error).message}. Answer again with only the corrected \`\`\`json block.`);
+        value = parse(text);
+      }
+      ctx.record({ stage: "images", who: "gemini", text });
+      return value;
+    } catch (err) {
+      if (ctx.signal?.aborted) throw err;
+      ctx.log(`⚠ Gemini ${ctx.visualModel ?? ""} không viết được yêu cầu vẽ (${(err as Error).message.slice(0, 160)}) — Gemini ${ctx.geminiModel} viết thay.`);
+    }
+  }
   ctx.log(`Gemini viết yêu cầu vẽ ảnh cho ${want.length} cảnh…`);
-  const { value, text } = await askJson(ctx, "gemini", imageRequestsPrompt(job, brief, script, want, style, cast, series), job.topic, (t) => parseRequests(t, want.map((w) => w.scene)));
+  const { value, text } = await askJson(ctx, "gemini", prompt, job.topic, parse);
   ctx.record({ stage: "images", who: "gemini", text });
   return value;
 }
@@ -591,14 +639,23 @@ export const anglePicturePrompt = (angle: string, style: string | undefined, for
 
 // ---------------- the cut: Claude ----------------
 
-const PLAN_FIELDS = `For each scene choose:
+/** What the editor may put over a still shot of an explainer: the sharp, written part of the video. */
+const MARK_FIELD = `
+  A still shot may carry one "mark" — the editor's pointer at the thing the narration is naming: {"sec": 3.2, "source": "still", "zoom": 1, "mark": {"what": "má phanh trước", "kind": "ring", "label": "Má phanh", "say": "má phanh"}}.
+    what: the one thing to point at, 2–8 Vietnamese words naming a part the approved picture visibly shows (take it from the scene's picture request; a vision model finds it in the picture, and a thing it cannot find gets no mark).
+    kind: "ring" (an outline drawn around it — the default), "arrow" (an arrow to it: for a small part, or one of several alike), "loupe" (a round magnifier beside it showing it larger: for a detail too small to see at full frame).
+    label: at most 3 Vietnamese words written next to it — its name, or a number with its unit that the narration says; "" for the outline alone.
+    say: the words of this scene's narration, copied exactly, at which the mark appears; it must be said during this shot.
+  A mark is what makes an explainer clear: the viewer sees which part is meant at the moment it is named, in sharp lines no generated clip can draw. Use one wherever the narration names a part, a place on the object or a detail the viewer has to find — in a video about how a thing works, most scenes without a clip have one, and a scene comparing two things marks each in its own shot. Never on a clip shot (the thing moves away from the mark), never on scene 1's first shot, never on a shot that is up while the scene's onScreenText card shows, and not for a whole object that already fills the frame. The code frames a marked shot on the thing, so its zoom and focus are yours only as a wish; give the shot at least 2.5 s.`;
+
+const planFields = (marks: boolean) => `For each scene choose:
 - shots: cut the scene into shots of ${SHOT_SEC.short[0]}–${SHOT_SEC.short[1]} s (vertical/square) or ${SHOT_SEC.long[0]}–${SHOT_SEC.long[1]} s (horizontal); their "sec" add up to the narration length. Put each cut on one of the scene's voice pauses, so the picture changes when a new phrase starts (the code moves a cut up to 0.6 s to the nearest pause anyway).
   Continuity inside the video: the same subject and setting stay the same through one experiment or example; do not change subject, setting and light all at once without a transition. Next to a clip window with strong motion, prefer a "punch" crop of the same subject over a plain cut to an unrelated still. An AI clip held long usually shows its drift, so short shots are the rule. The exception is "hold": true on a clip shot — one continuous action that is worth watching whole and stays clean all the way (up to ${HOLD_SEC} s; rate down to 0.7 only on the scene marked "key"). At most ${MAX_HOLDS} in a video. Two kinds:
   {"sec": 2.8, "source": "clip", "clip": 0, "from": 3.0, "rate": 1} — a window of the scene's clip #0 starting at second 3. A clip's request (listed with the clip above) says what happens in which seconds ("0–4 giây: … 4–7 giây: …"): each of those beats is a ready window — start a shot where a beat starts, and give the beat the narration is talking about to the words that say it. A clip listed without seconds: its first seconds are usually cleanest. A clip marked SECOND CAMERA shows the same moment from another position: cutting to it is a real change of angle, so use it where the narration turns to what that camera shows, and prefer it to one more crop. Skip warping or floating parts; never the same window twice; rate 0.9–1.15 (slow motion only on a held shot, as above).
   {"sec": 2.5, "source": "still", "zoom": 1.35, "focus": {"x": 40, "y": 30}} — the approved picture cropped (always the first camera's view): zoom 1 = the whole frame, up to 1.6 = a close-up around focus (percent from left/top, on the subject the narration names).
-  Mix wide, medium and close like several cameras. "cut": "punch" on a shot makes a quick zoom-in cut onto a detail; "cut": "cut" a plain cut.
+  Mix wide, medium and close like several cameras. "cut": "punch" on a shot makes a quick zoom-in cut onto a detail; "cut": "cut" a plain cut.${marks ? MARK_FIELD : ""}
 - transition into this scene: "cut" (default — a straight cut; scene 1 is always "cut" so the first frame is a picture) or "zoom" (the new picture settles in from slightly closer; for diving into a detail or a clear turn of topic, at most a few times per video). There is no crossfade or slide: two pictures blended over each other look auto-edited.
-- captionPosition: "bottom", or "top" when the subject or the busy part of the picture is at the bottom.
+- captionPosition: "bottom", or "top" when the subject${marks ? ", a marked thing" : ""} or the busy part of the picture is at the bottom.
 - onScreenText: a small one-line card at the top of the frame, at most 5 Vietnamese words and ~28 characters (symbols like = → · do not count as words). It is optional and most scenes have "": a card on every scene reads as a template and pulls the eye off the picture. Use one only where the viewer gains from seeing it written — a number with its unit, a term they must remember, the video's main takeaway — typically two to four in a short video. Scene 1 may have one (shown from second 0) or none.
 - textAt: seconds after the scene starts when onScreenText appears — when the narration says it (it stays ~3 s; keep the picture on one shot while it is up); scene 1: 0.
 - emphasis: 0–2 words or short phrases copied exactly from the narration that the captions show in the accent colour — only a number with its unit or the key term, never more than one in a sentence.
@@ -616,10 +673,17 @@ export interface EditScene {
   breaks?: number[];
   /** The scene's clips: measured length, the camera move each was made with, stretches with text/logos. */
   clips: { sec: number; motion?: string; bad?: ClipFlag[]; still?: boolean; angle?: string }[];
+  /** What the approved picture was asked to show: the editor names the things it marks from this. */
+  picture?: string;
+  /** Marks of the current plan the locator could not find in the picture. */
+  unfound?: string[];
+  /** When the scene's trigger word is said (seconds), and the pointer the script planned for it. */
+  trigger?: { word: string; at?: number };
+  callout?: { what: string; kind: string; label?: string };
 }
 
 const sceneLine = (script: Script, s: EditScene, i: number) =>
-  `Scene ${i + 1}: narration ${s.seconds.toFixed(2)} s — "${script.scenes[i].lines.map((l) => l.text).join(" ")}"${s.breaks?.length ? `\n  voice pauses (cut here): ${s.breaks.map((b) => b.toFixed(1)).join(", ")} s` : ""}${s.clips.map((c, k) => `\n  clip #${k}: ${c.sec.toFixed(1)} s${c.angle ? ` — SECOND CAMERA (its own picture: ${c.angle})` : ""}${c.motion ? ` — ${c.motion}` : ""}${c.still ? "\n    ALMOST NO MOTION: use at most one short window of it; build the rest from crops of the picture at clearly different framings" : ""}${(c.bad ?? []).map((b) => `\n    NEVER USE ${b.from.toFixed(1)}–${b.to.toFixed(1)} s: ${b.note}`).join("")}`).join("")}${script.scenes[i].onScreenText ? `\n  writer's on-screen text: ${script.scenes[i].onScreenText}` : ""}`;
+  `Scene ${i + 1}: narration ${s.seconds.toFixed(2)} s — "${script.scenes[i].lines.map((l) => l.text).join(" ")}"${s.breaks?.length ? `\n  voice pauses (cut here): ${s.breaks.map((b) => b.toFixed(1)).join(", ")} s` : ""}${s.clips.map((c, k) => `\n  clip #${k}: ${c.sec.toFixed(1)} s${c.angle ? ` — SECOND CAMERA (its own picture: ${c.angle})` : ""}${c.motion ? ` — ${c.motion}` : ""}${c.still ? "\n    ALMOST NO MOTION: use at most one short window of it; build the rest from crops of the picture at clearly different framings" : ""}${(c.bad ?? []).map((b) => `\n    NEVER USE ${b.from.toFixed(1)}–${b.to.toFixed(1)} s: ${b.note}`).join("")}`).join("")}${s.picture ? `\n  the approved picture shows: ${s.picture.slice(0, 700)}` : ""}${s.trigger ? `\n  trigger word "${s.trigger.word}"${s.trigger.at !== undefined ? ` said at ${s.trigger.at.toFixed(1)} s` : ""}: the thing it names is on screen by then — cut to it just before, never away from it at that moment` : ""}${s.callout ? `\n  the script's pointer: ${s.callout.kind} on "${s.callout.what}"${s.callout.label ? `, label "${s.callout.label}"` : ""} — put it as a "mark" on the still shot that is up when the trigger word is said (the code adds it there if you leave it out)` : ""}${!s.clips.length ? "\n  NO CLIP: this scene is a still object, shown as the picture alone — cut it from crops at clearly different framings and point at what the narration names" : ""}${s.unfound?.length ? `\n  NOT FOUND in the picture, so not drawn (name a part that is visible, or leave the mark out): ${s.unfound.map((u) => `"${u}"`).join(", ")}` : ""}${script.scenes[i].onScreenText ? `\n  writer's on-screen text: ${script.scenes[i].onScreenText}` : ""}`;
 
 export function editPlanPrompt(job: VideoJob, script: Script, scenes: EditScene[], notes: string[] = []): string {
   return `EDIT PLAN: You are the editor who finishes a Vietnamese explainer video. You have, per scene: the narration (already recorded, its length fixed), the approved picture, and the clips Muse made from it (measured lengths and camera moves below). You cut each scene into short shots of clip windows and picture crops.
@@ -629,7 +693,7 @@ ${job.referenceBrief ? `${referenceBlock(job.referenceBrief, "edit")}\n` : ""}
 --- Scenes ---
 ${scenes.map((s, i) => sceneLine(script, s, i)).join("\n")}
 ${notes.length ? `\n--- The owner's notes on the cut (every one must be done) ---\n${notes.map((n) => `- ${n}`).join("\n")}\n` : ""}
-${PLAN_FIELDS}`;
+${planFields(!job.seriesId)}`;
 }
 
 /**
@@ -745,10 +809,10 @@ ${previous.length ? `--- What you changed in earlier rounds, and why ---\n${prev
 ${frames.map((f) => `${f.label ?? `Scene ${f.scene} at ${f.at.toFixed(1)} s`}: ${f.path}`).join("\n")}
 
 Judge each before/after pair as one cut: a harsh jump in brightness or colour, a prop or subject that changes for no reason (another fan, another hand), the setting and the light changing at once, strong motion cut to an unrelated still. Fix it with a different clip window or crop of the same subject, or a "punch" instead of a plain cut (scene changes are straight cuts; there is no crossfade).
-Check each frame: anything that looks AI-generated (warped hands or faces, melting objects, floating motion) — replace that clip window with another moment or a crop of the picture; captions or the on-screen text covering a face or the subject (move the caption, change focus); a crop cutting off the subject; text hard to read on its background; shots that hold too long; transitions that jar against the narration; a weak thumbnail choice.
+Check each frame: anything that looks AI-generated (warped hands or faces, melting objects, floating motion) — replace that clip window with another moment or a crop of the picture; captions or the on-screen text covering a face or the subject (move the caption, change focus); a crop cutting off the subject; a mark (outline, arrow or magnifier) that sits on the wrong thing, covers the thing it names or runs into the captions — rename what it points at, change its kind or remove it; text hard to read on its background; shots that hold too long; transitions that jar against the narration; a weak thumbnail choice.
 Change only what you can see is wrong; keep everything else exactly as it is.
 
-${PLAN_FIELDS}
+${planFields(!job.seriesId)}
 
 If nothing needs changing, answer only the line VERDICT: APPROVE.
 Otherwise answer the full corrected plan as one \`\`\`json block, then a short Vietnamese list of what you changed and why, and the last line VERDICT: REVISE.`;

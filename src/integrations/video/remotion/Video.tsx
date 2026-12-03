@@ -1,6 +1,8 @@
 import React from "react";
 import { AbsoluteFill, Composition, Easing, Html5Audio, Img, OffthreadVideo, Sequence, Still, interpolate, staticFile, useCurrentFrame, useVideoConfig } from "remotion";
 import type { RenderInput, Shot } from "../types.js";
+import { ACCENT, FONT, layoutOf } from "./layout.js";
+import { MarkView } from "./Marks.js";
 
 /**
  * The two compositions the renderer uses: the video itself and its
@@ -12,7 +14,6 @@ import type { RenderInput, Shot } from "../types.js";
  * text, motion only where it carries meaning (a slow push-in on each frame).
  */
 
-const FONT = '-apple-system, "Helvetica Neue", Arial, sans-serif';
 /** Muse's clips are 10 s, fixed; past that the still picture behind the clip shows. */
 const CLIP_SEC = 10;
 
@@ -23,22 +24,6 @@ const DEFAULT_PROPS: Props = { format: "long", fps: 30, title: "", thumbnailText
 
 const size = (format: RenderInput["format"]) => (format === "short" ? { width: 1080, height: 1920 } : format === "square" ? { width: 1080, height: 1080 } : { width: 1920, height: 1080 });
 const thumbSize = (format: RenderInput["format"]) => (format === "short" ? { width: 1080, height: 1920 } : format === "square" ? { width: 1080, height: 1080 } : { width: 1280, height: 720 });
-
-/** Caption and label sizes per frame shape, in percent of the width. */
-/**
- * Text stays inside the platforms' safe zone: on vertical video Shorts,
- * Reels and TikTok cover roughly the bottom quarter (channel name,
- * description), a column on the right (like, comment, share) and the top
- * tabs. edge = caption height above the bottom, right = margin kept clear
- * on the right, both in percent of the width.
- */
-const LAYOUT = {
-  tall: { edge: 60, label: 18, labelSize: 6, caption: 5.6, right: 16 },
-  square: { edge: 8, label: 6, labelSize: 4.6, caption: 4.2, right: 6 },
-  wide: { edge: 5, label: 4, labelSize: 3, caption: 2.6, right: 6 },
-};
-
-const ACCENT = "#f5c451";
 
 /** Captions are plain words: a soft shadow keeps them readable where the backing is thin. */
 const TEXT_SHADOW = "0 1px 3px rgba(0,0,0,0.6)";
@@ -123,7 +108,7 @@ function ShotView({ shot, scene, seed }: { shot: Shot; scene: SceneProps; seed: 
   const scale = card ? 1 : Math.max(1, (shot.zoom ?? 1) * settle);
   const clip = shot.source === "clip" ? clipsOf(scene)[shot.clip ?? 0] : undefined;
   const motion = card ? "" : handheld(t, unit, seed, clip ? 0.5 : 1);
-  return (
+  const picture = (
     <AbsoluteFill style={{ transform: `${motion} scale(${scale.toFixed(4)})`, transformOrigin: focus }}>
       <Img src={staticFile(scene.image)} style={{ width: "100%", height: "100%", objectFit: "cover", objectPosition: focus, ...(card ? { filter: `blur(${unit * 2}px) brightness(0.45)` } : {}) }} />
       {clip ? (
@@ -137,6 +122,16 @@ function ShotView({ shot, scene, seed }: { shot: Shot; scene: SceneProps; seed: 
       ) : null}
     </AbsoluteFill>
   );
+  if (!shot.mark || clip || card) return picture;
+  return (
+    <>
+      {picture}
+      {/* The mark follows the hand-held drift of the picture, not its zoom: lines and words keep their size. */}
+      <AbsoluteFill style={{ transform: motion }}>
+        <MarkView mark={shot.mark} t={t} scale={scale} focus={{ x: shot.focus?.x ?? 50, y: shot.focus?.y ?? 50 }} image={scene.image} captionTop={scene.captionPosition === "top"} />
+      </AbsoluteFill>
+    </>
+  );
 }
 
 function SceneView({ scene, index }: { scene: RenderInput["scenes"][number]; index: number }) {
@@ -145,7 +140,7 @@ function SceneView({ scene, index }: { scene: RenderInput["scenes"][number]; ind
   const t = frame / fps;
   const enterScale = entranceScale(transitionOf(scene, index), t);
   const caption = scene.captions.find((c) => t >= c.start && t < c.end);
-  const L = LAYOUT[height > width ? "tall" : height === width ? "square" : "wide"];
+  const L = layoutOf(width, height);
   const unit = width / 100;
   const captionTop = scene.captionPosition === "top";
   const contain = scene.clipFit === "contain";

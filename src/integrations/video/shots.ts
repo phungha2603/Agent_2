@@ -1,4 +1,4 @@
-import type { ClipFlag, SceneAsset, Shot, VideoFormat } from "./types.js";
+import type { Callout, ClipFlag, Mark, SceneAsset, Shot, VideoFormat } from "./types.js";
 
 /**
  * Cutting a scene into shots. An AI clip held for 10 s floats and warps;
@@ -25,6 +25,97 @@ const clamp = (v: number, lo: number, hi: number) => Math.min(hi, Math.max(lo, v
 const round = (v: number, d = 2) => Math.round(v * 10 ** d) / 10 ** d;
 
 type ClipInfo = { sec: number; bad?: ClipFlag[] };
+
+const MARK_KINDS = ["ring", "arrow", "loupe"] as const;
+/** How long a mark must be on screen to be read, and how much of the frame the marked thing may fill. */
+const MARK_SEC = 1.4;
+const MARK_FILL = 55;
+const LOUPE_ZOOM = 1.15;
+
+/** A mark as the plan wrote it or as it was stored: only what can be drawn is kept. */
+export function markOf(m: any): Mark | undefined {
+  if (!m || typeof m !== "object" || typeof m.what !== "string" || !m.what.trim()) return undefined;
+  const label = typeof m.label === "string" ? m.label.trim().split(/\s+/).slice(0, 4).join(" ").slice(0, 26) : "";
+  const say = typeof m.say === "string" ? m.say.trim().slice(0, 80) : "";
+  const b = m.box;
+  const box =
+    b && [b.x, b.y, b.w, b.h].every((v) => typeof v === "number" && Number.isFinite(v)) && b.w > 0 && b.h > 0
+      ? { x: round(clamp(b.x, 0, 100)), y: round(clamp(b.y, 0, 100)), w: round(clamp(b.w, 1, 100)), h: round(clamp(b.h, 1, 100)) }
+      : undefined;
+  return {
+    what: m.what.trim().slice(0, 80),
+    kind: MARK_KINDS.includes(m.kind) ? m.kind : "ring",
+    ...(label ? { label } : {}),
+    ...(say ? { say } : {}),
+    ...(typeof m.at === "number" && m.at >= 0 ? { at: round(m.at) } : {}),
+    ...(box ? { box } : {}),
+  };
+}
+
+/**
+ * A marked shot is framed on the thing it marks: the crop scales around the
+ * thing's centre, so the thing stays where the picture has it at any zoom,
+ * and the zoom stops where the thing would crowd the frame (a magnifier is
+ * shown over a wide frame, so the viewer sees where the detail sits).
+ */
+function frameMark(s: Shot): void {
+  const box = s.mark?.box;
+  if (!box) return;
+  s.focus = { x: Math.round(clamp(box.x + box.w / 2, 0, 100)), y: Math.round(clamp(box.y + box.h / 2, 0, 100)) };
+  const most = s.mark!.kind === "loupe" ? LOUPE_ZOOM : clamp(MARK_FILL / Math.max(box.w, box.h), ZOOM[0], ZOOM[1]);
+  s.zoom = round(Math.min(s.zoom ?? 1, most));
+  // A punch starts from a wider frame and would carry the mark with it.
+  if (s.cut === "punch") s.cut = "cut";
+}
+
+const plain = (w: string) => w.toLowerCase().replace(/[^\p{L}\p{N}%]/gu, "");
+
+/** When a phrase of the narration is said, in seconds from the scene start; undefined when the captions do not have it. */
+export function saidAt(captions: SceneAsset["captions"], phrase: string | undefined): number | undefined {
+  const want = (phrase ?? "").split(/\s+/).map(plain).filter(Boolean);
+  if (!want.length) return undefined;
+  const words = captions.flatMap((c) => c.words ?? []).map((w) => ({ at: w.start, text: plain(w.text) }));
+  const hit = words.findIndex((_, k) => want.every((w, j) => words[k + j]?.text === w));
+  return hit >= 0 ? words[hit].at : undefined;
+}
+
+/**
+ * The script's callout, put on the cut when the editor left it out: on the
+ * shot that is up when the trigger word is said (a clip window there becomes
+ * the picture — a pointer cannot follow a moving thing), else on the longest
+ * shot. A scene whose plan already marks something keeps the editor's choice.
+ */
+export function addCallout(shots: Shot[], callout: Callout, say: string | undefined, at: number | undefined): Shot[] {
+  if (!shots.length || shots.some((s) => s.mark)) return shots;
+  let start = 0;
+  const spans = shots.map((s) => ({ from: start, to: (start += s.sec) }));
+  const long = (k: number) => shots[k].sec >= MARK_SEC + 0.6;
+  let k = at === undefined ? -1 : spans.findIndex((sp, j) => at >= sp.from && at < sp.to - MARK_SEC && long(j));
+  if (k < 0) k = shots.reduce((best, s, j) => (long(j) && (best < 0 || s.sec > shots[best].sec) ? j : best), -1);
+  if (k < 0) return shots;
+  const mark: Mark = { what: callout.what, kind: callout.kind, ...(callout.label ? { label: callout.label } : {}), ...(say ? { say } : {}) };
+  return shots.map((s, j) => (j === k ? { sec: s.sec, source: "still" as const, zoom: s.zoom, focus: s.focus, cut: s.cut, mark } : s));
+}
+
+/**
+ * When each mark appears: with the words of the narration it was planned on,
+ * when those fall inside its shot, else just after the shot starts — and
+ * always early enough to be read. A mark that would share the screen with the
+ * takeaway card (`card`, seconds of the scene) is dropped: one written thing
+ * at a time.
+ */
+export function timeMarks(shots: Shot[], captions: SceneAsset["captions"], card?: { from: number; to: number }): Shot[] {
+  let start = 0;
+  return shots.map((s) => {
+    const from = start;
+    start += s.sec;
+    if (!s.mark) return s;
+    if (!s.mark.box || s.sec < MARK_SEC + 0.3 || (card && from < card.to && from + s.sec > card.from)) return { ...s, mark: undefined };
+    const said = (saidAt(captions, s.mark.say) ?? -1) - from;
+    const at = said >= 0 && said < s.sec ? said : 0.3;
+    return { ...s, mark: { ...s.mark, at: round(clamp(at, 0.15, s.sec - MARK_SEC)) } };
+  });
+}
 
 /** Whether a window of a clip touches a stretch the text check flagged. */
 export const hitsFlag = (c: ClipInfo, from: number, to: number) => (c.bad ?? []).some((b) => from < b.to && to > b.from);
@@ -107,7 +198,8 @@ export function normalizeShots(raw: unknown, total: number, clips: ClipInfo[], o
       const hold = s.hold === true || undefined;
       shots.push({ sec, source: "clip", clip, from: Math.max(0, Number(s.from) || 0), rate: round(clamp(Number(s.rate) || 1, hold ? HOLD_RATE : RATE[0], RATE[1])), zoom, focus, cut, ...(hold ? { hold } : {}) });
     } else {
-      shots.push({ sec, source: "still", zoom, focus, cut });
+      const mark = markOf(s.mark);
+      shots.push({ sec, source: "still", zoom, focus, cut, ...(mark ? { mark } : {}) });
     }
   }
   if (!shots.length) return [{ sec: total, source: "still", zoom: 1 }];
@@ -131,7 +223,7 @@ export function normalizeShots(raw: unknown, total: number, clips: ClipInfo[], o
       const pieces: Shot[] = Array.from({ length: n }, (_, k) =>
         s.source === "clip"
           ? { ...s, sec: part, from: round((s.from ?? 0) + k * part * (s.rate ?? 1)), cut: k ? "cut" : s.cut }
-          : { ...s, sec: part, zoom: k % 2 ? round(Math.min(ZOOM[1], (s.zoom ?? 1) + 0.25)) : s.zoom, cut: k ? (k % 2 ? "punch" : "cut") : s.cut },
+          : { ...s, sec: part, zoom: k % 2 ? round(Math.min(ZOOM[1], (s.zoom ?? 1) + 0.25)) : s.zoom, cut: k ? (k % 2 ? "punch" : "cut") : s.cut, mark: k ? undefined : s.mark },
       );
       shots.splice(i, 1, ...pieces);
       i += n - 1;
@@ -172,6 +264,10 @@ export function normalizeShots(raw: unknown, total: number, clips: ClipInfo[], o
   // A held clip shot that became a still above is a long still now: cut it like any other (the slack is what a cut moved to a voice pause may add).
   splitLong(SNAP_SEC + 0.05);
   shots[0].cut = undefined;
+  for (const s of shots) {
+    if (!s.mark) delete s.mark;
+    else frameMark(s);
+  }
   return shots;
 }
 

@@ -28,6 +28,8 @@ import { createMockTts, createVieneuTts } from "./integrations/video/providers.j
 import { createPublisher } from "./integrations/video/publish.js";
 import { createRemotionRenderer } from "./integrations/video/render.js";
 import { createGeminiTextCheck } from "./integrations/video/textCheck.js";
+import { createGeminiLocate } from "./integrations/video/locate.js";
+import { createGeminiClipWatch } from "./integrations/video/clipWatch.js";
 import { createImageFix } from "./integrations/video/imageFix.js";
 import { createHeavyLock, heavy } from "./integrations/video/heavy.js";
 import { createReaVideo } from "./integrations/video/aiLook.js";
@@ -410,6 +412,14 @@ export function buildVideoDeps(muse?: MuseAgent): VideoDeps {
       provider("GEMINI_PROVIDER") === "real" && process.env.VIDEO_IMAGE_CHECK !== "off"
         ? createGeminiTextCheck({ apiKeys: geminiApiKeys(), model: process.env.VIDEO_IMAGE_CHECK_MODEL || process.env.GEMINI_MODEL || "gemini-3.5-flash-lite" })
         : undefined,
+    // The cut's pointers are drawn where Gemini finds the named thing in the picture (same keys as the text check).
+    locate: provider("GEMINI_PROVIDER") === "real" ? createGeminiLocate({ apiKeys: geminiApiKeys(), model: process.env.VIDEO_LOCATE_MODEL || process.env.VIDEO_IMAGE_CHECK_MODEL || process.env.GEMINI_MODEL || "gemini-3.5-flash-lite" }) : undefined,
+    // Each Muse clip is watched as video for motion no real footage has. Measured 03/12/2026 on three clips: flash-lite
+    // flagged whole clips for a moving camera and contradicted itself between runs; Hydrogen named one thing and its seconds (~16 s a clip).
+    clipWatch:
+      provider("GEMINI_PROVIDER") === "real" && process.env.VIDEO_CLIP_WATCH !== "off"
+        ? createGeminiClipWatch({ apiKeys: geminiApiKeys(), model: process.env.VIDEO_CLIP_WATCH_MODEL || "gemini-4-hydrogen" })
+        : undefined,
     // LaMa paints out the text the check found; Real-ESRGAN sharpens small pictures (uv runs both). Always on: every
     // Gemini picture carries the drawer's logo, and a second-camera picture that keeps it is thrown away after two minutes of drawing.
     imageFix: heavy(lock, createImageFix(), "inpaint", "upscale", "upscaleMany"),
@@ -433,10 +443,12 @@ export function buildVideoDeps(muse?: MuseAgent): VideoDeps {
     collab: {
       claudeModel: process.env.VIDEO_COLLAB_CLAUDE_MODEL || "claude-opus-5-5",
       geminiModel: process.env.VIDEO_COLLAB_GEMINI_MODEL || geminiStrong()?.model || process.env.GEMINI_MODEL || "gemini-3.5-flash-lite",
-      rounds: Math.max(1, num("VIDEO_COLLAB_ROUNDS", 4)),
+      rounds: Math.max(1, num("VIDEO_COLLAB_ROUNDS", 5)),
       // Claude opens the frames with the Read tool, which only the CLI has.
       reviewRounds: Math.max(0, num("VIDEO_EDIT_REVIEW_ROUNDS", 2)),
       claudeSeesImages: claudeProvider() === "cli",
+      // Field research on the web and the picture requests of explainers: one-shot turns through agy (its models search the web). VIDEO_RESEARCH_WEB=off for neither.
+      visualModel: geminiStrong() && process.env.VIDEO_RESEARCH_WEB !== "off" ? process.env.VIDEO_VISUAL_MODEL || "gemini-4-hydrogen-high" : undefined,
     },
   };
   const geminiWebModel = deps.geminiWeb ? (process.env.GEMINI_WEB_MODEL || process.env.GEMINI_MODEL_STRONG)?.trim() : undefined;
@@ -450,6 +462,9 @@ export function buildVideoDeps(muse?: MuseAgent): VideoDeps {
     claudeVia: claudeProvider() === "api" ? "api" : "cli",
     muse: Boolean(deps.muse),
     textCheck: deps.textCheck ? process.env.VIDEO_IMAGE_CHECK_MODEL || process.env.GEMINI_MODEL || "gemini-3.5-flash-lite" : undefined,
+    locate: deps.locate ? process.env.VIDEO_LOCATE_MODEL || process.env.VIDEO_IMAGE_CHECK_MODEL || process.env.GEMINI_MODEL || "gemini-3.5-flash-lite" : undefined,
+    clipWatch: deps.clipWatch ? process.env.VIDEO_CLIP_WATCH_MODEL || "gemini-4-hydrogen" : undefined,
+    visual: deps.strong ? deps.collab?.visualModel : undefined,
     tts: ttsKind,
     music: { ai: Boolean(deps.music?.ai), stock: Boolean(deps.music?.stock) },
     imageFix: Boolean(deps.imageFix),

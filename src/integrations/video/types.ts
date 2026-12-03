@@ -43,6 +43,18 @@ export type Audience = "general" | "student" | "expert";
 /** How the explainer opens. auto = the writer picks. */
 export type Hook = "auto" | "question" | "myth" | "result";
 
+/** How a scene is made: a generated clip, one sharp picture with crops and a pointer, or a diagram drawn by code. */
+export type ShotType = "video_ai" | "still" | "diagram";
+
+/** The pointer a still scene carries: an outline, an arrow or a magnifier on one named thing. */
+export interface Callout {
+  /** The thing, named in Vietnamese as the picture shows it. */
+  what: string;
+  kind: Mark["kind"];
+  /** At most three Vietnamese words written next to it. */
+  label?: string;
+}
+
 export interface Scene {
   lines: ScriptLine[];
   /** English image prompt for this scene's picture. */
@@ -50,6 +62,14 @@ export interface Scene {
   /** Short text shown big on screen (a key number, a term), optional. */
   onScreenText?: string;
   kind?: SceneKind;
+  /** Explainers: how the scene is made. Unset (scripts written before 03/12/2026) = decided from `kind`. */
+  shotType?: ShotType;
+  /** The words of this scene's narration the picture has to match: when they are said, the thing is on screen and the pointer appears. */
+  triggerWord?: string;
+  /** What is true of the thing shown and where it is, from the research: the picture is drawn to this, not to a figure of speech. */
+  realityAnchor?: { truth: string; setting?: string };
+  /** still scenes: what to point at when the trigger word is said. */
+  callout?: Callout;
 }
 
 export interface Script {
@@ -111,6 +131,24 @@ export interface Shot {
   cut?: "cut" | "punch";
   /** clip only: one continuous action worth watching whole — may run past the usual shot length (a few per video). */
   hold?: boolean;
+  /** still only: one thing in the picture pointed out while the narration names it. */
+  mark?: Mark;
+}
+
+/** A pointer drawn over a still shot: an outline, an arrow or a magnifier on one thing, with a short label. */
+export interface Mark {
+  /** The thing, named in Vietnamese as the picture shows it: what the locator is asked to find. */
+  what: string;
+  /** ring = an outline around it; arrow = an arrow to it; loupe = it shown magnified beside itself. */
+  kind: "ring" | "arrow" | "loupe";
+  /** At most three Vietnamese words next to it; none = the outline alone. */
+  label?: string;
+  /** Words of the narration the mark appears with. */
+  say?: string;
+  /** Seconds into the shot when it appears. */
+  at?: number;
+  /** Where the thing is, in percent of the picture; a mark without it was never located and is not drawn. */
+  box?: { x: number; y: number; w: number; h: number };
 }
 
 /** A stretch of a clip the text check flagged (letters, numbers, logos). */
@@ -154,6 +192,8 @@ export interface SceneAsset {
   ambience?: string;
   /** Sounds of things happening in the picture: an English keyword and the second of the scene it is heard at. */
   sounds?: { at: number; sound: string }[];
+  /** When the scene's trigger word is said, in milliseconds from the scene start (from the caption timing). */
+  triggerMs?: number;
 }
 
 export interface PlatformPost {

@@ -1,5 +1,5 @@
 import { briefControls } from "./brief.js";
-import type { Character, Scene, SceneKind, Script, Series, VideoDuration, VideoFormat, VideoJob } from "./types.js";
+import type { Callout, Character, Scene, SceneKind, Script, Series, ShotType, VideoDuration, VideoFormat, VideoJob } from "./types.js";
 
 export const HOOK_WORDS = 14;
 
@@ -57,6 +57,9 @@ export interface ScriptIssue {
 }
 
 /** What a script still does wrong against the hook and spoken-language rules, found by code (explainers). */
+/** Hands working a tool or a part, in the English picture note: where generated clips warp. */
+const HAND_WORK = /\b(grip(s|ping)?|twist(s|ing)?|turn(s|ing)? (a|the) (knob|valve|key|screw|lid|cap)|unscrew\w*|press(es|ing)? (a|the)|open(s|ing)? (a|the) (lid|cap|cover|valve)|cut(s|ting)?|pour(s|ing)?|squeez\w+|tighten\w*)\b/i;
+
 export function scriptLint(script: Script, target?: { format: VideoFormat; duration?: VideoDuration }): ScriptIssue[] {
   const issues: ScriptIssue[] = [];
   if (target) {
@@ -71,6 +74,13 @@ export function scriptLint(script: Script, target?: { format: VideoFormat; durat
   for (const [i, sc] of script.scenes.entries()) {
     const text = sc.lines.map((l) => l.text).join(" ");
     const lower = text.toLowerCase();
+    // The fields that tie picture to voice, on scripts written with them.
+    if (script.scenes.some((x) => x.shotType)) {
+      if (!sc.shotType) issues.push({ scene: i + 1, text: 'Thiếu "shotType" (video_ai / still / diagram).' });
+      if (!sc.triggerWord) issues.push({ scene: i + 1, text: 'Thiếu "triggerWord", hoặc từ đó không có trong lời đọc của cảnh: hình không biết phải khớp vào lúc nào.' });
+      if (!sc.realityAnchor && sc.shotType !== "diagram") issues.push({ scene: i + 1, text: 'Thiếu "realityAnchor": ảnh không có mô tả vật thật để vẽ theo.' });
+      if (sc.shotType === "video_ai" && HAND_WORK.test(sc.visual)) issues.push({ scene: i + 1, text: `Cảnh clip AI có bàn tay thao tác ("${sc.visual.match(HAND_WORK)![0]}"): clip sinh ra dễ méo tay và vật — cân nhắc "still" với trạng thái trước hoặc sau.` });
+    }
     for (const c of CLICHES) if (lower.includes(c)) issues.push({ scene: i + 1, text: `Cụm sáo rỗng: "${c}".` });
     for (const sentence of text.split(/(?<=[.!?…])\s+/)) {
       if (words(sentence) > LONG_SENTENCE) issues.push({ scene: i + 1, text: `Câu dài ${words(sentence)} từ, khó nghe: "${sentence.slice(0, 60)}…"` });
@@ -109,7 +119,7 @@ ${issues.length ? `--- What a word-counting checker flagged (it cannot hear: fix
 Tasks:
 1. Read it through as that viewer and mark only the places where you would really leave: a slow setup, a line that only repeats, an idea explained before anything concrete, a long stretch with nothing new. The rules below are goals, not a checklist: a line that breaks a rule of thumb and still holds the viewer stays as it is.
 2. Fix those places in the script itself (tighten or cut lines, bring the most surprising fact earlier, add a concrete everyday example, break a sentence that is hard to follow aloud) and leave the rest word for word. A script that already holds needs no change: answer it unchanged and say so in NOTES.
-3. Keep every fact as the brief has it: no new claims, numbers or names. Keep the length within ±10 %, the scene order, the "music" line as it is, and each scene's "kind" and "visual" unless you merge or remove that scene.
+3. Keep every fact as the brief has it: no new claims, numbers or names. Keep the length within ±10 %, the scene order, the "music" line as it is, and each scene's "kind", "shotType", "realityAnchor", "callout" and "visual" unless you merge or remove that scene. "triggerWord" must stay words the scene's lines still say: when you reword them, copy the new wording.
 Rules:
 ${HOOK_RULE}
 ${SPOKEN_RULES}
@@ -183,17 +193,31 @@ export function bibleText(s: Series): string {
   ].join("\n");
 }
 
-export function researchPrompt(job: VideoJob): string {
+/** What the visual researcher is asked first: it can search the web, so it brings what is published and what the things look like. */
+export function fieldResearchPrompt(job: VideoJob): string {
+  return `FIELD RESEARCH: You are the field researcher of a Vietnamese-language channel that explains knowledge. A colleague will write the research brief and an art director the pictures; neither can look anything up, so they work from what you bring back. Search the web before you answer.
+Topic: ${job.topic}
+${job.notes ? `Notes from the channel owner: ${job.notes}\n` : ""}${briefControls(job, "research")}
+Answer in Vietnamese, plain text, at most about 900 words, in two parts with exactly these headings:
+ĐÃ TRA CỨU
+The facts this video stands on — numbers, how the thing works, what it is made of, how it is sold and used in Vietnam — each on its own line with the site you found it on. Prefer a maker's manual, a standard, a textbook, a public agency or a trade publication to a blog. A fact you looked for and did not find: say so. Never invent a number or a source.
+NGOÀI ĐỜI TRÔNG RA SAO
+The 3–6 things this video will have to show. For each, what a person standing in front of it in Vietnam sees: its shape and its size next to something familiar, its parts and where each sits, what it is made of and its usual colours, the place it is normally found and how it is held or used — and the one thing pictures of it usually get wrong. Plain description from product pages, manuals and repair guides; no comparisons to other things; "không chắc" for a detail you could not confirm.`;
+}
+
+/** `field` = what the field researcher found on the web: the brief is then checked against it, and its section 6 starts from it. */
+export function researchPrompt(job: VideoJob, field?: string): string {
   return `RESEARCH: You are the research desk of a Vietnamese-language channel (YouTube + Facebook) that explains knowledge.
 Topic: ${job.topic}
 Format: ${lengthOf(job)}
 ${job.notes ? `Notes from the channel owner: ${job.notes}\n` : ""}${briefControls(job, "research")}
-Write a research brief in Vietnamese, plain text, no preamble:
+${field ? `--- Field research: Gemini searched the web for this video ---\n${field.slice(0, 16000)}\n--- end of the field research ---\nUse it as a source, not as the truth: where it disagrees with what you know, say which you trust and why.\n` : ""}Write a research brief in Vietnamese, plain text, no preamble:
 1. The angle: the one question this video answers and why a viewer would care (a concrete everyday hook, not clickbait).
-2. 6–12 key facts. For each: how certain it is and what kind of source supports it. Mark anything disputed or uncertain. Never invent numbers, dates or quotes.
+2. 6–12 key facts. For each: how certain it is and what kind of source supports it${field ? ' — "đã tra cứu" with the site when the field research found it, "nhớ lại" when it comes from you alone' : ""}. Mark anything disputed or uncertain. Never invent numbers, dates or quotes.
 3. Common misconceptions worth correcting.
 4. One simple analogy or example that makes the core idea click.
-5. What NOT to say: claims that would be misleading or unsafe.`;
+5. What NOT to say: claims that would be misleading or unsafe.
+6. What it looks like in real life: the 3–6 things this video will have to show. For each, what a person standing in front of it in Vietnam sees — its shape and size next to something familiar, its parts and where each sits, what it is made of and its usual colours, the place it is normally found and how it is held or used — and the one thing pictures of it usually get wrong. ${field ? 'Start from the field research\'s "NGOÀI ĐỜI TRÔNG RA SAO" and judge it: keep what holds, correct what you know to be wrong (mark each correction "Claude sửa: …" with the reason), and drop what does not fit this video. ' : ""}Plain description, no comparisons to other things; say "không chắc" for a detail you are not sure of. The pictures are drawn from this section, so a wrong detail here becomes a wrong picture.`;
 }
 
 export function outlinePrompt(job: VideoJob, series: Series, previous: { episode: number; summary: string }[]): string {
@@ -225,9 +249,24 @@ export function scriptPrompt(opts: {
     ? `an English image prompt for this scene's single frame: setting, which characters (by name), their pose and expression, camera angle, lighting. Do not describe the characters' looks or the art style — those are added automatically.`
     : `an English note (20–40 words) of what this scene's single picture shows: the subject and what it is doing, where, and the hour when the narration implies one. Only the content, something one real photograph can hold, with no readable text in it — the photographic look is the art director's job later.`;
   // Explainers label each scene by what its picture does: compare/process scenes can become HyperFrames diagrams.
+  // A collab explainer made with clipScenes = "motion" also says how each scene is made and what ties its picture to the voice.
+  const made = job as { engine?: string; clipScenes?: string; sceneGraphics?: string };
+  const shotSchema = !series && made.engine === "collab" && made.clipScenes === "motion";
+  const diagrams = made.sceneGraphics === "hyperframes";
   const kinds = series
     ? ""
-    : `\n- kind: what the scene's picture does — "concept" (illustrate an idea), "compare" (two or more things side by side), "process" (a diagram, cause → effect, or steps), "example" (a real-world case or object), "motion" (something that must be seen moving to be understood). Use compare/process wherever the narration compares or lists steps.`;
+    : `\n- kind: what the scene's picture does — "concept" (illustrate an idea), "compare" (two or more things side by side), "process" (a diagram, cause → effect, or steps), "example" (a real-world case or object), "motion" (something that must be seen moving to be understood). Use compare/process wherever the narration compares or lists steps.${
+        shotSchema
+          ? `
+- shotType: how the scene is made — the choice that decides whether the video looks real and reads clearly:
+  "video_ai": a generated clip of the scene's picture. For movement that is itself the point and that is simple: one thing moving one way (water boiling, steam or smoke rising, a wheel turning, a vehicle passing, light changing), or a slow camera over something still. The opening scene is usually one, so the first second moves. Not for a hand working a tool or a part (gripping, turning, pressing, opening, cutting, pouring), not for two or three actions in a row, not for the inside of a thing: generated clips warp exactly there.
+  "still": one sharp photograph, cropped by the editor, with a pointer drawn on the part the narration names. For a real object, part or place the viewer has to see clearly, and for anything a hand does to it (show the state before or after, not the doing).
+${diagrams ? `  "diagram": drawn by code as motion graphics. For what a camera cannot see or a photograph cannot hold: a mechanism inside a thing, a cause leading to an effect, a comparison of two things or two numbers, steps in order. Its kind is "compare" or "process".\n` : ""}  A video that is all clips looks generated and one that is all stills looks like slides: let each scene have the type its content calls for.
+- triggerWord: the 1–4 words of this scene's lines, copied exactly, that name what the picture shows — the moment picture and voice have to meet. The thing is on screen when they are said, and a still's pointer appears with them.
+- realityAnchor: {"truth": one Vietnamese sentence of what is physically true of the thing this scene shows — its real shape, parts, material, state — taken from the brief's section 6 or its facts, never a figure of speech (a scene whose line is an analogy anchors the real thing the analogy explains or the everyday object it uses, as that object really looks); "setting": where and under what light it is, in Vietnam}. The picture is drawn to the anchor, so "visual" must agree with it.
+- callout: only on a "still" scene, and on most of them — {"what": the one part to point at, 2–8 Vietnamese words naming something the picture visibly shows, "kind": "ring" (an outline around it) | "arrow" (an arrow to a small part, or to one of several alike) | "loupe" (a round magnifier showing a detail too small to see at full frame), "label": at most 3 Vietnamese words written next to it — its name, or a number with its unit the line says; "" for none}. null when the whole picture is the point and nothing in it needs finding.`
+          : ""
+      }`;
   const revision = opts.previousScript
     ? `\n--- Your previous draft (rewrite it; keep what works) ---\n${JSON.stringify(opts.previousScript)}\n--- Owner's revision requests (every one must be done) ---\n${job.feedback.map((f) => `- ${f}`).join("\n")}\n`
     : job.feedback.length
@@ -252,7 +291,7 @@ ${ONE_SUBJECT_RULE}${series ? "" : COMPARE_EXCEPTION}
 ${series ? '- summary: 2–4 sentences of what happened in this episode, for continuity.\n' : `- music, in English: the mood and 2–3 instruments of an instrumental background bed, at most 20 words (e.g. "curious and light, soft piano, pizzicato strings, gentle pulse"). ${job.musicMood ? `The owner wants this music: "${job.musicMood}" — write exactly that, in English, adding only instruments if none are named.` : "Fit it to the topic and the audience."}\n`}- ${SAFETY}
 
 Answer with exactly one \`\`\`json block and nothing else:
-{"title": "...", "description": "...", "tags": ["..."], "thumbnailText": "...",${series ? ' "summary": "...",' : ' "music": "...",'} "scenes": [{"lines": [{"speaker": "narrator", "text": "..."}],${series ? "" : ' "kind": "concept",'} "visual": "...", "onScreenText": "..."}]}`;
+{"title": "...", "description": "...", "tags": ["..."], "thumbnailText": "...",${series ? ' "summary": "...",' : ' "music": "...",'} "scenes": [{"lines": [{"speaker": "narrator", "text": "..."}],${series ? "" : shotSchema ? ' "kind": "example", "shotType": "still", "triggerWord": "...", "realityAnchor": {"truth": "...", "setting": "..."}, "callout": {"what": "...", "kind": "ring", "label": "..."},' : ' "kind": "concept",'} "visual": "...", "onScreenText": "..."}]}`;
 }
 
 export function biblePrompt(input: { premise: string; genre: string; style?: string; voices: string[] }): string {
@@ -283,6 +322,19 @@ export function extractJson(text: string): unknown {
 const s = (v: unknown) => (typeof v === "string" ? v.trim() : "");
 
 /** Validates and normalises a script; throws with a message the model can act on. */
+const SHOT_TYPES: Record<string, ShotType> = { video_ai: "video_ai", video: "video_ai", clip: "video_ai", still: "still", anh_tinh: "still", diagram: "diagram", so_do: "diagram", so_do_remotion: "diagram" };
+const shotTypeOf = (v: unknown): ShotType | undefined => (typeof v === "string" ? SHOT_TYPES[v.trim().toLowerCase().replace(/[\[\]]/g, "")] : undefined);
+
+function calloutOf(c: any): Callout | undefined {
+  const what = s(c?.what).slice(0, 80);
+  if (!what) return undefined;
+  const label = s(c?.label).split(/\s+/).filter(Boolean).slice(0, 4).join(" ").slice(0, 26);
+  const kind = c?.kind === "arrow" || c?.kind === "loupe" ? c.kind : "ring";
+  return { what, kind, ...(label ? { label } : {}) };
+}
+
+export const SHOT_TYPES_VI: Record<ShotType, string> = { video_ai: "Clip AI", still: "Ảnh tĩnh + chú thích", diagram: "Sơ đồ" };
+
 export function parseScript(text: string, speakers?: string[]): Script {
   const o = extractJson(text) as any;
   const title = s(o?.title);
@@ -299,8 +351,27 @@ export function parseScript(text: string, speakers?: string[]): Script {
     }
     const visual = s(sc?.visual);
     if (!visual) throw new Error(`scene ${i + 1} has no "visual"`);
-    const kind = typeof sc?.kind === "string" && sc.kind in SCENE_KINDS ? (sc.kind as SceneKind) : undefined;
-    return { lines, visual, onScreenText: s(sc?.onScreenText) || undefined, kind };
+    let kind = typeof sc?.kind === "string" && sc.kind in SCENE_KINDS ? (sc.kind as SceneKind) : undefined;
+    const shotType = shotTypeOf(sc?.shotType ?? sc?.shot_type);
+    // A diagram is drawn from what it compares or steps through.
+    if (shotType === "diagram" && kind !== "compare" && kind !== "process") kind = "process";
+    const spoken = lines.map((l: { text: string }) => l.text).join(" ").toLowerCase();
+    const trigger = s(sc?.triggerWord ?? sc?.trigger_word).replace(/[.,!?;:…]+$/u, "");
+    const anchor = sc?.realityAnchor ?? sc?.reality_anchor;
+    const truth = s(anchor?.truth ?? anchor?.physical_truth).slice(0, 300);
+    const setting = s(anchor?.setting ?? anchor?.setting_locale).slice(0, 200);
+    const callout = shotType === "still" ? calloutOf(sc?.callout) : undefined;
+    return {
+      lines,
+      visual,
+      onScreenText: s(sc?.onScreenText) || undefined,
+      kind,
+      ...(shotType ? { shotType } : {}),
+      // Only words the narration really says can be waited for.
+      ...(trigger && spoken.includes(trigger.toLowerCase()) ? { triggerWord: trigger } : {}),
+      ...(truth ? { realityAnchor: { truth, ...(setting ? { setting } : {}) } } : {}),
+      ...(callout ? { callout } : {}),
+    };
   });
   return {
     title: title.slice(0, 100), // YouTube's limit

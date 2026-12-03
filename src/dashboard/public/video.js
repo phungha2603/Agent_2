@@ -37,6 +37,18 @@ const VID_STEP = {
   published: "Đã đăng",
 };
 const VID_GATE = { script_review: "chờ bạn duyệt kịch bản", image_review: "chờ bạn duyệt ảnh", final_review: "chờ bạn xem video", published: "đăng xong" };
+const VID_SHOT = { video_ai: "Clip AI", still: "Ảnh tĩnh", diagram: "Sơ đồ" };
+const VID_CALLOUT = { ring: "khoanh", arrow: "mũi tên", loupe: "kính lúp" };
+// How a scene is made and what ties its picture to the voice (scripts written with shotType).
+const sceneCue = (s) =>
+  [
+    s.shotType ? `Cách làm: <b>${esc(VID_SHOT[s.shotType] ?? s.shotType)}</b>` : "",
+    s.triggerWord ? `khớp hình lúc đọc “${esc(s.triggerWord)}”` : "",
+    s.callout ? `chú thích ${esc(VID_CALLOUT[s.callout.kind] ?? s.callout.kind)} vào “${esc(s.callout.what)}”${s.callout.label ? ` (nhãn “${esc(s.callout.label)}”)` : ""}` : "",
+  ]
+    .filter(Boolean)
+    .join(" · ");
+const sceneAnchor = (s) => (s.realityAnchor ? `<div class="muted small">Vật thật: ${esc(s.realityAnchor.truth)}${s.realityAnchor.setting ? ` — ${esc(s.realityAnchor.setting)}` : ""}</div>` : "");
 const VID_KIND = { concept: "Minh hoạ khái niệm", compare: "So sánh / đối chiếu", process: "Sơ đồ / quy trình", example: "Ví dụ thực tế", motion: "Chuyển động thực tế" };
 const VID_AUDIENCE = { general: "Phổ thông, dễ hiểu", student: "Học sinh / sinh viên", expert: "Chuyên ngành kỹ thuật / khoa học" };
 const VID_HOOK = { auto: "Để AI chọn", question: "Đặt câu hỏi / nghịch lý gây tò mò", myth: "Phá bỏ hiểu lầm phổ biến", result: "Nói kết quả trước, giải thích sau" };
@@ -116,7 +128,8 @@ function renderVideo() {
               </div>
               <div class="muted small">Claude viết code từng cảnh rồi tự xem và sửa: khoảng 5–10 phút mỗi video, dùng hạn mức Claude của bạn. Lời đọc giữ nguyên văn kịch bản bạn đã duyệt; chỉ dùng giọng VieNeu có sẵn.</div>
             </div>
-            <label class="panel-sub" id="vid-graphics-wrap">Cảnh so sánh / quy trình <select id="vid-graphics"><option value="">Như các cảnh khác</option><option value="hyperframes">HyperFrames: Claude dựng biểu đồ, sơ đồ động (vài phút mỗi cảnh, tốn hạn mức Claude)</option></select></label>
+            <label class="panel-sub" id="vid-graphics-wrap">Cảnh so sánh / quy trình <select id="vid-graphics"><option value="hyperframes">HyperFrames: Claude dựng biểu đồ, sơ đồ động (vài phút mỗi cảnh, tốn hạn mức Claude)</option><option value="none">Ảnh như các cảnh khác</option></select></label>
+            <label class="panel-sub" id="vid-clips-wrap">Clip chuyển động <select id="vid-clips"><option value="motion">Chỉ cảnh mở đầu và cảnh cần thấy chuyển động; cảnh vật tĩnh giữ ảnh nét có chú thích</option><option value="all">Mọi cảnh đều có clip Muse</option></select></label>
             <div class="vid-row">
               <label class="panel-sub">Tỷ lệ khung hình ${vidAspectSelect("vid-aspect", "short")}</label>
               <label class="panel-sub">Thời lượng mục tiêu ${vidDurationSelect("vid-duration", "60s")}</label>
@@ -408,6 +421,7 @@ function syncVideoEngine() {
   // HyperFrames diagrams: for the collab engine, whose scenes have kinds.
   const cfg = state.video?.config ?? {};
   $("#vid-graphics-wrap").hidden = !cfg.hyperframes || !collab;
+  $("#vid-clips-wrap").hidden = !collab;
   $("#vid-lr").hidden = !lr;
   $("#vid-collab").hidden = !collab;
   const fmt = $("#vid-aspect");
@@ -568,7 +582,8 @@ function renderScript(sc) {
       .map(
         (s) => `<li>${s.lines.map((l) => `<div>${l.speaker !== "narrator" ? `<b>${esc(l.speaker)}:</b> ` : ""}${esc(l.text)}</div>`).join("")}
           <div class="small vid-scene-meta">${s.kind ? `<span class="vid-kind k-${esc(s.kind)}">${esc(VID_KIND[s.kind] ?? s.kind)}</span>` : ""}${s.onScreenText ? `<span class="vid-takeaway">${esc(s.onScreenText)}</span>` : ""}</div>
-          <div class="muted small">Hình: ${esc(s.visual)}</div></li>`,
+          ${sceneCue(s) ? `<div class="small">${sceneCue(s)}</div>` : ""}
+          <div class="muted small">Hình: ${esc(s.visual)}</div>${sceneAnchor(s)}</li>`,
       )
       .join("")}</ol>
   </div>`;
@@ -1142,7 +1157,8 @@ function reviewScriptView(job, d) {
         <div class="vid-rv-scene-head"><b>Cảnh ${i + 1}</b><span class="muted small">≈ ${mmss(from)}–${mmss(at)}${s.kind ? ` · ${esc(VID_KIND[s.kind] ?? s.kind)}` : ""}</span></div>
         <div class="vid-rv-lines">${s.lines.map((l) => `<p>${l.speaker !== "narrator" ? `<b>${esc(l.speaker)}:</b> ` : ""}${esc(l.text)}</p>`).join("")}</div>
         ${s.onScreenText ? `<div class="small">Chữ trên hình: <b>${esc(s.onScreenText)}</b></div>` : ""}
-        <div class="muted small">Hình: ${esc(s.visual)}</div>
+        ${sceneCue(s) ? `<div class="small">${sceneCue(s)}</div>` : ""}
+        <div class="muted small">Hình: ${esc(s.visual)}</div>${sceneAnchor(s)}
         ${sceneNoteInput(i)}
       </div>`;
     })
@@ -1353,7 +1369,7 @@ function renderReview() {
 }
 
 // ---------- the explainer form remembers your last choices ----------
-const FORM_KEYS = ["vid-engine", "vid-aspect", "vid-duration", "vid-audience", "vid-hook", "vid-voice", "vid-music", "vid-graphics", "vid-style"];
+const FORM_KEYS = ["vid-engine", "vid-aspect", "vid-duration", "vid-audience", "vid-hook", "vid-voice", "vid-music", "vid-graphics", "vid-clips", "vid-style"];
 function saveFormChoices() {
   localStorage.setItem("vid-form", JSON.stringify(Object.fromEntries(FORM_KEYS.map((k) => [k, $(`#${k}`)?.value]))));
 }
@@ -1502,6 +1518,7 @@ async function videoAction(action, ds) {
       hook: $("#vid-hook").value,
       sources: $("#vid-sources").value,
       graphics: $("#vid-graphics-wrap").hidden ? undefined : $("#vid-graphics").value || undefined,
+      clips: $("#vid-clips-wrap").hidden ? undefined : $("#vid-clips").value,
       style: engine === "styled" ? $("#vid-style").value : undefined,
     };
     if (engine === "lumreels") Object.assign(base, { templateId: $("#vid-lr-template").value, model: $("#vid-lr-model").value });
