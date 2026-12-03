@@ -84,7 +84,7 @@ export function videoModelMap(m: ModelInputs): ModelRow[] {
     { stage: "Kịch bản", step: "Bộ khung series (bible)", styles: "Phim dài tập", ...soloClaude },
     { stage: "Kịch bản", step: "Viết kịch bản", styles: SOLO, ...soloClaude },
     { stage: "Kịch bản", step: "Viết kịch bản", styles: COLLAB, who: "Gemini", ...collabGemini, env: "VIDEO_COLLAB_GEMINI_MODEL", on: Boolean(m.collab) },
-    { stage: "Kịch bản", step: "Góp ý kịch bản", styles: COLLAB, who: "Muse", ...muse, fallback: "Thử lại 1 lần bằng tài khoản khác", on: Boolean(m.collab) && m.muse },
+    { stage: "Kịch bản", step: "Góp ý kịch bản", styles: COLLAB, who: "Muse", ...muse, fallback: "Thử lại 1 lần", on: Boolean(m.collab) && m.muse },
     { stage: "Kịch bản", step: "Duyệt kịch bản", styles: COLLAB, ...collabClaude },
     { stage: "Kịch bản", step: "Đánh bóng kịch bản", styles: EXPLAINER, ...collabClaude },
     { stage: "Kịch bản", step: "Đánh bóng kịch bản", styles: SOLO, ...soloClaude },
@@ -111,7 +111,7 @@ export function videoModelMap(m: ModelInputs): ModelRow[] {
 
     { stage: "Kiểm tra và xuất bản", step: "Dò \"mùi AI\" của bản dựng", styles: ALL, who: "rea-video", model: m.rea?.vlm ? `Model trên máy + ${m.rea.model ?? light}` : "Model trên máy", via: "Trên máy", env: "VIDEO_REA_VLM", on: Boolean(m.rea) },
     { stage: "Kiểm tra và xuất bản", step: "Xem khung hình từng đoạn theo báo cáo lộ AI", styles: COLLAB, who: "Gemini", model: m.aiFix?.review ?? "—", via: "Antigravity (agy), ảnh đính kèm", env: "VIDEO_AIFIX_REVIEW_MODEL", on: Boolean(m.aiFix) },
-    { stage: "Kiểm tra và xuất bản", step: "Đề xuất sửa lộ AI (bạn chọn rồi áp dụng)", styles: COLLAB, who: "Gemini", model: m.aiFix?.propose ?? "—", via: "Antigravity (agy)", fallback: "Sửa ảnh: Gemini web; clip: Muse; cách dựng: Claude", env: "VIDEO_AIFIX_MODEL", on: Boolean(m.aiFix) },
+    { stage: "Kiểm tra và xuất bản", step: "Đề xuất sửa lộ AI (bạn chọn rồi áp dụng)", styles: COLLAB, who: "Gemini", model: m.aiFix?.propose ?? "—", via: "Antigravity (agy)", fallback: `Sửa ảnh: ${drawer.who}; clip: Muse; cách dựng: Claude`, env: "VIDEO_AIFIX_MODEL", on: Boolean(m.aiFix) },
     { stage: "Kiểm tra và xuất bản", step: "SEO: tiêu đề, mô tả, ý chính, hashtag", styles: ALL, who: m.geminiLight ? "Gemini" : "Claude", model: m.geminiLight ?? claudeModel, via: m.geminiLight ? "Gemini API free" : claudeVia, fallback: "Dùng chữ của kịch bản", env: m.geminiLight ? "VIDEO_GEMINI_MODEL" : "VIDEO_CLAUDE_MODEL", on: Boolean(m.geminiLight || m.claude !== undefined) },
   ];
 }

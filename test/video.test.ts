@@ -2409,6 +2409,9 @@ describe("explainers that stay clear: still scenes, marks, the clip watch, resea
     expect(b.mark).toBeUndefined();
     const [c] = timeMarks([{ sec: 5, source: "still", mark: { what: "vòng cao su", kind: "ring", box } }], captions, { from: 1, to: 4 });
     expect(c.mark).toBeUndefined();
+    // A shot that outlasts the card keeps its mark: it comes up once the card is gone.
+    const [d] = timeMarks([{ sec: 7, source: "still", mark: { what: "vòng cao su", kind: "ring", say: "vòng cao su", box } }], captions, { from: 0, to: 3.5 });
+    expect(d.mark!.at).toBeCloseTo(3.6, 1);
   });
 
   it("reads the locator's boxes as percent and refuses a box that is a speck or the whole picture", () => {

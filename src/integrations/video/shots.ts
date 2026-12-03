@@ -100,9 +100,9 @@ export function addCallout(shots: Shot[], callout: Callout, say: string | undefi
 /**
  * When each mark appears: with the words of the narration it was planned on,
  * when those fall inside its shot, else just after the shot starts — and
- * always early enough to be read. A mark that would share the screen with the
- * takeaway card (`card`, seconds of the scene) is dropped: one written thing
- * at a time.
+ * always early enough to be read. A mark never shares the screen with the
+ * takeaway card (`card`, seconds of the scene): it waits for the card to go,
+ * and is dropped only when its shot ends before it could be read.
  */
 export function timeMarks(shots: Shot[], captions: SceneAsset["captions"], card?: { from: number; to: number }): Shot[] {
   let start = 0;
@@ -110,10 +110,15 @@ export function timeMarks(shots: Shot[], captions: SceneAsset["captions"], card?
     const from = start;
     start += s.sec;
     if (!s.mark) return s;
-    if (!s.mark.box || s.sec < MARK_SEC + 0.3 || (card && from < card.to && from + s.sec > card.from)) return { ...s, mark: undefined };
+    if (!s.mark.box || s.sec < MARK_SEC + 0.3) return { ...s, mark: undefined };
     const said = (saidAt(captions, s.mark.say) ?? -1) - from;
-    const at = said >= 0 && said < s.sec ? said : 0.3;
-    return { ...s, mark: { ...s.mark, at: round(clamp(at, 0.15, s.sec - MARK_SEC)) } };
+    let at = clamp(said >= 0 && said < s.sec ? said : 0.3, 0.15, s.sec - MARK_SEC);
+    // The mark stays up to the end of its shot: where that would overlap the card, it waits for the card to go.
+    if (card && from + at < card.to && from + s.sec > card.from) {
+      at = card.to - from + 0.1;
+      if (at > s.sec - MARK_SEC) return { ...s, mark: undefined };
+    }
+    return { ...s, mark: { ...s.mark, at: round(at) } };
   });
 }
 

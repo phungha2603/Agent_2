@@ -2630,6 +2630,8 @@ export class VideoService extends EventEmitter {
     const kept: { scene: number; error: string }[] = [];
     const stills: number[] = [];
     for (const [i, sc] of state.scenes.entries()) {
+      // A diagram scene is its own finished clip.
+      if (sc.graphic) continue;
       if (!this.wantsClip(job, i)) {
         stills.push(i + 1);
         continue;
@@ -2648,7 +2650,7 @@ export class VideoService extends EventEmitter {
       await this.save();
     }
     let made = 0;
-    // The checks of a finished clip run beside Muse, two calls at a time (the free Gemini keys): the account
+    // The checks of a finished clip run beside Muse, two calls at a time: the account
     // goes on to its next clip instead of waiting for them, and a slow or failing check holds nothing up.
     const gate = limiter(CLIP_CHECKS);
     const looked = (file: string, sec: number, motion: string, label: string): Promise<ClipFlag[]> =>
@@ -2775,7 +2777,8 @@ export class VideoService extends EventEmitter {
     if (again.length) clipErrors.push(...(await this.eachMuse(job, again, signal, settle, this.deps.muse?.clipParallel ?? this.deps.muse?.parallel ?? 1)));
     if (signal.aborted) return;
     this.failScenes(job, [...kept, ...clipErrors]);
-    this.setStage(job, "editing", `Muse đã dựng xong clip của ${state.scenes.length - stills.length} cảnh${stills.length ? `; ${stills.length} cảnh giữ ảnh tĩnh` : ""}.`);
+    const drawn = state.scenes.filter((sc) => sc.graphic).length;
+    this.setStage(job, "editing", `Muse đã dựng xong clip của ${state.scenes.length - stills.length - drawn} cảnh${stills.length ? `; ${stills.length} cảnh giữ ảnh tĩnh` : ""}${drawn ? `; ${drawn} cảnh là sơ đồ` : ""}.`);
   }
 
   /** Claude plans the cut; Remotion then renders it with the voice and captions. */
@@ -3062,7 +3065,7 @@ function sleep(ms: number, signal: AbortSignal): Promise<void> {
 
 /** Cut pairs the frame review looks at, at most this many: a frame just before and just after each. */
 const REVIEW_CUTS = 12;
-/** How many checks of finished clips call Gemini at once: one per free API key. */
+/** How many checks of finished clips run at once: enough to keep up with two Muse accounts without crowding the free keys of the text check. */
 const CLIP_CHECKS = 2;
 
 /** Runs at most `n` of the given tasks at a time. */
