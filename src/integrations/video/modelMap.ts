@@ -94,7 +94,7 @@ export function videoModelMap(m: ModelInputs): ModelRow[] {
     { stage: "Hình ảnh", step: m.visual ? "Viết yêu cầu chuyển động (phim dài tập: cả yêu cầu vẽ ảnh)" : "Viết yêu cầu vẽ ảnh và chuyển động", styles: COLLAB, who: "Gemini", ...collabGemini, env: "VIDEO_COLLAB_GEMINI_MODEL", on: Boolean(m.collab) },
     { stage: "Hình ảnh", step: "Vẽ ảnh", styles: COLLAB, ...drawer, on: Boolean(m.collab) && (Boolean(m.geminiWeb) || m.muse) },
     { stage: "Hình ảnh", step: "Dò chữ/số/watermark trong ảnh và 5 khung mỗi clip", styles: COLLAB, who: "Gemini", model: m.textCheck ?? "—", via: "Gemini API free", env: "VIDEO_IMAGE_CHECK_MODEL", on: Boolean(m.textCheck) },
-    { stage: "Hình ảnh", step: "Xem từng clip dạng video, tìm chuyển động lộ AI", styles: COLLAB, who: "Gemini", model: m.clipWatch ?? "—", via: "Gemini API free", fallback: "Không xem được thì clip vẫn dùng", env: "VIDEO_CLIP_WATCH_MODEL", on: Boolean(m.clipWatch) && m.muse },
+    { stage: "Hình ảnh", step: "Xem từng clip dạng video, tìm chuyển động lộ AI", styles: COLLAB, who: "Gemini", model: m.clipWatch ?? "—", via: "Antigravity (agy), mở file clip", fallback: "Không xem được thì clip vẫn dùng", env: "VIDEO_CLIP_WATCH_MODEL", on: Boolean(m.clipWatch) && m.muse },
     { stage: "Hình ảnh", step: "Định vị vật được chú thích trong ảnh", styles: EXPLAINER, who: "Gemini", model: m.locate ?? "—", via: "Gemini API free", fallback: "Không thấy vật thì bỏ chú thích", env: "VIDEO_LOCATE_MODEL", on: Boolean(m.locate) && Boolean(m.collab) },
     { stage: "Hình ảnh", step: "Xoá chữ/logo, làm nét", styles: COLLAB, who: "LaMa + Real-ESRGAN", model: "big-lama + RealESRGAN x2plus", via: "Trên máy (uv)", on: m.imageFix },
 

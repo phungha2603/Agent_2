@@ -2645,19 +2645,32 @@ export class VideoService extends EventEmitter {
       await this.save();
     }
     let made = 0;
+    // The checks of a finished clip run beside Muse, two calls at a time (the free Gemini keys): the account
+    // goes on to its next clip instead of waiting for them, and a slow or failing check holds nothing up.
+    const gate = limiter(CLIP_CHECKS);
+    const looked = (file: string, sec: number, motion: string, label: string): Promise<ClipFlag[]> =>
+      Promise.all([gate(() => this.checkClip(job, file, sec, label, signal)), gate(() => this.watchClip(job, file, motion, label, signal))]).then((found) => found.flat());
+    const looking = new Map<number, Promise<ClipFlag[] | Error>[]>();
+    const labelOf = (i: number, k: number, n: number) => `cảnh ${i + 1}${n > 1 ? ` góc ${k + 1}` : ""}`;
     const clipErrors = await this.eachMuse(job, need, signal, async (i) => {
       const sc = state.scenes[i];
       const motions = sc.motions?.length ? sc.motions : [sc.motion ?? "Chuyển động tự nhiên"];
       const parts = (sc.parts ??= []);
       const lens = (sc.clipLens ??= []);
+      const checks: Promise<ClipFlag[] | Error>[] = [];
+      looking.set(i, checks);
+      const look = (k: number) => void (checks[k] = looked(parts[k], lens[k], motions[k], labelOf(i, k, motions.length)).catch((e: Error) => e));
       for (let k = 0; k < motions.length; k++) {
         const motion = motions[k];
-        if (parts[k] && (await exists(path.join(dir, parts[k])))) continue;
+        if (parts[k] && (await exists(path.join(dir, parts[k])))) {
+          look(k);
+          continue;
+        }
         // A clip from a second camera starts from that camera's own picture; without the picture there is no such clip.
         const start = await this.clipStart(job, i, k, signal);
         if (signal.aborted) return;
         if (!start) {
-          for (const list of [motions, sc.angles, sc.angleImages, parts, lens, sc.clipStill]) if (list && list.length > k) list.splice(k, 1);
+          for (const list of [motions, sc.angles, sc.angleImages, parts, lens, sc.clipStill, checks]) if (list && list.length > k) list.splice(k, 1);
           k--;
           await this.save();
           continue;
@@ -2680,18 +2693,38 @@ export class VideoService extends EventEmitter {
           if (!stillAgain) [parts[k], lens[k], still[k]] = [again, sec, false];
           else this.log(job, `⚠ Clip cảnh ${i + 1} vẫn gần như đứng yên — Claude chỉ dùng một đoạn ngắn, còn lại cắt khung ảnh.`);
         }
+        look(k);
         await this.save();
       }
       if (signal.aborted) return;
-      parts.length = lens.length = motions.length;
+      parts.length = lens.length = checks.length = motions.length;
       if (sc.clipStill) sc.clipStill.length = parts.length;
-      const flags = (sc.clipFlags ??= []);
+    }, this.deps.muse?.clipParallel ?? this.deps.muse?.parallel ?? 1);
+    if (signal.aborted) return;
+
+    // What the checks found, scene by scene; only a scene with a clip to remake goes back to Muse.
+    const failed = new Set(clipErrors.map((e) => e.scene - 1));
+    const found = new Map<number, ClipFlag[][]>();
+    for (const i of need.filter((n) => !failed.has(n))) {
+      const res = await Promise.all(looking.get(i) ?? []);
+      if (signal.aborted) return;
+      const broke = res.find((r): r is Error => r instanceof Error);
+      if (broke) {
+        failed.add(i);
+        clipErrors.push({ scene: i + 1, error: broke.message });
+        this.log(job, `⚠ Cảnh ${i + 1} lỗi: ${broke.message}`);
+      } else found.set(i, res as ClipFlag[][]);
+    }
+    const settle = async (i: number) => {
+      const sc = state.scenes[i];
+      const motions = sc.motions?.length ? sc.motions : [sc.motion ?? "Chuyển động tự nhiên"];
+      const parts = sc.parts!;
+      const lens = sc.clipLens!;
+      const flags = (sc.clipFlags = found.get(i)!);
       sc.degraded = undefined;
-      const looked = async (file: string, sec: number, k: number, label: string) => [...(await this.checkClip(job, file, sec, label, signal)), ...(await this.watchClip(job, file, motions[k], label, signal))];
       let why = "";
       for (let k = 0; k < parts.length; k++) {
-        const label = `cảnh ${i + 1}${parts.length > 1 ? ` góc ${k + 1}` : ""}`;
-        flags[k] = await looked(parts[k], lens[k], k, label);
+        const label = labelOf(i, k, parts.length);
         if (cleanStretch(flags[k], lens[k]) >= USABLE_SEC || signal.aborted) continue;
         // No stretch long enough for one shot: Muse gets one more try, then the scene does without this clip.
         why = flags[k].map((f) => f.note).join("; ").slice(0, 200);
@@ -2702,11 +2735,11 @@ export class VideoService extends EventEmitter {
           const face = await this.faceRef(job, i, motions[k]);
           const again = await this.museFile(job, "video", museClipPrompt(this.clean(job, motions[k], this.spoken(job, i)), job.format, face?.who), `muse-clip-${hash(start, motions[k], "again")}`, signal, face ? [path.join(dir, start), face.file] : path.join(dir, start));
           const sec = (await tools.duration(path.join(dir, again))) ?? CLIP_SEC;
-          const found = await looked(again, sec, k, label);
-          if (cleanStretch(found, sec) >= USABLE_SEC) {
-            [parts[k], lens[k], flags[k]] = [again, sec, found];
+          const seen = await looked(again, sec, motions[k], label);
+          if (cleanStretch(seen, sec) >= USABLE_SEC) {
+            [parts[k], lens[k], flags[k]] = [again, sec, seen];
             kept = true;
-          } else why = found.map((f) => f.note).join("; ").slice(0, 200) || why;
+          } else why = seen.map((f) => f.note).join("; ").slice(0, 200) || why;
         } catch (e) {
           if (signal.aborted || e instanceof DrawerDown) throw e;
           this.log(job, `⚠ Không làm lại được clip ${label} (${(e as Error).message.slice(0, 160)}).`);
@@ -2732,7 +2765,11 @@ export class VideoService extends EventEmitter {
       sc.clipNote = undefined;
       this.log(job, `Xong clip cảnh ${i + 1}: ${parts.length} góc, ${lens.map((l) => `${l.toFixed(1)} s`).join(" + ")} (${++made}/${need.length}).`);
       await this.save();
-    }, this.deps.muse?.clipParallel ?? this.deps.muse?.parallel ?? 1);
+    };
+    const bad = (i: number) => found.get(i)!.some((f, k) => cleanStretch(f, state.scenes[i].clipLens![k]) < USABLE_SEC);
+    for (const i of found.keys()) if (!bad(i)) await settle(i);
+    const again = [...found.keys()].filter(bad);
+    if (again.length) clipErrors.push(...(await this.eachMuse(job, again, signal, settle, this.deps.muse?.clipParallel ?? this.deps.muse?.parallel ?? 1)));
     if (signal.aborted) return;
     this.failScenes(job, [...kept, ...clipErrors]);
     this.setStage(job, "editing", `Muse đã dựng xong clip của ${state.scenes.length - stills.length} cảnh${stills.length ? `; ${stills.length} cảnh giữ ảnh tĩnh` : ""}.`);
@@ -3022,6 +3059,27 @@ function sleep(ms: number, signal: AbortSignal): Promise<void> {
 
 /** Cut pairs the frame review looks at, at most this many: a frame just before and just after each. */
 const REVIEW_CUTS = 12;
+/** How many checks of finished clips call Gemini at once: one per free API key. */
+const CLIP_CHECKS = 2;
+
+/** Runs at most `n` of the given tasks at a time. */
+function limiter(n: number): <T>(run: () => Promise<T>) => Promise<T> {
+  let active = 0;
+  const waiting: (() => void)[] = [];
+  return async (run) => {
+    // A finished task hands its place straight to the next in line, so a newcomer cannot slip in between.
+    if (active >= n) await new Promise<void>((go) => waiting.push(go));
+    else active++;
+    try {
+      return await run();
+    } finally {
+      const next = waiting.shift();
+      if (next) next();
+      else active--;
+    }
+  };
+}
+
 /** The shortest clean stretch a clip must have to give the cut one shot. */
 const USABLE_SEC = 2.5;
 

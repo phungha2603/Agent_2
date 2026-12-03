@@ -1,7 +1,6 @@
-import { mkdtemp, readFile, rm } from "node:fs/promises";
+import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
-import { HttpStatusError, createKeyPool, withKeyRotation, withRetry } from "../../agents/retry.js";
 import { run } from "./clipTools.js";
 import { extractJson } from "./script.js";
 import type { ClipFlag } from "./types.js";
@@ -16,10 +15,8 @@ import type { ClipFlag } from "./types.js";
 
 export type ClipWatch = (file: string, request?: string) => Promise<ClipFlag[]>;
 
-/** Frames per second the model is shown: its default of 1 misses most of what happens between frames. */
-const WATCH_FPS = 5;
 /** A watch that does not answer is given up: the clip is used with the frame checks alone. */
-const WATCH_TIMEOUT_MS = 90_000;
+const WATCH_TIMEOUT_MS = 180_000;
 
 export const clipWatchPrompt = (sec: number, request?: string) => `This is a ${sec.toFixed(0)}-second clip an AI video model made from one photograph. An editor will cut short shots out of it for a Vietnamese explainer video, where it has to pass as real footage. Watch it as a viewer on a phone would and find the stretches that give it away.
 ${request ? `What the clip was asked to do (in Vietnamese): ${request.slice(0, 900)}\nDoing what was asked is never a fault.\n` : ""}Count only what a viewer would notice at normal speed:
@@ -44,37 +41,21 @@ export function parseWatched(raw: string, sec: number): ClipFlag[] {
     .slice(0, 6);
 }
 
-export function createGeminiClipWatch(opts: { apiKeys: string[]; model: string; ffmpeg?: string; fetchImpl?: typeof fetch }): ClipWatch {
-  const pool = createKeyPool(opts.apiKeys);
-  const f = opts.fetchImpl ?? fetch;
+/**
+ * Hydrogen through Antigravity (the Google AI Pro plan), which opens the clip as a file. The free API keys also
+ * answer for this model, but with 20 requests a day each: two videos' clips used them up (03/12/2026).
+ */
+export function createAgyClipWatch(opts: { ask: (prompt: string, files: string[], signal: AbortSignal) => Promise<string>; ffmpeg?: string }): ClipWatch {
   const ffmpeg = opts.ffmpeg ?? "ffmpeg";
   const ffprobe = ffmpeg.includes("/") ? path.join(path.dirname(ffmpeg), "ffprobe") : "ffprobe";
   return async (file, request) => {
     const dir = await mkdtemp(path.join(tmpdir(), "clipwatch-"));
     try {
-      // A small copy is enough to judge motion and keeps the request far under the inline limit (a Muse clip is ~11 MB).
-      const small = path.join(dir, "small.mp4");
+      // A small copy is enough to judge motion and is quick to hand over (a Muse clip is 10–18 MB).
+      const small = path.join(dir, "clip.mp4");
       await run(ffmpeg, ["-v", "error", "-y", "-i", file, "-an", "-vf", "scale=-2:640,fps=12", "-c:v", "libx264", "-preset", "veryfast", "-crf", "30", "-movflags", "+faststart", small]);
       const sec = Number((await run(ffprobe, ["-v", "error", "-show_entries", "format=duration", "-of", "csv=p=0", small])).trim()) || 10;
-      const data = (await readFile(small)).toString("base64");
-      const body = await withRetry(
-        () =>
-        withKeyRotation(pool, async (apiKey) => {
-          const res = await f(`https://generativelanguage.googleapis.com/v1beta/models/${opts.model}:generateContent`, {
-            method: "POST",
-            signal: AbortSignal.timeout(WATCH_TIMEOUT_MS),
-            headers: { "Content-Type": "application/json", "x-goog-api-key": apiKey },
-            body: JSON.stringify({
-              contents: [{ role: "user", parts: [{ inlineData: { mimeType: "video/mp4", data }, videoMetadata: { fps: WATCH_FPS } }, { text: clipWatchPrompt(sec, request) }] }],
-              generationConfig: { temperature: 0, responseMimeType: "application/json" },
-            }),
-          });
-          if (!res.ok) throw new HttpStatusError(res.status, `Gemini xem clip lỗi ${res.status}: ${(await res.text()).slice(0, 300)}`);
-          return (await res.json()) as any;
-        }),
-        { retries: 2 },
-      );
-      const text = (body?.candidates?.[0]?.content?.parts ?? []).map((p: any) => p?.text ?? "").join("");
+      const text = await opts.ask(`Open the video file clip.mp4 in this folder and watch it as a video, from start to end.\n${clipWatchPrompt(sec, request)}`, [small], AbortSignal.timeout(WATCH_TIMEOUT_MS));
       return parseWatched(text, sec);
     } finally {
       await rm(dir, { recursive: true, force: true });

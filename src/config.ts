@@ -29,7 +29,7 @@ import { createPublisher } from "./integrations/video/publish.js";
 import { createRemotionRenderer } from "./integrations/video/render.js";
 import { createGeminiTextCheck } from "./integrations/video/textCheck.js";
 import { createGeminiLocate } from "./integrations/video/locate.js";
-import { createGeminiClipWatch } from "./integrations/video/clipWatch.js";
+import { createAgyClipWatch } from "./integrations/video/clipWatch.js";
 import { createImageFix } from "./integrations/video/imageFix.js";
 import { createHeavyLock, heavy } from "./integrations/video/heavy.js";
 import { createReaVideo } from "./integrations/video/aiLook.js";
@@ -331,6 +331,8 @@ function requireEnv(name: string): string {
  * mock, so the tab runs end to end before any key is set.
  */
 /** `muse`: the company's Muse pool, shared so a Muse profile never has two browsers. */
+const clipWatchModel = () => process.env.VIDEO_CLIP_WATCH_MODEL || "gemini-4-hydrogen-medium";
+
 export function buildVideoDeps(muse?: MuseAgent): VideoDeps {
   const writer = (process.env.VIDEO_WRITER ?? (provider("GEMINI_PROVIDER") === "real" && claudeProvider() !== "mock" ? "real" : "mock")).toLowerCase();
   const dataDir = path.resolve(process.cwd(), "data/video");
@@ -414,11 +416,12 @@ export function buildVideoDeps(muse?: MuseAgent): VideoDeps {
         : undefined,
     // The cut's pointers are drawn where Gemini finds the named thing in the picture (same keys as the text check).
     locate: provider("GEMINI_PROVIDER") === "real" ? createGeminiLocate({ apiKeys: geminiApiKeys(), model: process.env.VIDEO_LOCATE_MODEL || process.env.VIDEO_IMAGE_CHECK_MODEL || process.env.GEMINI_MODEL || "gemini-3.5-flash-lite" }) : undefined,
-    // Each Muse clip is watched as video for motion no real footage has. Measured 03/12/2026 on three clips: flash-lite
-    // flagged whole clips for a moving camera and contradicted itself between runs; Hydrogen named one thing and its seconds (~16 s a clip).
+    // Each Muse clip is watched as video for motion no real footage has, by Hydrogen through Antigravity. Measured
+    // 03/12/2026: flash-lite flagged whole clips for a moving camera and contradicted itself between runs; Hydrogen named
+    // one thing and its seconds (24–54 s a clip through agy, the same findings as through the API).
     clipWatch:
-      provider("GEMINI_PROVIDER") === "real" && process.env.VIDEO_CLIP_WATCH !== "off"
-        ? createGeminiClipWatch({ apiKeys: geminiApiKeys(), model: process.env.VIDEO_CLIP_WATCH_MODEL || "gemini-4-hydrogen" })
+      geminiStrong() && process.env.VIDEO_CLIP_WATCH !== "off"
+        ? createAgyClipWatch({ ask: async (prompt, files, signal) => (await geminiStrong()!.ask(prompt, signal, undefined, { model: clipWatchModel(), files })).text })
         : undefined,
     // LaMa paints out the text the check found; Real-ESRGAN sharpens small pictures (uv runs both). Always on: every
     // Gemini picture carries the drawer's logo, and a second-camera picture that keeps it is thrown away after two minutes of drawing.
@@ -463,7 +466,7 @@ export function buildVideoDeps(muse?: MuseAgent): VideoDeps {
     muse: Boolean(deps.muse),
     textCheck: deps.textCheck ? process.env.VIDEO_IMAGE_CHECK_MODEL || process.env.GEMINI_MODEL || "gemini-3.5-flash-lite" : undefined,
     locate: deps.locate ? process.env.VIDEO_LOCATE_MODEL || process.env.VIDEO_IMAGE_CHECK_MODEL || process.env.GEMINI_MODEL || "gemini-3.5-flash-lite" : undefined,
-    clipWatch: deps.clipWatch ? process.env.VIDEO_CLIP_WATCH_MODEL || "gemini-4-hydrogen" : undefined,
+    clipWatch: deps.clipWatch ? clipWatchModel() : undefined,
     visual: deps.strong ? deps.collab?.visualModel : undefined,
     tts: ttsKind,
     music: { ai: Boolean(deps.music?.ai), stock: Boolean(deps.music?.stock) },
