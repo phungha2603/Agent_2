@@ -11,7 +11,7 @@
       "url": "https://github.com/phungha2603/Agent_2.git",
       "provider": "github",
       "link_mode": "local-only",
-      "revision": "affb5097ed797b15907cec5c473e697cb7640eac"
+      "revision": "9d6a27c89a26cbeef11469e36600b85023e2bfb9"
     },
     "translations": {
       "page.title": "{title}",
@@ -243,12 +243,12 @@
         },
         {
           "path": "src/integrations/video/service.ts",
-          "line": 2798,
+          "line": 2835,
           "label": "wantsClip"
         },
         {
           "path": "src/integrations/video/service.ts",
-          "line": 2883,
+          "line": 2920,
           "label": "clipStart"
         }
       ]
@@ -268,12 +268,12 @@
         },
         {
           "path": "src/integrations/video/service.ts",
-          "line": 2784,
+          "line": 2821,
           "label": "keepCallouts"
         },
         {
           "path": "src/integrations/video/service.ts",
-          "line": 2814,
+          "line": 2851,
           "label": "locateMarks"
         }
       ]
@@ -349,17 +349,17 @@
       "col": 5,
       "type": "cloud",
       "label": "Gemini xem clip",
-      "sublabel": "Hydrogen; hết đoạn sạch: làm lại 1 lần",
+      "sublabel": "Hydrogen qua agy, chạy cạnh Muse",
       "sources": [
         {
           "path": "src/integrations/video/service.ts",
-          "line": 2852,
+          "line": 2889,
           "label": "watchClip"
         },
         {
           "path": "src/integrations/video/clipWatch.ts",
-          "line": 47,
-          "label": "clipWatch"
+          "line": 48,
+          "label": "createAgyClipWatch"
         }
       ]
     }
@@ -476,9 +476,9 @@
       "dot": "emerald",
       "title": "Cảnh làm theo kịch bản",
       "items": [
-        "Clip AI: Muse làm clip, Gemini xem lại từng clip",
+        "Clip AI: Muse làm clip; Gemini xem từng clip trong lúc Muse làm clip kế tiếp",
         "Ảnh tĩnh: giữ ảnh nét, Claude cắt cận; Gemini tìm vật, Remotion vẽ chú thích đúng lúc từ được đọc",
-        "Clip hỏng hai lần: cảnh hạ xuống ảnh tĩnh đã duyệt",
+        "Clip hết đoạn sạch: Muse làm lại 1 lần, vẫn hỏng thì cảnh hạ xuống ảnh tĩnh đã duyệt",
         "Đoạn clip dính chữ hoặc lộ AI được thay bằng khung cắt ảnh"
       ]
     },
