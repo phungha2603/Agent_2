@@ -11,7 +11,7 @@
       "url": "https://github.com/phungha2603/Agent_2.git",
       "provider": "github",
       "link_mode": "local-only",
-      "revision": "1d6dfbfaef23ddfb11541e3f48b926334a19aa7c"
+      "revision": "c3103b3379460a11588e1a7d195b2c84aea8e2b6"
     },
     "translations": {
       "page.title": "{title}",
@@ -145,7 +145,7 @@
       "sources": [
         {
           "path": "src/integrations/video/collab.ts",
-          "line": 572,
+          "line": 574,
           "label": "imageRequests"
         }
       ]
@@ -156,12 +156,17 @@
       "col": 2,
       "type": "cloud",
       "label": "Vẽ ảnh",
-      "sublabel": "Neon high, app Gemini trên iPhone",
+      "sublabel": "Neon high trên iPhone; xoá logo góc ảnh",
       "sources": [
         {
           "path": "src/integrations/video/service.ts",
           "line": 2365,
           "label": "drawPicture"
+        },
+        {
+          "path": "src/integrations/video/service.ts",
+          "line": 2397,
+          "label": "eraseDrawerLogo"
         },
         {
           "path": "src/integrations/video/iphoneGemini.ts",
@@ -223,7 +228,7 @@
       "sources": [
         {
           "path": "src/integrations/video/collab.ts",
-          "line": 600,
+          "line": 602,
           "label": "motionRequests"
         }
       ]
@@ -238,17 +243,17 @@
       "sources": [
         {
           "path": "src/integrations/video/service.ts",
-          "line": 2623,
+          "line": 2648,
           "label": "animate"
         },
         {
           "path": "src/integrations/video/service.ts",
-          "line": 2841,
+          "line": 2867,
           "label": "wantsClip"
         },
         {
           "path": "src/integrations/video/service.ts",
-          "line": 2926,
+          "line": 2954,
           "label": "clipStart"
         }
       ]
@@ -263,17 +268,17 @@
       "sources": [
         {
           "path": "src/integrations/video/collab.ts",
-          "line": 795,
+          "line": 797,
           "label": "editPlan"
         },
         {
           "path": "src/integrations/video/service.ts",
-          "line": 2827,
+          "line": 2853,
           "label": "keepCallouts"
         },
         {
           "path": "src/integrations/video/service.ts",
-          "line": 2857,
+          "line": 2883,
           "label": "locateMarks"
         }
       ]
@@ -303,7 +308,7 @@
       "sources": [
         {
           "path": "src/integrations/video/collab.ts",
-          "line": 830,
+          "line": 832,
           "label": "reviewEdit"
         }
       ]
@@ -353,7 +358,7 @@
       "sources": [
         {
           "path": "src/integrations/video/service.ts",
-          "line": 2895,
+          "line": 2921,
           "label": "watchClip"
         },
         {
