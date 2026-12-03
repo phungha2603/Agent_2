@@ -1,16 +1,10 @@
-import type { Agent, AgentResponse, SendOptions, TaskContext, Usage } from "../types.js";
+import type { Agent, AgentResponse, SendOptions, TaskContext } from "../types.js";
 import type { Semaphore } from "../orchestrator/semaphore.js";
 import { formatContext } from "./context.js";
 
 export type EngineName = "claude" | "gemini" | "muse" | "workspace";
 
-/** USD per million tokens, when configured — only used if the provider didn't report a cost itself. */
-export interface Price {
-  inPerM: number;
-  outPerM: number;
-}
-
-/** Everything about one agent call: what the drawer shows and what telemetry adds up. */
+/** Everything about one agent call, as the drawer shows it. */
 export interface CallRecord {
   taskId: string;
   engine: EngineName;
@@ -21,7 +15,6 @@ export interface CallRecord {
   prompt: string;
   output: string;
   verdict?: string;
-  usage: Usage;
   error?: string;
 }
 
@@ -32,22 +25,12 @@ export interface EngineActivityHooks {
   onCall?(record: CallRecord): void;
 }
 
-/** ~4 characters per token — only for agents that report no usage (Muse, mocks). */
-export function estimateTokens(text: string): number {
-  return Math.ceil(text.length / 4);
-}
-
-function withCost(usage: Usage, price?: Price): Usage {
-  if (usage.costUsd !== undefined || !price) return usage;
-  return { ...usage, costUsd: (usage.inputTokens * price.inPerM + usage.outputTokens * price.outPerM) / 1_000_000 };
-}
-
 /**
  * Caps how many calls to one engine run at once, whichever stage (or the
  * planner, or the Gemini-down fallback) makes them — the limit lives on the
  * engine, not on any particular stage. Also records every call.
  */
-export function limitAgent(agent: Agent, sem: Semaphore, engine: EngineName, hooks: EngineActivityHooks = {}, price?: Price): Agent {
+export function limitAgent(agent: Agent, sem: Semaphore, engine: EngineName, hooks: EngineActivityHooks = {}): Agent {
   return {
     role: agent.role,
     async send(prompt: string, context: TaskContext, opts?: SendOptions): Promise<AgentResponse> {
@@ -77,7 +60,6 @@ export function limitAgent(agent: Agent, sem: Semaphore, engine: EngineName, hoo
         release();
         hooks.onEnd?.(id, engine);
         const output = res?.content ?? "";
-        const usage = res?.usage ?? { inputTokens: estimateTokens(rendered), outputTokens: estimateTokens(output), estimated: true };
         hooks.onCall?.({
           taskId: id,
           engine,
@@ -87,7 +69,6 @@ export function limitAgent(agent: Agent, sem: Semaphore, engine: EngineName, hoo
           prompt: rendered,
           output,
           verdict: res?.verdict,
-          usage: withCost(usage, price),
           error,
         });
       }

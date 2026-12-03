@@ -13,21 +13,11 @@ export type Stage =
 
 export type RoleName = "gemini" | "claude" | "muse" | "ceo" | "system";
 
-export interface Usage {
-  inputTokens: number;
-  outputTokens: number;
-  /** Set when the provider reports it (the Claude CLI does) or a price is configured. */
-  costUsd?: number;
-  /** True when counted from text length because the provider reported nothing (Muse, mocks). */
-  estimated?: boolean;
-}
-
 export interface AgentResponse {
   role: RoleName;
   content: string;
   /** Structured verdict for review-type stages; absent for free-form output. */
   verdict?: "approve" | "reject";
-  usage?: Usage;
 }
 
 export interface SendOptions {
@@ -159,7 +149,7 @@ export interface ProjectConfig {
   screenshotWaitMs?: number;
 }
 
-/** One attempt at one stage: what the timeline, the per-card duration/token figures and the critical path are built from. */
+/** One attempt at one stage: what the timeline, the per-card durations and the critical path are built from. */
 export interface StageRun {
   stage: Stage;
   startedAt: string;
@@ -168,16 +158,10 @@ export interface StageRun {
   /** Time spent waiting for an engine or the workspace lock rather than working. */
   waitMs: number;
   engines: string[];
-  inputTokens: number;
-  outputTokens: number;
-  costUsd: number;
-  estimated: boolean;
-  /** A span spent waiting at a checkpoint for the CEO, not an agent run (no engines, no tokens). */
+  /** A span spent waiting at a checkpoint for the CEO, not an agent run (no engines). */
   human?: boolean;
   /** How the CEO resolved that checkpoint. */
   decision?: "approve" | "reject" | "revise";
-  /** Per-engine split, for the telemetry bar (a review_gemini stage can fall back to Claude). */
-  usageByEngine?: Record<string, { inputTokens: number; outputTokens: number; costUsd: number }>;
   error?: string;
 }
 

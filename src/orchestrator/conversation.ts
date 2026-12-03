@@ -88,7 +88,7 @@ const time = (iso: string) => new Date(iso).toLocaleString("vi-VN", { hour12: fa
 const secs = (a: string, b: string) => `${Math.max(0, Math.round((new Date(b).getTime() - new Date(a).getTime()) / 1000))} giây`;
 
 function callMarkdown(c: ConversationCall): string {
-  const head = `#### ${ENGINE_NAME[c.engine] ?? c.engine} · ${time(c.startedAt)} · ${secs(c.startedAt, c.endedAt)} · ${c.usage.inputTokens} token vào / ${c.usage.outputTokens} token ra${c.usage.estimated ? " (ước tính)" : ""}${c.verdict ? ` · kết luận: ${c.verdict}` : ""}`;
+  const head = `#### ${ENGINE_NAME[c.engine] ?? c.engine} · ${time(c.startedAt)} · ${secs(c.startedAt, c.endedAt)}${c.verdict ? ` · kết luận: ${c.verdict}` : ""}`;
   const p = fence(c.prompt);
   const o = fence(c.output);
   return [head, "", "**Gửi đi:**", "", `${p}text`, c.prompt, p, "", "**Trả lời:**", "", `${o}text`, c.output || "(trống)", o, c.error ? `\n**Lỗi:** ${c.error}` : ""].join("\n");

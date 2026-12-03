@@ -23,9 +23,6 @@ function fmtTok(n) {
   if (!n) return "0";
   return n >= 1e6 ? `${(n / 1e6).toFixed(1)}M` : n >= 1e3 ? `${(n / 1e3).toFixed(1)}k` : String(n);
 }
-function fmtCost(n) {
-  return n ? `$${n < 0.01 ? n.toFixed(4) : n.toFixed(2)}` : "$0";
-}
 function fmtTime(iso) {
   return iso ? new Date(iso).toLocaleTimeString("vi-VN", { hour: "2-digit", minute: "2-digit" }) : "";
 }

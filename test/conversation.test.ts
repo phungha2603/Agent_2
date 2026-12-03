@@ -10,7 +10,6 @@ const call = (engine: "claude" | "gemini" | "muse", at: string, output = "ok", p
   waitMs: 0,
   prompt,
   output,
-  usage: { inputTokens: 100, outputTokens: 20 },
 });
 
 describe("AI conversation log", () => {

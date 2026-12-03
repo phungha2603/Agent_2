@@ -144,8 +144,6 @@ export interface WorkPlanRecord extends Partial<WorkPlan> {
   revisionFeedback?: string;
   error?: string;
   project?: PlanProject;
-  /** Tokens/cost spent drafting and reviewing this plan. */
-  usage?: { input: number; output: number; costUsd: number };
 }
 
 export interface PlanLimits {

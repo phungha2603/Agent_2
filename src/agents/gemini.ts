@@ -1,9 +1,9 @@
-import type { Agent, AgentResponse, SendOptions, TaskContext, Usage } from "../types.js";
+import type { Agent, AgentResponse, SendOptions, TaskContext } from "../types.js";
 import type { StrongGemini } from "./antigravity.js";
 import { formatContext } from "./context.js";
 import { readImageParts } from "./imageParts.js";
 import { HttpStatusError, createKeyPool, withKeyRotation, withRetry } from "./retry.js";
-import { SseDecoder, geminiChunkText, geminiUsageOf } from "./streamParsers.js";
+import { SseDecoder, geminiChunkText } from "./streamParsers.js";
 import { verdictFor } from "./verdict.js";
 
 const DEFAULT_MODEL = "gemini-2.5-pro";
@@ -49,7 +49,7 @@ export function createGeminiAgent(opts: { apiKeys: string[]; model?: string; str
       const body = JSON.stringify({ contents: [{ role: "user", parts }] });
       const onChunk = sendOpts?.onChunk;
 
-      const requestWith = (callModel: string) => async (apiKey: string): Promise<{ text: string; usage?: Usage }> => {
+      const requestWith = (callModel: string) => async (apiKey: string): Promise<{ text: string }> => {
         const headers = { "Content-Type": "application/json", "x-goog-api-key": apiKey };
         const base = `https://generativelanguage.googleapis.com/v1beta/models/${callModel}`;
         const url = onChunk ? `${base}:streamGenerateContent?alt=sse` : `${base}:generateContent`;
@@ -60,15 +60,12 @@ export function createGeminiAgent(opts: { apiKeys: string[]; model?: string; str
         }
         if (!onChunk) {
           const data = (await res.json()) as any;
-          return { text: (data?.candidates?.[0]?.content?.parts ?? []).map((p: any) => p.text ?? "").join(""), usage: geminiUsageOf(data) };
+          return { text: (data?.candidates?.[0]?.content?.parts ?? []).map((p: any) => p.text ?? "").join("") };
         }
         const decoder = new SseDecoder();
         const utf8 = new TextDecoder();
         let full = "";
-        let lastUsage: Usage | undefined;
         const consume = (payload: string) => {
-          const data = JSON.parse(payload);
-          lastUsage = geminiUsageOf(data) ?? lastUsage; // the final chunk carries the totals
           const piece = geminiChunkText(payload);
           if (piece) {
             full += piece;
@@ -79,14 +76,14 @@ export function createGeminiAgent(opts: { apiKeys: string[]; model?: string; str
           decoder.push(utf8.decode(chunk, { stream: true })).forEach(consume);
         }
         decoder.flush().forEach(consume);
-        return { text: full, usage: lastUsage };
+        return { text: full };
       };
 
       if (strong && (sendOpts?.tier === "strong" || sendOpts?.model === strong.model)) {
         try {
-          const { text, usage } = await strong.ask(`${prompt}\n\n${formatContext(context)}`, sendOpts?.signal, sendOpts?.session);
+          const { text } = await strong.ask(`${prompt}\n\n${formatContext(context)}`, sendOpts?.signal, sendOpts?.session);
           onChunk?.(text);
-          return { role: "gemini", content: text, verdict: verdictFor(prompt, text), usage };
+          return { role: "gemini", content: text, verdict: verdictFor(prompt, text) };
         } catch (err) {
           if (sendOpts?.signal?.aborted || (opts.stopWhenSignedOut && (err as Error).name === "AntigravitySignedOut")) throw err;
           console.warn(`Gemini ${strong.model} unavailable (${(err as Error).message}); answering with ${model}.`);
@@ -103,13 +100,13 @@ export function createGeminiAgent(opts: { apiKeys: string[]; model?: string; str
       keyPool.rotate();
 
       let attempt = 0;
-      const { text, usage } = await withRetry(async () => {
+      const { text } = await withRetry(async () => {
         if (attempt++ > 0) onChunk?.("\n…(retrying)…\n");
         return withKeyRotation(keyPool, requestWith(lightModel));
       });
 
       const verdict = verdictFor(prompt, text);
-      return { role: "gemini", content: text, verdict, usage };
+      return { role: "gemini", content: text, verdict };
     },
   };
 }

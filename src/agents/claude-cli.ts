@@ -1,5 +1,5 @@
 import { spawn } from "node:child_process";
-import type { Agent, AgentResponse, SendOptions, TaskContext, Usage } from "../types.js";
+import type { Agent, AgentResponse, SendOptions, TaskContext } from "../types.js";
 import { formatContext } from "./context.js";
 import { LineDecoder, parseClaudeCliLine } from "./streamParsers.js";
 import { verdictFor } from "./verdict.js";
@@ -133,12 +133,12 @@ export function createClaudeCliAgent(
     ...(call.permit && call.tools && call.tools !== "default" ? ["--allowedTools", call.tools] : []),
   ];
 
-  async function runStreaming(input: string, call: CallSetup, onChunk?: (t: string) => void, signal?: AbortSignal): Promise<{ text: string; usage?: Usage }> {
+  async function runStreaming(input: string, call: CallSetup, onChunk?: (t: string) => void, signal?: AbortSignal): Promise<{ text: string }> {
     const lines = new LineDecoder();
     let partial = "";
     let assistant = "";
     let sawDelta = false;
-    let result: { text: string; isError: boolean; usage?: Usage; subtype?: string } | undefined;
+    let result: { text: string; isError: boolean; subtype?: string } | undefined;
     const handle = (line: string): void => {
       const ev = parseClaudeCliLine(line);
       if (ev.delta) {
@@ -170,10 +170,10 @@ export function createClaudeCliAgent(
     }
     if (result?.subtype === "error_max_turns") throw new MaxTurnsReached(`claude CLI used up its ${call.maxTurns} turns before answering`);
     if (result?.isError) throw new Error(`claude CLI reported an error: ${result.text.slice(0, 2000)}`);
-    return { text: (result?.text || assistant || partial).trim(), usage: result?.usage };
+    return { text: (result?.text || assistant || partial).trim() };
   }
 
-  async function runPlain(input: string, call: CallSetup, onChunk?: (t: string) => void, signal?: AbortSignal): Promise<{ text: string; usage?: Usage }> {
+  async function runPlain(input: string, call: CallSetup, onChunk?: (t: string) => void, signal?: AbortSignal): Promise<{ text: string }> {
     const proc = await runCli(bin, ["-p", ...modelArgs(call), ...leanArgs(call.tools), ...turnArgs(call)], input, call.cwd, call.timeoutMs ?? timeoutMs, undefined, signal);
     if (proc.code !== 0) {
       if (call.maxTurns && /max(imum)?[ _-]?turns/i.test(`${proc.stdout}\n${proc.stderr}`)) {
@@ -204,7 +204,7 @@ export function createClaudeCliAgent(
         permit: sendOpts?.permitTools,
         timeoutMs: sendOpts?.timeoutSec ? sendOpts.timeoutSec * 1000 : undefined,
       };
-      const attempt = async (): Promise<{ text: string; usage?: Usage }> => {
+      const attempt = async (): Promise<{ text: string }> => {
         if (!streaming) return runPlain(input, call, sendOpts?.onChunk, signal);
         try {
           return await runStreaming(input, call, sendOpts?.onChunk, signal);
@@ -214,7 +214,7 @@ export function createClaudeCliAgent(
           return runPlain(input, call, sendOpts?.onChunk, signal);
         }
       };
-      let out: { text: string; usage?: Usage };
+      let out: { text: string };
       try {
         out = await attempt();
       } catch (err) {
@@ -223,7 +223,7 @@ export function createClaudeCliAgent(
         out = await attempt();
       }
       const verdict = verdictFor(prompt, out.text);
-      return { role: "claude", content: out.text, verdict, usage: out.usage };
+      return { role: "claude", content: out.text, verdict };
     },
   };
 }

@@ -88,7 +88,7 @@ describe("createGeminiAgent strong model", () => {
       model: "neon",
       ask: async (prompt) => {
         prompts.push(prompt);
-        return { text: await answer(), usage: { inputTokens: 1, outputTokens: 1 } };
+        return { text: await answer() };
       },
     };
     return { prompts, gemini: createGeminiAgent({ apiKeys: ["l1", "l2"], model: "lite", strong }) };

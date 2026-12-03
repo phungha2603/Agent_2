@@ -1,7 +1,7 @@
 import { EventEmitter } from "node:events";
 import type { HandoffArtifact, ProjectConfig, Stage, StageRun, TaskRecord } from "../types.js";
 import { Semaphore } from "./semaphore.js";
-import { limitAgent, type CallRecord, type EngineName, type Price } from "../agents/limited.js";
+import { limitAgent, type CallRecord, type EngineName } from "../agents/limited.js";
 import {
   advance,
   applyImplementation,
@@ -67,7 +67,6 @@ export interface SchedulerSettings {
   planModel?: string;
   planLimits: PlanLimits;
   /** Only used when a provider doesn't report its own cost. */
-  prices?: Partial<Record<"claude" | "gemini", Price>>;
 }
 
 export interface CompanyOptions {
@@ -96,9 +95,6 @@ export interface RunSummary {
   stage: Stage;
   durationMs: number;
   waitMs: number;
-  tokens: number;
-  costUsd: number;
-  estimated: boolean;
   outcome?: StageRun["outcome"];
 }
 
@@ -128,7 +124,7 @@ export interface TaskSnapshot {
   handedOff: boolean;
   gated: boolean;
   lastRun: RunSummary | null;
-  totals: { tokens: number; costUsd: number; activeMs: number; runs: number };
+  totals: { activeMs: number; runs: number };
   redoPending: boolean;
   /** Where this task stands in an engine's queue right now, if it is waiting for one. */
   engineQueue: { engine: EngineName; state: "waiting" | "running"; position: number; of: number } | null;
@@ -189,11 +185,6 @@ export interface Telemetry {
   counts: { total: number; running: number; queued: number; waitingYou: number; errors: number; done: number };
   /** Everything waiting for the CEO, whatever plan it belongs to: tasks at a checkpoint plus a plan awaiting approval. */
   waitingAll: number;
-  tokens: { input: number; output: number };
-  byEngine: Record<string, { input: number; output: number; costUsd: number }>;
-  costUsd: number;
-  costPartial: boolean;
-  tokensEstimated: boolean;
 }
 
 export interface RoleScore {
@@ -208,13 +199,11 @@ export interface RoleScore {
   verifyFails: number;
   ceoSendBacks: number;
   roleCheckFails: number;
-  tokens: number;
-  costUsd: number;
   activeMs: number;
 }
 
 function emptyScore(slotId: string): RoleScore {
-  return { slotId, tasks: 0, done: 0, rejected: 0, firstPass: 0, archRejects: 0, reviewRejects: 0, verifyFails: 0, ceoSendBacks: 0, roleCheckFails: 0, tokens: 0, costUsd: 0, activeMs: 0 };
+  return { slotId, tasks: 0, done: 0, rejected: 0, firstPass: 0, archRejects: 0, reviewRejects: 0, verifyFails: 0, ceoSendBacks: 0, roleCheckFails: 0, activeMs: 0 };
 }
 
 export interface Insights {
@@ -279,7 +268,7 @@ export class UserError extends Error {}
  * write-then-verify step, dependency-ordered handoffs between tasks,
  * approval gates, CEO steering, automatic retries, pause/resume/stop, and
  * the boss's plan. Records every stage attempt and agent call, so the
- * dashboard can show timelines, tokens/cost and full prompts. Emits "slot"
+ * dashboard can show timelines and full prompts. Emits "slot"
  * (slotId), "plan", "engines", "control" and "live" events.
  *
  * Planning, architecture and reviews (Claude/Gemini) for different tasks run
@@ -342,7 +331,6 @@ export class Company extends EventEmitter {
   private planController: AbortController | null = null;
   private rebalanceController: AbortController | null = null;
   private rebalance: RebalanceProposal | null = null;
-  private readonly planUsage = new Map<string, { input: number; output: number; costUsd: number }>();
   private pauseWaiters: (() => void)[] = [];
   private readonly liveTail = new Map<string, string>();
   private readonly liveBuffer = new Map<string, { stage: string; start: number; text: string }>();
@@ -377,10 +365,9 @@ export class Company extends EventEmitter {
       onEnd: (id: string, engine: EngineName) => this.popActivity(id, engine),
       onCall: (rec: CallRecord) => this.recordCall(rec),
     };
-    const prices = opts.settings.prices ?? {};
     this.agents = {
-      claude: limitAgent(opts.agents.claude, this.engines.claude, "claude", hooks, prices.claude),
-      gemini: limitAgent(opts.agents.gemini, this.engines.gemini, "gemini", hooks, prices.gemini),
+      claude: limitAgent(opts.agents.claude, this.engines.claude, "claude", hooks),
+      gemini: limitAgent(opts.agents.gemini, this.engines.gemini, "gemini", hooks),
       muse: limitAgent(opts.agents.muse, this.engines.muse, "muse", hooks),
     };
   }
@@ -1241,11 +1228,6 @@ export class Company extends EventEmitter {
       percent: 0,
       counts: { total: tasks.length, running: 0, queued: 0, waitingYou: 0, errors: 0, done: 0 },
       waitingAll: [...idx.values()].filter((x) => !this.workers.has(x.id) && !x.lastError && isWaitingForHuman(x)).length + (plan?.status === "awaiting_approval" ? 1 : 0),
-      tokens: { input: 0, output: 0 },
-      byEngine: {},
-      costUsd: 0,
-      costPartial: false,
-      tokensEstimated: false,
     };
     let progress = 0;
     const starts = tasks.map((x) => x.createdAt);
@@ -1260,13 +1242,7 @@ export class Company extends EventEmitter {
       else t.counts.queued++;
       // A rejected task is not finished work: it adds nothing until it is retried.
       progress += task.stage === "done" ? 100 : task.stage === "rejected" ? 0 : deriveStatus(task.stage).progress;
-      for (const run of task.runs ?? []) this.addUsage(t, run);
     }
-    for (const [id, u] of this.planUsage) {
-      if (id !== "rebalance" && (!plan || `plan:${plan.id}` !== id)) continue;
-      this.addEngineUsage(t, "claude", u.input, u.output, u.costUsd);
-    }
-    if (plan?.usage && !this.planUsage.has(`plan:${plan.id}`)) this.addEngineUsage(t, "claude", plan.usage.input, plan.usage.output, plan.usage.costUsd);
     t.percent = tasks.length ? Math.round(progress / tasks.length) : 0;
     if (tasks.length && tasks.every(isTerminal)) t.runEndedAt = tasks.map((x) => x.updatedAt).sort().at(-1) ?? null;
     return t;
@@ -1356,8 +1332,6 @@ export class Company extends EventEmitter {
           endedAt: run.endedAt ?? null,
           outcome: run.outcome ?? null,
           waitMs: run.waitMs,
-          tokens: run.inputTokens + run.outputTokens,
-          costUsd: run.costUsd,
           engines: run.engines,
           human: Boolean(run.human),
           decision: run.decision ?? null,
@@ -1595,8 +1569,6 @@ export class Company extends EventEmitter {
       row.verifyFails += verifyFails;
       row.ceoSendBacks += ceoSendBacks;
       row.roleCheckFails += (t.feedbackLog ?? []).filter((f) => f.kind === "role_check").length;
-      row.tokens += runs.reduce((n, r) => n + r.inputTokens + r.outputTokens, 0);
-      row.costUsd += runs.reduce((n, r) => n + r.costUsd, 0);
       row.activeMs += runs.reduce((n, r) => n + Math.max(0, ms(r.startedAt, r.endedAt) - r.waitMs), 0);
     }
     const since = tasks.map((t) => t.createdAt).sort()[0] ?? null;
@@ -1693,10 +1665,6 @@ export class Company extends EventEmitter {
       startedAt: nowIso(),
       waitMs: 0,
       engines: [],
-      inputTokens: 0,
-      outputTokens: 0,
-      costUsd: 0,
-      estimated: false,
     };
     (task.runs ??= []).push(run);
     this.currentRun.set(task.id, run);
@@ -1851,10 +1819,6 @@ export class Company extends EventEmitter {
         startedAt: nowIso(),
         waitMs: 0,
         engines: [],
-        inputTokens: 0,
-        outputTokens: 0,
-        costUsd: 0,
-        estimated: false,
         human: true,
       });
     }
@@ -2051,8 +2015,6 @@ export class Company extends EventEmitter {
     this.planController = null;
     this.planPhase = null;
     this.resetLive(key);
-    const usage = this.planUsage.get(key);
-    if (usage) plan.usage = { ...usage };
     if (this.state.activePlanId !== plan.id) plan.status = "discarded"; // reset while drafting
     await savePlan(plan);
     if (plan.status === "awaiting_approval") this.notify("Kế hoạch chờ duyệt", plan.goal.slice(0, 160));
@@ -2060,53 +2022,16 @@ export class Company extends EventEmitter {
     this.emitPlan();
   }
 
-  // ---------- usage & activity ----------
+  // ---------- activity ----------
 
   private recordCall(rec: CallRecord): void {
     void appendCall(rec)
       .then(() => this.emit("call", { taskId: rec.taskId }))
       .catch((err) => console.error(`Could not log call for ${rec.taskId}: ${err.message}`));
-    const cost = rec.usage.costUsd ?? 0;
-    if (rec.taskId.startsWith("plan:") || rec.taskId === "rebalance") {
-      const u = this.planUsage.get(rec.taskId) ?? { input: 0, output: 0, costUsd: 0 };
-      u.input += rec.usage.inputTokens;
-      u.output += rec.usage.outputTokens;
-      u.costUsd += cost;
-      this.planUsage.set(rec.taskId, u);
-      this.emitControl();
-      return;
-    }
     const run = this.currentRun.get(rec.taskId);
     if (!run) return;
-    run.inputTokens += rec.usage.inputTokens;
-    run.outputTokens += rec.usage.outputTokens;
-    run.costUsd += cost;
     run.waitMs += rec.waitMs;
-    run.estimated ||= Boolean(rec.usage.estimated) || rec.usage.costUsd === undefined;
     if (!run.engines.includes(rec.engine)) run.engines.push(rec.engine);
-    const by = (run.usageByEngine ??= {});
-    const e = (by[rec.engine] ??= { inputTokens: 0, outputTokens: 0, costUsd: 0 });
-    e.inputTokens += rec.usage.inputTokens;
-    e.outputTokens += rec.usage.outputTokens;
-    e.costUsd += cost;
-  }
-
-  private addUsage(t: Telemetry, run: StageRun): void {
-    t.tokensEstimated ||= run.estimated && run.inputTokens + run.outputTokens > 0;
-    for (const [engine, u] of Object.entries(run.usageByEngine ?? {})) {
-      this.addEngineUsage(t, engine, u.inputTokens, u.outputTokens, u.costUsd);
-      if (engine === "muse" || u.costUsd === 0) t.costPartial = true;
-    }
-  }
-
-  private addEngineUsage(t: Telemetry, engine: string, input: number, output: number, costUsd: number): void {
-    t.tokens.input += input;
-    t.tokens.output += output;
-    t.costUsd += costUsd;
-    const e = (t.byEngine[engine] ??= { input: 0, output: 0, costUsd: 0 });
-    e.input += input;
-    e.output += output;
-    e.costUsd += costUsd;
   }
 
   // ---------- helpers ----------
@@ -2115,7 +2040,7 @@ export class Company extends EventEmitter {
     if (!SLOTS.some((s) => s.id === slotId)) throw new UserError(`Không có nhân sự ${slotId}.`);
   }
 
-  private async activePlan(): Promise<(WorkPlanRecord & { usage?: { input: number; output: number; costUsd: number } }) | undefined> {
+  private async activePlan(): Promise<WorkPlanRecord | undefined> {
     return this.state.activePlanId ? loadPlan(this.state.activePlanId) : undefined;
   }
 
@@ -2334,15 +2259,10 @@ export class Company extends EventEmitter {
             stage: last.stage,
             durationMs: ms(last.startedAt, last.endedAt),
             waitMs: last.waitMs,
-            tokens: last.inputTokens + last.outputTokens,
-            costUsd: last.costUsd,
-            estimated: last.estimated,
             outcome: last.outcome,
           }
         : null,
       totals: {
-        tokens: runs.reduce((s, r) => s + r.inputTokens + r.outputTokens, 0),
-        costUsd: runs.reduce((s, r) => s + r.costUsd, 0),
         activeMs: runs.reduce((s, r) => s + Math.max(0, ms(r.startedAt, r.endedAt) - r.waitMs), 0),
         runs: runs.length,
       },

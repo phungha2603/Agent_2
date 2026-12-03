@@ -27,7 +27,7 @@ echo '{"conversation_id":"c-1","status":"${opts.status ?? "SUCCESS"}","response"
 }
 
 describe("createAntigravityRunner", () => {
-  it("returns the reply and usage, then deletes the conversation and the log", async () => {
+  it("returns the reply, then deletes the conversation and the log", async () => {
     const dir = await mkdtemp(path.join(os.tmpdir(), "agy-"));
     const bin = await fakeAgy(dir, { logModel: "gemini-4-neon-medium" });
     const workDir = path.join(dir, "work");
@@ -35,7 +35,7 @@ describe("createAntigravityRunner", () => {
 
     const res = await runner.ask("REVIEW: plan");
 
-    expect(res).toEqual({ text: "OK\nVERDICT: APPROVE", usage: { inputTokens: 12000, outputTokens: 40 } });
+    expect(res).toEqual({ text: "OK\nVERDICT: APPROVE"});
     const calls = (await readFile(path.join(dir, "calls.txt"), "utf8")).trim().split("\n");
     expect(calls[0]).toContain("--model gemini-4-neon-medium");
     expect(calls[0]).toContain("--disable-slash-commands");
@@ -113,10 +113,10 @@ describe("createAntigravityRunner sessions", () => {
     return { dir, workDir, runner, calls };
   }
 
-  it("continues one conversation per session and reports each turn's own tokens", async () => {
+  it("continues one conversation per session and keeps its context size", async () => {
     const { workDir, runner, calls } = await setup();
-    expect(await runner.ask("a", undefined, "video-1")).toEqual({ text: "turn 1", usage: { inputTokens: 1000, outputTokens: 10 } });
-    expect(await runner.ask("b", undefined, "video-1")).toEqual({ text: "turn 2", usage: { inputTokens: 1000, outputTokens: 10 } });
+    expect(await runner.ask("a", undefined, "video-1")).toEqual({ text: "turn 1"});
+    expect(await runner.ask("b", undefined, "video-1")).toEqual({ text: "turn 2"});
     const all = await calls();
     expect(all[0]).not.toContain("--conversation");
     expect(all[1]).toContain("--conversation conv-1");
@@ -125,7 +125,7 @@ describe("createAntigravityRunner sessions", () => {
     expect(saved["video-1"]).toMatchObject({ conversationId: "conv-1", contextTokens: 6000 });
   });
 
-  it("runs /compact before a turn once the context passes the limit, counting it in that turn", async () => {
+  it("runs /compact before a turn once the context passes the limit", async () => {
     const { runner, calls } = await setup(5_000);
     await runner.ask("a", undefined, "video-1");
     const second = await runner.ask("b", undefined, "video-1");
@@ -133,7 +133,7 @@ describe("createAntigravityRunner sessions", () => {
     expect(all[1]).toMatch(/^-p \/compact .*--conversation conv-1/);
     expect(all[1]).not.toContain("--disable-slash-commands");
     expect(all[2]).toContain("--disable-slash-commands");
-    expect(second).toEqual({ text: "turn 3", usage: { inputTokens: 2000, outputTokens: 20 } });
+    expect(second).toEqual({ text: "turn 3"});
   });
 
   it("starts over once when the conversation can't be continued", async () => {

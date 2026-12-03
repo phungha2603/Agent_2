@@ -9,11 +9,11 @@ Công ty 16 vị trí / 5 khối (`src/org/roles.ts`): AG-01 Sếp; trưởng nh
 ## Lệnh
 
 - `npx tsc -p . --noEmit` — kiểm tra kiểu (phải sạch)
-- `npx vitest run test/<file>.test.ts` — chạy file liên quan; cả bộ (`npx vitest run`, ~390 test) chỉ trước khi commit, và chỉ commit khi nó qua
+- `npx vitest run test/<file>.test.ts` — chạy file liên quan; cả bộ (`npx vitest run`, ~385 test) chỉ trước khi commit, và chỉ commit khi nó qua
 - `node --check src/dashboard/public/app.js` — cú pháp giao diện
 - Sơ đồ luồng nghiệp vụ (trang /flows): nguồn `src/dashboard/public/flow-diagrams/*.archify.json`, vẽ bằng skill Archify (cài toàn máy ở `~/.claude/skills/archify`): `node ~/.claude/skills/archify/bin/archify.mjs finalize workflow <file>.archify.json <file>.html --repo-root . --quality showcase` rồi chép HTML vào `flow-diagrams/`; đổi luồng (thêm bước, đổi model) thì sửa JSON, cập nhật `meta.repository.revision` và số dòng trong `sources` theo commit mới. Thư mục làm việc `.archify/` không commit
 - `MOCK_DELAY_MS=1200 npm run dashboard` — chạy thử bằng agent giả (provider = mock); tab Auto Video không còn kiểu dựng chạy được bằng agent giả (cả ba cần Claude/Gemini thật, AI phối hợp cần thêm Muse)
-- `npm run usage` — token theo bước/engine/task · `npm run muse:accounts` — tình trạng các tài khoản Muse · `npm run gemini-web:login` — đăng nhập gemini.google.com cho profile vẽ ảnh (Chrome thường, thoát bằng ⌘Q; script báo đã đăng nhập hay chưa)
+- `npm run muse:accounts` — tình trạng các tài khoản Muse · `npm run gemini-web:login` — đăng nhập gemini.google.com cho profile vẽ ảnh (Chrome thường, thoát bằng ⌘Q; script báo đã đăng nhập hay chưa)
 
 ## Bản đồ mã
 
@@ -65,7 +65,7 @@ Công ty 16 vị trí / 5 khối (`src/org/roles.ts`): AG-01 Sếp; trưởng nh
 - `music.ts`: ACE-Step → Openverse CC0 → `data/video/music/` + `.license.txt`.
 - `sfx.ts`: Claude ghi tiếng nền + tối đa 2 tiếng điểm mỗi cảnh (từ khoá tiếng Anh). Tìm trong `data/video/sfx/` (`bed-*.wav`, `spot-*.wav` + `.license.txt`; whoosh/pop/wind/sizzle tự tổng hợp), thiếu thì Openverse CC0 (lọc `source=freesound` vì `category=sound_effect` trả 0 kết quả). ffmpeg cắt lặng đầu + chuẩn hoá + fade; trộn nền −22 dB, tiếng điểm −12 dB dưới giọng. `VIDEO_SFX=off|local`.
 
-**Xuất bản và đo lường** (từ 03/12/2026 tab Auto Video không đếm token và không đọc hạn mức của Claude/Gemini nữa; token theo task của công ty AI vẫn xem bằng `npm run usage`)
+**Xuất bản và đo lường**
 - `seo.ts` (3 tiêu đề có chặn giật tít, 3 ý chính, gợi ý tập tiếp, kiểm tra bản quyền); `publish.ts` (YouTube + Facebook, hẹn giờ `publishAt`; đăng nhập YouTube `npm run video:youtube-auth`; lượt xem theo ngày `viewsLog`); `stageTimes` (từ `stageLog`); `eta.ts`.
 
 ## Repo bên ngoài của tab Auto Video
@@ -106,6 +106,7 @@ Cập nhật một repo: vào thư mục của nó `git pull`, chạy thử mộ
 - Đã thử, chưa đổi: font phụ đề vẫn là font hệ thống (Be Vietnam Pro cần cài gói font vì máy offline).
 
 - Store lấy `data/` từ `process.cwd()` lúc import: test dùng `process.chdir(tmp)` + `vi.resetModules()` + `import()` động (xem `test/scheduler.test.ts`).
+- Không đếm token, chi phí hay đọc hạn mức của Claude/Gemini ở bất kỳ đâu (gỡ 03/12/2026 ở cả tab công ty AI và Auto Video: `Usage`, `npm run usage`, `agy /usage`, `rate_limit_event`, giá `*_PRICE_*_PER_MTOK`); `agy` chỉ còn giữ tổng token của hội thoại để quyết định `/compact`. Không thêm lại khi chưa được yêu cầu.
 - Target ES2022 (không có `findLast`). Lỗi người dùng ném `UserError` (400). Ghi JSON dữ liệu qua `writeFileAtomic`.
 - Comment chỉ để giải thích lý do khó thấy. Không thêm tính năng ngoài yêu cầu.
 - Bước Claude review không có công cụ; architecture có `Read,Grep,Glob` + `--max-turns`. Đừng bật lại công cụ ở chỗ khác (mỗi file mở là một lượt gửi lại toàn bộ ngữ cảnh).

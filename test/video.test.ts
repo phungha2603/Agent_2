@@ -138,7 +138,7 @@ const until = async (cond: () => boolean) => {
  * `answer` takes a prompt first (return undefined to fall through); `failMedia` makes a Muse request fail.
  */
 function collabAgents(
-  opt: { long?: boolean; review?: string; rejectAll?: boolean; approveAfter?: number; script?: object; usage?: object; answer?: (who: "claude" | "gemini", prompt: string) => string | undefined; failMedia?: (prompt: string) => boolean } = {},
+  opt: { long?: boolean; review?: string; rejectAll?: boolean; approveAfter?: number; script?: object; answer?: (who: "claude" | "gemini", prompt: string) => string | undefined; failMedia?: (prompt: string) => boolean } = {},
 ) {
   const models: Record<string, Set<string | undefined>> = { claude: new Set(), gemini: new Set() };
   const claudeOpts: any[] = [];
@@ -161,7 +161,7 @@ function collabAgents(
       prompts.push(prompt);
       models.claude.add(o?.model);
       const custom = opt.answer?.("claude", prompt);
-      if (custom !== undefined) return { role: "claude", content: custom, usage: opt.usage as any };
+      if (custom !== undefined) return { role: "claude", content: custom};
       if (prompt.startsWith("RESEARCH REVISION:")) return { role: "claude", content: "PHẢN HỒI: 1. Nhận — thêm số liệu\n=== BẢN NGHIÊN CỨU ===\nbản nghiên cứu v2" };
       if (prompt.startsWith("RESEARCH:")) return { role: "claude", content: "bản nghiên cứu v1" };
       if (prompt.startsWith("SCRIPT REVIEW:")) {
@@ -169,7 +169,7 @@ function collabAgents(
         const reject = opt.approveAfter !== undefined ? n <= opt.approveAfter : n === 1 || opt.rejectAll;
         return { role: "claude", content: reject ? "1. Câu mở chưa đủ mạnh\n2. Cảnh 3: thêm chữ 'hiện đại'\nVERDICT: REJECT" : "VERDICT: APPROVE" };
       }
-      if (prompt.startsWith("SCRIPT POLISH:")) return { role: "claude", content: "NOTES:\n- Đã thêm 'hiện đại' ở cảnh 3.\n```json\n" + JSON.stringify(script) + "\n```", usage: opt.usage as any };
+      if (prompt.startsWith("SCRIPT POLISH:")) return { role: "claude", content: "NOTES:\n- Đã thêm 'hiện đại' ở cảnh 3.\n```json\n" + JSON.stringify(script) + "\n```"};
       if (prompt.startsWith("EDIT REVIEW:")) return (claudeOpts.push(o), { role: "claude", content: opt.review ?? "VERDICT: APPROVE" });
       if (prompt.startsWith("EDIT PLAN:")) return { role: "claude", content: '{"scenes":[{"scene":1,"clipStart":0,"rate":1},{"scene":2,"clipStart":1,"rate":1,"transition":"cut"},{"scene":3,"clipStart":0,"rate":1}],"thumbnail":{"scene":2,"text":"Ánh sáng tán xạ"}}' };
       throw new Error(`unexpected Claude prompt: ${prompt.slice(0, 40)}`);
@@ -1954,7 +1954,6 @@ describe("collab engine (Claude · Gemini · Muse)", async () => {
     const before = calls;
     const kept = job.collab.scenes.find((sc: any) => sc.image)?.image;
     expect(kept).toMatch(/^gw-img-/);
-    // Every try counts toward the video's (estimated) Gemini web tokens; only drawn pictures add output.
 
     // Run again: only the missing pictures are drawn.
     broken = false;
@@ -2196,7 +2195,6 @@ describe("collab engine (Claude · Gemini · Muse)", async () => {
       },
     };
     const calls: { kind: string; model?: string; files?: string[]; prompt: string }[] = [];
-    const usage = { inputTokens: 100, outputTokens: 10 };
     const strong = {
       model: "neon-medium",
       async ask(prompt: string, _s?: AbortSignal, _session?: string, extra?: { model?: string; files?: string[] }) {
@@ -2205,7 +2203,7 @@ describe("collab engine (Claude · Gemini · Muse)", async () => {
           const nums = [...prompt.matchAll(/^Shot (\d+)/gm)].map((m) => Number(m[1]));
           // After the fix, scene 1 looks right.
           const fixed = calls.filter((c) => c.kind === "review").length > 1;
-          return { text: JSON.stringify({ shots: nums.map((n) => ({ shot: n, verdict: n === 1 && !fixed ? "major" : "ok", tells: n === 1 && !fixed ? ["ngón tay méo"] : [] })) }), usage };
+          return { text: JSON.stringify({ shots: nums.map((n) => ({ shot: n, verdict: n === 1 && !fixed ? "major" : "ok", tells: n === 1 && !fixed ? ["ngón tay méo"] : [] })) }) };
         }
         if (prompt.startsWith("AI-LOOK FIX PLAN:")) {
           calls.push({ kind: "propose", model: extra?.model, prompt });
@@ -2215,7 +2213,7 @@ describe("collab engine (Claude · Gemini · Muse)", async () => {
             { scene: 3, kind: "cut", severity: "minor", problem: "nháy hình", fix: "Bỏ đoạn nháy" },
             { scene: 3, kind: "edit", severity: "minor", problem: "chữ dày", fix: "Bớt nhãn chữ trên màn hình" },
           ];
-          return { text: "```json\n" + JSON.stringify({ summary: "Cảnh 1 lộ rõ.", items }) + "\n```", usage };
+          return { text: "```json\n" + JSON.stringify({ summary: "Cảnh 1 lộ rõ.", items }) + "\n```" };
         }
         throw new Error("unexpected strong prompt");
       },

@@ -336,14 +336,11 @@ The dashboard runs on `src/orchestrator/scheduler.ts` (`Company`).
 ### Visibility
 
 - **Telemetry bar**: company completion %, running / waiting / waiting for
-  you / errors / done, run time, tokens (hover for the per-engine split) and
-  cost. The Claude CLI reports an API-equivalent cost per call; Gemini and
-  the Claude API are only priced if you set `*_PRICE_*_PER_MTOK`; Muse
-  reports nothing, so its tokens are estimated from text length (marked *).
+  you / errors / done and run time. Tokens and cost are not counted.
 - **Cards** show a distinct state (Idle (Ready), Waiting on AG-xx, Running,
   Needs Review, Blocked, Done, Paused), who assigned the task and which
   slots it takes input from / hands off to, the current task plus how many
-  are queued behind it, and the last run's duration, wait and tokens.
+  are queued behind it, and the last run's duration and wait.
   Hovering a card (or any AG-xx mention) draws its input/output arrows and
   dims everyone else; "↔ Đường nối" shows every handoff arrow at once.
 - **Click a card** (or a plan subtask, a flow card, a timeline bar) to open
@@ -363,7 +360,7 @@ The dashboard runs on `src/orchestrator/scheduler.ts` (`Company`).
   the critical path — the dependency chain that determined the finish
   time — outlined; group by person or by role lane, color by status — Chạy,
   Chờ duyệt, Lỗi, Dừng, Xong — or by phase, zoom to the last 15 min / 1 h,
-  filter by status and by AG-xx, hover for duration/tokens/engines, click
+  filter by status and by AG-xx, hover for duration/engines, click
   to open the task), and *Sản phẩm* (every brief, guide, file and log the
   team produced: preview, download, or forward to another staff member as
   input material). Filters: Đang chạy, Cần duyệt / Lỗi, Đã xong.
@@ -377,8 +374,6 @@ The dashboard runs on `src/orchestrator/scheduler.ts` (`Company`).
   Allow `Read,Grep,Glob` if you want Claude to open project files itself, or
   `default` for the old behaviour. An older CLI that rejects the flags falls
   back to the full CLI automatically.
-- **`npm run usage`** reads `data/calls` and prints where tokens went: per
-  stage, per engine, the costliest tasks and the biggest single calls.
 - Loop caps that bound spend: `MAX_ARCHITECTURE_ROUNDS`, `PLAN_MAX_REVIEW_ROUNDS`,
   `MAX_IMPLEMENTATION_ATTEMPTS`, `MAX_REVIEW_REJECTIONS`, `MAX_AUTO_RECOVERIES`.
 

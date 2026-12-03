@@ -2,7 +2,6 @@ import { randomUUID } from "node:crypto";
 import { copyFile, mkdir, readFile, rm } from "node:fs/promises";
 import path from "node:path";
 import { writeFileAtomic } from "../store/atomicWrite.js";
-import type { Usage } from "../types.js";
 import { runCli } from "./claude-cli.js";
 
 /** A one-shot turn on another model of the plan, and files (e.g. frames) the agent opens from its folder. */
@@ -16,7 +15,7 @@ export interface AskExtra {
 export interface StrongGemini {
   readonly model: string;
   /** `session`: calls with the same key continue one conversation (e.g. one per video); none = a fresh one, deleted after. */
-  ask(prompt: string, signal?: AbortSignal, session?: string, extra?: AskExtra): Promise<{ text: string; usage?: Usage }>;
+  ask(prompt: string, signal?: AbortSignal, session?: string, extra?: AskExtra): Promise<{ text: string }>;
   /** Deletes a session's conversation (the video is done). */
   end(session: string): Promise<void>;
 }
@@ -73,14 +72,6 @@ const ZERO: Totals = { input: 0, output: 0, cache: 0, thinking: 0 };
 
 function totalsOf(r: PrintResult): Totals {
   return { input: r.usage?.input_tokens ?? 0, output: r.usage?.output_tokens ?? 0, cache: r.usage?.cache_read_tokens ?? 0, thinking: r.usage?.thinking_tokens ?? 0 };
-}
-
-/** One turn's tokens: the totals after it minus those before it. */
-function turnUsage(now: Totals, before: Totals): Usage {
-  return {
-    inputTokens: now.input - before.input,
-    outputTokens: now.output - before.output,
-  };
 }
 
 /**
@@ -258,7 +249,7 @@ export function createAntigravityRunner(opts: {
       }
       const r = await call(prompt, undefined, signal, false, extra.model ?? opts.model, cwd);
       if (r.conversation_id) await clean(r.conversation_id);
-      return { text: r.response, usage: turnUsage(totalsOf(r), ZERO) };
+      return { text: r.response };
     } finally {
       if (cwd !== opts.workDir) await rm(cwd, { recursive: true, force: true });
     }
@@ -282,7 +273,6 @@ export function createAntigravityRunner(opts: {
   async function inSession(key: string, prompt: string, signal?: AbortSignal) {
     const all = await load();
     let s: SessionState | undefined = all[key];
-    let before: Totals = s ?? ZERO;
     if (s && s.contextTokens > compactTokens) {
       try {
         const c = await call("/compact", s.conversationId, signal, true);
@@ -302,7 +292,6 @@ export function createAntigravityRunner(opts: {
       log(`Antigravity: ${key} could not continue (${(err as Error).message.slice(0, 160)}); starting a new conversation.`);
       await forget(key);
       s = undefined;
-      before = ZERO;
       r = await call(prompt, undefined, signal);
     }
     const now = totalsOf(r);
@@ -315,7 +304,7 @@ export function createAntigravityRunner(opts: {
       compactions: s?.compactions ?? 0,
     };
     await save();
-    return { text: r.response, usage: turnUsage(now, before) };
+    return { text: r.response };
   }
 
   return {

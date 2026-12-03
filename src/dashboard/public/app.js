@@ -217,11 +217,6 @@ function renderTelemetry() {
   const runClock = t.runStartedAt
     ? `<span class="tm"><b class="run-clock" data-start="${esc(t.runStartedAt)}" ${end ? `data-end="${end}"` : ""}>${fmtDur((end ?? Date.now()) - new Date(t.runStartedAt).getTime())}</b> thời gian chạy</span>`
     : `<span class="tm muted">Chưa chạy</span>`;
-  const engineTip = Object.entries(t.byEngine)
-    .map(([e, u]) => `${ENGINE_LABEL[e] ?? e}: ${fmtTok(u.input)} in / ${fmtTok(u.output)} out${u.costUsd ? ` · ${fmtCost(u.costUsd)}` : ""}`)
-    .join("\n");
-  const claudeUsage = t.byEngine.claude;
-  const claudeTok = claudeUsage ? claudeUsage.input + claudeUsage.output : 0;
   const engines = state.engines
     ? Object.entries(state.engines)
         .map(([name, s]) => `<button class="engine eng-${name} ${s.running >= s.limit ? "busy" : ""}" data-action="engine-open" data-engine="${name}" title="${esc(ENGINE_LABEL[name])}: ${s.running}/${s.limit} đang chạy${s.waiting ? `, ${s.waiting} đang chờ lượt` : ""}: bấm để xem hàng đợi"><b>${ENGINE_LABEL[name] ?? name}</b> ${s.running}/${s.limit}${s.waiting ? ` · chờ ${s.waiting}` : ""}</button>`)
@@ -246,9 +241,6 @@ function renderTelemetry() {
       ${t.runStartedAt
         ? `<div class="kpi"><b class="run-clock" data-start="${esc(t.runStartedAt)}" ${end ? `data-end="${end}"` : ""}>${fmtDur((end ?? Date.now()) - new Date(t.runStartedAt).getTime())}</b><span>Thời gian chạy</span></div>`
         : `<div class="kpi"><b>—</b><span>Chưa chạy</span></div>`}
-      <div class="kpi" title="${esc(engineTip)}"><b>${fmtTok(t.tokens.input + t.tokens.output)}${t.tokensEstimated ? "*" : ""}</b><span>Token</span></div>
-      <div class="kpi eng-claude" title="Riêng Claude đã dùng cho dự án này${claudeUsage ? `: ${fmtTok(claudeUsage.input)} in / ${fmtTok(claudeUsage.output)} out${claudeUsage.costUsd ? ` · ${fmtCost(claudeUsage.costUsd)}` : ""}` : ""}"><b>${fmtTok(claudeTok)}</b><span>Token Claude</span></div>
-      <div class="kpi" title="Claude CLI tự báo chi phí (theo giá API: gói Pro/Max không tính thêm). Gemini/Claude API chỉ tính nếu đặt giá trong .env. Muse không có số liệu."><b>${fmtCost(t.costUsd)}</b><span>Chi phí${t.costPartial ? " (ước tính)" : ""}</span></div>
       ${t.paused ? `<span class="paused-pill">${ico("pause")} Đang tạm dừng</span>` : ""}
     </div>
     <div class="engines">${engines}</div>`;
@@ -319,8 +311,6 @@ function renderDoneBanner() {
       <div class="db-stats">
         <span><b>${t.counts.done}/${t.counts.total}</b> task</span>
         <span><b>${dur}</b> thời gian chạy</span>
-        <span><b>${fmtTok(t.tokens.input + t.tokens.output)}</b> token</span>
-        <span><b>${fmtCost(t.costUsd)}</b> chi phí${t.costPartial ? " ước tính" : ""}</span>
       </div>
     </div>
     <div class="db-actions">
@@ -403,9 +393,9 @@ function metricsLine(t) {
   const parts = [];
   if (t.lastRun) {
     const lr = t.lastRun;
-    parts.push(`lượt cuối ${esc(lr.stage)}: ${fmtDur(lr.durationMs)}${lr.waitMs > 1000 ? ` (chờ ${fmtDur(lr.waitMs)})` : ""} · ${fmtTok(lr.tokens)} tok${lr.costUsd ? ` · ${fmtCost(lr.costUsd)}` : ""}`);
+    parts.push(`lượt cuối ${esc(lr.stage)}: ${fmtDur(lr.durationMs)}${lr.waitMs > 1000 ? ` (chờ ${fmtDur(lr.waitMs)})` : ""}`);
   }
-  if (t.totals.runs) parts.push(`tổng ${t.totals.runs} lượt · ${fmtDur(t.totals.activeMs)} · ${fmtTok(t.totals.tokens)} tok${t.totals.costUsd ? ` · ${fmtCost(t.totals.costUsd)}` : ""}`);
+  if (t.totals.runs) parts.push(`tổng ${t.totals.runs} lượt · ${fmtDur(t.totals.activeMs)}`);
   return parts.length ? `<div class="metrics">${parts.map((p) => `<div>${p}</div>`).join("")}</div>` : "";
 }
 
@@ -795,7 +785,7 @@ function renderPlanPanel() {
     <div class="plan-goal${goalOpen ? "" : " clamp-3"}">${esc(plan.goal)}</div>
     ${plan.summary ? `<div class="plan-summary${goalOpen ? "" : " clamp-2"}">${esc(plan.summary)}</div>` : ""}
     ${longGoal ? `<button class="link-btn" data-action="expand" data-key="${esc(goalKey)}">${goalOpen ? ico("chev-up") + " Thu gọn" : ico("chev-down") + " Xem đầy đủ mục tiêu"}</button>` : ""}
-    ${plan.reviewRounds ? `<div class="muted small">${plan.reviewRounds} vòng Claude ↔ Gemini${plan.usage ? ` · ${fmtTok(plan.usage.input + plan.usage.output)} tok${plan.usage.costUsd ? ` · ${fmtCost(plan.usage.costUsd)}` : ""}` : ""}</div>` : ""}
+    ${plan.reviewRounds ? `<div class="muted small">${plan.reviewRounds} vòng Claude ↔ Gemini</div>` : ""}
     ${body}
     <div data-part="plan-actions"></div>`;
   const actions = panel.querySelector('[data-part="plan-actions"]');
@@ -1431,7 +1421,7 @@ function showTip(e) {
     <div class="tip-title">${esc(sp.title)}</div>
     <div><b>${esc(sp.slotId)}</b> · <span class="stage-raw">${esc(sp.stage)}</span> · <span class="tip-st st-text-${sp.status}">${TL_STATUS[sp.status]}${decision ? ` (${decision})` : ""}</span></div>
     <div>${t(sp.startedAt)} → ${sp.endedAt ? t(sp.endedAt) : "đang diễn ra"} · <b>${fmtDur(sp.dur)}</b></div>
-    ${sp.human ? `<div class="muted">Thời gian chờ bạn quyết định</div>` : `<div>${sp.waitMs > 1000 ? `chờ engine ${fmtDur(sp.waitMs)} · ` : ""}${fmtTok(sp.tokens)} token${sp.costUsd ? ` · ${fmtCost(sp.costUsd)}` : ""}${sp.engines?.length ? ` · ${sp.engines.map((x) => ENGINE_LABEL[x] ?? x).join(", ")}` : ""}</div>`}
+    ${sp.human ? `<div class="muted">Thời gian chờ bạn quyết định</div>` : `<div>${sp.waitMs > 1000 ? `chờ engine ${fmtDur(sp.waitMs)} · ` : ""}${sp.engines?.length ? sp.engines.map((x) => ENGINE_LABEL[x] ?? x).join(", ") : ""}</div>`}
     ${sp.critical ? `<div class="critical">${ico("star")} nằm trên critical path</div>` : ""}
     <div class="muted small">Bấm để mở chi tiết task</div>`;
   tip.hidden = false;
@@ -1610,7 +1600,7 @@ function talkMessage(c, key) {
   const dur = new Date(c.endedAt).getTime() - new Date(c.startedAt).getTime();
   const who = ENGINE_LABEL[c.engine] ?? c.engine;
   return `<div class="talk-msg talk-${esc(c.engine)}${c.error ? " call-err" : ""}">
-    <div class="talk-head"><b>${esc(who)}</b> <span class="muted small">${esc(new Date(c.startedAt).toLocaleTimeString("vi-VN"))} · ${fmtDur(dur)} · ${fmtTok(c.usage.inputTokens)} vào / ${fmtTok(c.usage.outputTokens)} ra${c.usage.estimated ? "*" : ""}</span>${c.verdict ? ` <span class="qstate ${c.verdict === "approve" ? "q-done" : "q-error"}">${esc(c.verdict)}</span>` : ""}</div>
+    <div class="talk-head"><b>${esc(who)}</b> <span class="muted small">${esc(new Date(c.startedAt).toLocaleTimeString("vi-VN"))} · ${fmtDur(dur)}</span>${c.verdict ? ` <span class="qstate ${c.verdict === "approve" ? "q-done" : "q-error"}">${esc(c.verdict)}</span>` : ""}</div>
     ${details(`${key}:p`, `Nội dung gửi ${esc(who)} (${fmtTok(c.prompt.length)} ký tự)`, `<pre class="out-pre">${esc(c.prompt)}</pre>`, "small")}
     ${c.error ? `<div class="feedback-box is-error">${esc(c.error)}</div>` : ""}
     <div class="talk-reply"><div class="panel-sub">${esc(who)} trả lời</div><pre class="out-pre">${esc(c.output || "(trống)")}</pre></div>
@@ -1758,8 +1748,6 @@ function drawerOverview(d) {
     <div class="drawer-section kpis">
       <div><b>${s.totals.runs}</b><span>lượt chạy</span></div>
       <div><b>${fmtDur(s.totals.activeMs)}</b><span>thời gian làm</span></div>
-      <div><b>${fmtTok(s.totals.tokens)}</b><span>token</span></div>
-      <div><b>${fmtCost(s.totals.costUsd)}</b><span>chi phí</span></div>
     </div>
     <div class="drawer-section"><div class="panel-sub">Truy vết quyết định</div>
       ${trace.length ? `<ul class="trace">${trace.map((t) => `<li><span class="trace-kind k-${t.kind}">${TRACE_LABEL[t.kind] ?? t.kind}</span> <span class="muted small">${esc(t.by)} · ${esc(new Date(t.at).toLocaleString("vi-VN"))}</span><div>${esc(t.text)}</div></li>`).join("")}</ul>` : `<div class="muted small">Chưa có quyết định nào được ghi lại.</div>`}
@@ -1815,14 +1803,14 @@ function drawerCalls(d) {
       const dur = new Date(c.endedAt).getTime() - new Date(c.startedAt).getTime();
       const id = `call:${d.task.id}:${i}`;
       return `<div class="call${c.error ? " call-err" : ""}">
-        <div class="call-head"><span class="owner">${ENGINE_LABEL[c.engine] ?? c.engine}</span> <span class="stage-raw">${esc(stageAt(c.startedAt))}</span> <span class="muted small">${esc(new Date(c.startedAt).toLocaleTimeString("vi-VN"))} · ${fmtDur(dur)}${c.waitMs > 1000 ? ` (chờ ${fmtDur(c.waitMs)})` : ""} · ${fmtTok(c.usage.inputTokens)} in / ${fmtTok(c.usage.outputTokens)} out${c.usage.estimated ? "*" : ""}${c.usage.costUsd ? ` · ${fmtCost(c.usage.costUsd)}` : ""}</span>${c.verdict ? ` <span class="qstate ${c.verdict === "approve" ? "q-done" : "q-error"}">${c.verdict}</span>` : ""}</div>
+        <div class="call-head"><span class="owner">${ENGINE_LABEL[c.engine] ?? c.engine}</span> <span class="stage-raw">${esc(stageAt(c.startedAt))}</span> <span class="muted small">${esc(new Date(c.startedAt).toLocaleTimeString("vi-VN"))} · ${fmtDur(dur)}${c.waitMs > 1000 ? ` (chờ ${fmtDur(c.waitMs)})` : ""}</span>${c.verdict ? ` <span class="qstate ${c.verdict === "approve" ? "q-done" : "q-error"}">${c.verdict}</span>` : ""}</div>
         ${c.error ? `<div class="feedback-box is-error">${esc(c.error)}</div>` : ""}
         ${details(`${id}:p`, `Prompt (${fmtTok(c.prompt.length)} ký tự)`, `<pre class="out-pre">${esc(c.prompt)}</pre>`)}
         ${details(`${id}:o`, `Output (${fmtTok(c.output.length)} ký tự)`, `<pre class="out-pre">${esc(c.output)}</pre>`)}
       </div>`;
     })
     .reverse()
-    .join("") + `<div class="muted small">* ước tính theo độ dài văn bản (agent không báo số token).</div>`;
+    .join("");
 }
 
 // ---------- modal ----------
@@ -2418,7 +2406,7 @@ function renderRolesView() {
       .filter((s) => teamId === null || s.team === teamId)
       .sort((a, b) => a.tier - b.tier)
       .map((s) => {
-        const r = byId.get(s.id) ?? { tasks: 0, done: 0, rejected: 0, firstPass: 0, archRejects: 0, reviewRejects: 0, verifyFails: 0, ceoSendBacks: 0, roleCheckFails: 0, costUsd: 0, activeMs: 0 };
+        const r = byId.get(s.id) ?? { tasks: 0, done: 0, rejected: 0, firstPass: 0, archRejects: 0, reviewRejects: 0, verifyFails: 0, ceoSendBacks: 0, roleCheckFails: 0, activeMs: 0 };
         const [tierName, tierTip] = MODEL_TIER[s.modelTier] ?? MODEL_TIER.standard;
         const pend = state.lessons.pending[s.id] ?? 0;
         const acc = state.lessons.accepted[s.id] ?? 0;
@@ -2429,7 +2417,7 @@ function renderRolesView() {
           <td class="num">${r.done}<span class="muted">/${r.tasks}</span>${r.rejected ? ` <span class="q-error" title="Bị loại hẳn">· ${r.rejected} loại</span>` : ""}</td>
           <td>${rateCell(r)}</td>
           <td class="num" title="Thiết kế bị Gemini phản biện / review từ chối / lệnh kiểm tra thất bại / CEO trả về / kiểm tra vai trò trượt">${r.archRejects} · ${r.reviewRejects} · ${r.verifyFails} · ${r.ceoSendBacks}${r.roleCheckFails ? ` · <span class="q-error">${r.roleCheckFails}</span>` : ""}</td>
-          <td class="num">${fmtCost(r.costUsd)}<div class="muted small">${fmtDur(r.activeMs)}</div></td>
+          <td class="num">${fmtDur(r.activeMs)}</td>
           <td class="num">${acc}${pend ? ` <span class="side-badge" title="${pend} chờ duyệt">${pend}</span>` : ""}</td>
           <td><button class="btn btn-small-inline" data-action="role-open" data-slot="${esc(s.id)}"${pend ? ' data-tab="lessons"' : ""}>${ico("book")}Playbook</button></td>
         </tr>`;
@@ -2439,7 +2427,7 @@ function renderRolesView() {
     <div class="view-intro">Mỗi vị trí có một playbook riêng (năng lực, cách thiết kế, cách viết code, cách review, bài học) được chèn vào prompt của mọi task thuộc vị trí đó, cùng các bài kiểm tra riêng chạy ở bước kiểm tra.
       Số liệu lấy từ <b>${sb.taskCount}</b> task${sb.since ? ` kể từ ${esc(new Date(sb.since).toLocaleDateString("vi-VN"))}` : ""}, kể cả task cũ trước khi có playbook.</div>
     <div class="sb-wrap"><table class="sb-table">
-      <thead><tr><th>Vị trí</th><th>Model</th><th>Kiểm tra riêng</th><th class="num">Xong / tổng</th><th>Qua ngay lần đầu</th><th class="num" title="Thiết kế bị phản biện · review từ chối · kiểm tra thất bại · CEO trả về">Bị trả về<br><span class="muted small">TK · RV · KT · CEO</span></th><th class="num">Chi phí</th><th class="num">Bài học</th><th></th></tr></thead>
+      <thead><tr><th>Vị trí</th><th>Model</th><th>Kiểm tra riêng</th><th class="num">Xong / tổng</th><th>Qua ngay lần đầu</th><th class="num" title="Thiết kế bị phản biện · review từ chối · kiểm tra thất bại · CEO trả về">Bị trả về<br><span class="muted small">TK · RV · KT · CEO</span></th><th class="num">Thời gian làm</th><th class="num">Bài học</th><th></th></tr></thead>
       ${teams.map((t) => `<tbody><tr class="sb-team"><td colspan="9">${esc(t.name)}${t.description ? ` <span class="muted small">— ${esc(t.description)}</span>` : ""}</td></tr>${rows(t.id)}</tbody>`).join("")}
     </table></div>`;
 }

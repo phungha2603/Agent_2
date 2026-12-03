@@ -410,7 +410,7 @@ describe("artifacts, traces and telemetry", () => {
     expect((await c.projects()).find((p: any) => p.id === plan.id).active).toBe(false);
   });
 
-  it("records stage runs, tokens, full prompts, the decision trace and the critical path", async () => {
+  it("records stage runs, full prompts, the decision trace and the critical path", async () => {
     const { c } = await setup();
     await c.setGate("AG-08", false);
     await c.setGate("AG-10", false);
@@ -422,9 +422,6 @@ describe("artifacts, traces and telemetry", () => {
     const tel = await c.telemetry();
     expect(tel.counts).toMatchObject({ total: 9, waitingYou: 9, running: 0 });
     expect(tel.percent).toBeGreaterThan(80);
-    expect(tel.tokens.input).toBeGreaterThan(0);
-    expect(tel.tokensEstimated).toBe(true); // mocks report no usage
-    expect(Object.keys(tel.byEngine).sort()).toEqual(["claude", "gemini", "muse"]);
 
     const s1 = await byTitle(c, "E1.S1");
     expect(s1.lastRun.durationMs).toBeGreaterThanOrEqual(0);

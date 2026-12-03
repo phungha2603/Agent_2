@@ -46,7 +46,7 @@ export async function sendReview(agent: Agent, prompt: string, context: TaskCont
     { title: context.title },
     opts,
   );
-  if (followUp.verdict) return { ...res, verdict: followUp.verdict, usage: res.usage };
+  if (followUp.verdict) return { ...res, verdict: followUp.verdict };
   return {
     ...res,
     verdict: "reject",
