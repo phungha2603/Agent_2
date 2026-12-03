@@ -2,7 +2,7 @@
   "schema_version": 2,
   "diagram_type": "workflow",
   "meta": {
-    "title": "Auto Video (2/3): từ kịch bản đến lúc đăng",
+    "title": "AI phối hợp (2/3): từ kịch bản đến lúc đăng",
     "locale": "vi",
     "quality_profile": "showcase",
     "feedback_links": false,
@@ -145,7 +145,7 @@
       "sources": [
         {
           "path": "src/integrations/video/collab.ts",
-          "line": 574,
+          "line": 613,
           "label": "imageRequests"
         }
       ]
@@ -160,12 +160,12 @@
       "sources": [
         {
           "path": "src/integrations/video/service.ts",
-          "line": 2365,
+          "line": 2381,
           "label": "drawPicture"
         },
         {
           "path": "src/integrations/video/service.ts",
-          "line": 2397,
+          "line": 2410,
           "label": "eraseDrawerLogo"
         },
         {
@@ -193,12 +193,12 @@
       "sources": [
         {
           "path": "src/integrations/video/service.ts",
-          "line": 1807,
+          "line": 1826,
           "label": "checkImages"
         },
         {
           "path": "src/integrations/video/service.ts",
-          "line": 1842,
+          "line": 1861,
           "label": "paintOutText"
         }
       ]
@@ -213,7 +213,7 @@
       "sources": [
         {
           "path": "src/integrations/video/service.ts",
-          "line": 1035,
+          "line": 918,
           "label": "decideImages"
         }
       ]
@@ -228,7 +228,7 @@
       "sources": [
         {
           "path": "src/integrations/video/collab.ts",
-          "line": 602,
+          "line": 641,
           "label": "motionRequests"
         }
       ]
@@ -243,17 +243,17 @@
       "sources": [
         {
           "path": "src/integrations/video/service.ts",
-          "line": 2648,
+          "line": 2661,
           "label": "animate"
         },
         {
           "path": "src/integrations/video/service.ts",
-          "line": 2867,
+          "line": 2880,
           "label": "wantsClip"
         },
         {
           "path": "src/integrations/video/service.ts",
-          "line": 2954,
+          "line": 2967,
           "label": "clipStart"
         }
       ]
@@ -268,17 +268,17 @@
       "sources": [
         {
           "path": "src/integrations/video/collab.ts",
-          "line": 797,
+          "line": 836,
           "label": "editPlan"
         },
         {
           "path": "src/integrations/video/service.ts",
-          "line": 2853,
+          "line": 2866,
           "label": "keepCallouts"
         },
         {
           "path": "src/integrations/video/service.ts",
-          "line": 2883,
+          "line": 2896,
           "label": "locateMarks"
         }
       ]
@@ -293,7 +293,7 @@
       "sources": [
         {
           "path": "src/integrations/video/service.ts",
-          "line": 1891,
+          "line": 1910,
           "label": "renderNow"
         }
       ]
@@ -308,7 +308,7 @@
       "sources": [
         {
           "path": "src/integrations/video/collab.ts",
-          "line": 832,
+          "line": 871,
           "label": "reviewEdit"
         }
       ]
@@ -323,7 +323,7 @@
       "sources": [
         {
           "path": "src/integrations/video/service.ts",
-          "line": 2190,
+          "line": 2209,
           "label": "seoJob"
         }
       ]
@@ -338,12 +338,12 @@
       "sources": [
         {
           "path": "src/integrations/video/service.ts",
-          "line": 1140,
+          "line": 1023,
           "label": "decideFinal"
         },
         {
           "path": "src/integrations/video/service.ts",
-          "line": 2277,
+          "line": 2296,
           "label": "publishJob"
         }
       ]
@@ -358,7 +358,7 @@
       "sources": [
         {
           "path": "src/integrations/video/service.ts",
-          "line": 2921,
+          "line": 2934,
           "label": "watchClip"
         },
         {
@@ -492,7 +492,7 @@
       "title": "Kiểu dựng khác",
       "items": [
         "LumReels: LumReels tự dựng cả video từ kịch bản, rồi SEO",
-        "Phim phong cách: Claude dựng cả phim bằng code từ giọng đọc",
+        "Phim phong cách (Lemo-Opuscar): có sơ đồ riêng",
         "Cảnh sơ đồ trong kịch bản thành sơ đồ HyperFrames (Claude Sonnet)"
       ]
     }

@@ -1,4 +1,4 @@
-import { mkdir, mkdtemp, readFile, writeFile } from "node:fs/promises";
+import { chmod, mkdir, mkdtemp, readFile, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { describe, expect, it } from "vitest";
@@ -11,7 +11,9 @@ import { BED_LUFS, createSfxLibrary, gainUnder, pickSound, voiceDb } from "../sr
 import { parseEditPlan } from "../src/integrations/video/collab.js";
 import { loadPromptLibrary } from "../src/integrations/video/promptLibrary.js";
 import { hyperframesScenePrompt } from "../src/integrations/video/hyperframes.js";
-import { listStyles, styledFilmPrompt } from "../src/integrations/video/styledFilm.js";
+import { FILM_REVIEW_ROUNDS, STYLE_TURNS, filmFixPrompt, filmReviewPrompt, listStyles, parseFilmReview, parseProposal, reviewTimes, styleDebate, styledFilmPrompt } from "../src/integrations/video/styledFilm.js";
+import { scriptCritiquePrompt, scriptReviewPrompt } from "../src/integrations/video/collab.js";
+import { polishPrompt, scriptLint, scriptPrompt } from "../src/integrations/video/script.js";
 import type { Renderer } from "../src/integrations/video/render.js";
 import type { Publisher } from "../src/integrations/video/publish.js";
 
@@ -163,34 +165,330 @@ describe("video tools: parsing and prompts", () => {
     expect(p).toContain("Vietnamese with full diacritics");
     expect(p).toContain("1080x1920");
     expect(p).toContain("Bầu trời thật ra không xanh?");
+    const cued = styledFilmPrompt({ lib, style: styles[0], project: "/job/film", script: { ...script, scenes: [{ ...script.scenes[0], triggerWord: "Bầu trời" }] } as any, format: "short", seconds: 4, idea: "Mọi thứ vẽ trên giấy kẻ ô." });
+    expect(cued).toContain('"showsWhenSaid":"Bầu trời"');
+    expect(cued).toContain("Visual direction, settled with the art director");
+    expect(cued).toContain("Mọi thứ vẽ trên giấy kẻ ô.");
+    expect(cued).toContain("never more than half a second late");
+  });
+
+  it("writes and judges the script of a styled film without the photograph rules", () => {
+    const job: any = { topic: "Vì sao trời xanh", format: "short", duration: "60s", feedback: [], engine: "styled", styled: { slug: "blueprint", name: "Blueprint", idea: "Bản vẽ kỹ thuật tự hiện nét." } };
+    const write = scriptPrompt({ job, brief: "bản nghiên cứu" });
+    expect(write).toContain('animation draws in the "Blueprint" style');
+    expect(write).toContain("Visual direction agreed for it: Bản vẽ kỹ thuật tự hiện nét.");
+    expect(write).toContain("- triggerWord:");
+    expect(write).toContain("One beat per scene");
+    for (const photo of ["One subject per scene", "realityAnchor", "shotType", "one real photograph", "no readable text"]) expect(write).not.toContain(photo);
+    const muse = scriptCritiquePrompt(job, "bản nghiên cứu", script as any);
+    expect(muse.startsWith("SCRIPT CRITIQUE:")).toBe(true);
+    expect(muse).toContain('phong cách "Blueprint"');
+    expect(muse).toContain("được có chữ và số tiếng Việt");
+    expect(muse).not.toContain("ảnh AI vẽ sai chữ");
+    const claude = scriptReviewPrompt(job, "bản nghiên cứu", script as any);
+    expect(claude.startsWith("SCRIPT REVIEW:")).toBe(true);
+    expect(claude).toContain("Words and numbers drawn in the picture are fine");
+    for (const photo of ["realityAnchor", "video_ai", "needs text in it"]) expect(claude).not.toContain(photo);
+    expect(polishPrompt(job, script as any, "bản nghiên cứu", [])).not.toContain("One subject per scene");
+    // The same prompts of an AI-collab explainer keep their rules.
+    expect(scriptPrompt({ job: { ...job, engine: "collab", styled: undefined }, brief: "b" })).toContain("One subject per scene");
+    const some = { ...script, scenes: [{ ...script.scenes[0], triggerWord: "Bầu trời" }, script.scenes[1]] };
+    expect(scriptLint(some as any).map((x) => x.text).join("\n")).toMatch(/Thiếu "triggerWord"/);
+    expect(scriptLint(some as any).map((x) => x.text).join("\n")).not.toMatch(/shotType|realityAnchor/);
+  });
+
+  it("reads a style proposal: only listed styles, and a yes only to the style on the table", () => {
+    const styles = [{ slug: "blueprint" }, { slug: "chalkboard" }] as any;
+    const idea = "Mọi thứ hiện ra như nét phấn trên bảng đen, con số viết tay ở góc.";
+    const theirs = { style: "blueprint", why: "", idea, alternates: [], agree: false };
+    expect(() => parseProposal('{"style": "oil-paint", "idea": "' + idea + '"}', styles)).toThrow(/listed slugs/);
+    expect(() => parseProposal('{"style": "chalkboard", "idea": "ngắn"}', styles)).toThrow(/idea/);
+    expect(parseProposal('{"agree": true, "style": "blueprint", "idea": ""}', styles, theirs).agree).toBe(true);
+    expect(parseProposal('{"agree": true, "style": "chalkboard", "idea": "' + idea + '"}', styles, theirs).agree).toBe(false);
+    expect(parseProposal('{"style": "chalkboard", "alternates": ["blueprint", "nope", "chalkboard"], "idea": "' + idea + '"}', styles).alternates).toEqual(["blueprint"]);
+  });
+
+  it("lets Claude and Gemini settle the style: blind first, then in turn, five turns each at most", async () => {
+    const lib = await tmp();
+    const styles = [
+      { slug: "blueprint", name: "Blueprint", category: "Lines", line: "A plan draws itself.", uses: ["Tech"] },
+      { slug: "chalkboard", name: "Chalkboard", category: "Lines", line: "Chalk on a board.", uses: ["School"] },
+    ];
+    await mkdir(path.join(lib, "styles", "chalkboard"), { recursive: true });
+    await writeFile(path.join(lib, "styles", "chalkboard", "STYLE.md"), "CHALK GUIDE");
+    const idea = (who: string, n: number) => `Hướng hình của ${who}, lượt ${n}: mọi thứ hiện ra bằng nét vẽ tay, con số viết lớn ở giữa.`;
+    const run = async (geminiAgreesAt?: number, fixed?: any, ruling = "B") => {
+      const seen: { who: string; prompt: string; model?: string }[] = [];
+      const turns = { claude: 0, gemini: 0 };
+      const agent = (who: "claude" | "gemini"): Agent => ({
+        role: who,
+        async send(prompt, _c, o: any) {
+          seen.push({ who, prompt, model: o?.model });
+          if (prompt.startsWith("STYLE RULING:")) return { role: who, content: JSON.stringify({ choice: ruling, why: "dễ hiểu hơn trên điện thoại" }) };
+          const n = ++turns[who];
+          const agree = who === "gemini" && n === geminiAgreesAt;
+          return { role: who, content: JSON.stringify(agree ? { agree: true, style: fixed?.slug ?? "blueprint", idea: "" } : { agree: false, style: fixed?.slug ?? (who === "claude" ? "blueprint" : "chalkboard"), why: `lý do của ${who}`, idea: idea(who, n) }) };
+        },
+      });
+      const log: string[] = [];
+      const record: any[] = [];
+      const ctx: any = { claude: agent("claude"), gemini: agent("gemini"), muse: agent("gemini"), claudeModel: "c", geminiModel: "g", rounds: 5, log: (t: string) => log.push(t), record: (e: any) => record.push(e) };
+      const pick = await styleDebate({ job: { topic: "Vì sao trời xanh", format: "short", feedback: [] } as any, brief: "bản nghiên cứu", styles, lib, fixed, model: "opus", ctx });
+      return { pick, seen, turns, log, record };
+    };
+
+    const quick = await run(2);
+    expect(quick.pick).toMatchObject({ slug: "blueprint", name: "Blueprint", agreed: true, rounds: 2, idea: idea("claude", 1), runnerUp: { slug: "chalkboard", name: "Chalkboard" } });
+    expect(quick.turns).toEqual({ claude: 1, gemini: 2 });
+    expect(quick.seen.filter((x) => x.prompt.startsWith("STYLE PICK:")).length).toBe(2);
+    expect(quick.seen.find((x) => x.who === "claude")!.model).toBe("opus");
+    const answer = quick.seen.find((x) => x.prompt.startsWith("STYLE DEBATE:"))!;
+    expect(answer.who).toBe("gemini");
+    expect(answer.prompt).toContain(idea("claude", 1)); // the other side's proposal
+    expect(answer.prompt).toContain("CHALK GUIDE"); // the guide of a style in question
+    expect(quick.record.every((e) => e.stage === "style")).toBe(true);
+
+    const never = await run();
+    expect(never.turns).toEqual({ claude: STYLE_TURNS, gemini: STYLE_TURNS });
+    // No agreement: Gemini rules between the two last proposals — for its own, or for Claude's.
+    expect(never.pick).toMatchObject({ slug: "chalkboard", agreed: false, ruledBy: "gemini", rounds: STYLE_TURNS, idea: idea("gemini", STYLE_TURNS), runnerUp: { slug: "blueprint", why: "lý do của claude" } });
+    const ruling = never.seen.at(-1)!;
+    expect(ruling.who).toBe("gemini");
+    expect(ruling.prompt).toContain(idea("claude", STYLE_TURNS));
+    expect(ruling.prompt).toContain(idea("gemini", STYLE_TURNS));
+    expect(never.record.at(-1).text).toContain("QUYẾT ĐỊNH: dùng đề xuất của Gemini");
+    expect((await run(undefined, undefined, "A")).pick).toMatchObject({ slug: "blueprint", agreed: false, ruledBy: "gemini", idea: idea("claude", STYLE_TURNS) });
+
+    const owner = await run(3, styles[1]);
+    expect(owner.seen[0].prompt).toContain("chosen by the owner");
+    expect(owner.seen[0].prompt).not.toContain("blueprint ·");
+  });
+
+  it("looks at a built film where its words are said, and turns what the reviewer saw into notes for the builder", () => {
+    expect(reviewTimes([{ start: 0, end: 6, triggerAt: 1 }, { start: 6, end: 8 }])).toEqual([
+      { scene: 1, at: 1.6, trigger: true },
+      { scene: 1, at: 5.1, trigger: false },
+      { scene: 2, at: 6.7, trigger: false },
+    ]);
+    expect(reviewTimes(Array.from({ length: 20 }, (_, i) => ({ start: i * 6, end: i * 6 + 6 }))).length).toBe(20); // a long film: one frame a scene
+    const style = { slug: "blueprint", name: "Blueprint", category: "Lines", line: "A plan draws itself.", uses: [] };
+    const frames = [{ file: "/x/frame-01.jpg", scene: 1, at: 1.6, said: "Bầu trời thật ra không xanh?", trigger: "Bầu trời", picture: "sky" }];
+    const p = filmReviewPrompt({ title: "Trời xanh", style, format: "short", frames });
+    expect(p.startsWith("FILM REVIEW:")).toBe(true);
+    expect(p).toContain("frame-01.jpg — scene 1, 1.6 s");
+    expect(p).toContain('the words "Bầu trời" have just been said');
+    const issues = parseFilmReview('```json\n{"issues": [{"file": "frame-01.jpg", "problem": "Chữ \\"Bau troi\\" thiếu dấu", "fix": "Bầu trời"}, {"file": "frame-09.jpg", "problem": "x"}]}\n```', frames);
+    expect(issues).toEqual([{ scene: 1, at: 1.6, problem: 'Chữ "Bau troi" thiếu dấu', fix: "Bầu trời" }]);
+    expect(() => parseFilmReview("ổn cả", frames)).toThrow();
+    const fix = filmFixPrompt({ lib: "/lib", style, project: "/job/film", script: script as any, format: "short", seconds: 12, issues });
+    expect(fix.startsWith("STYLED FILM FIX:")).toBe(true);
+    expect(fix).toContain('1. Scene 1, at 1.6 s — Chữ "Bau troi" thiếu dấu → Bầu trời');
+    expect(fix).toContain("a note can be wrong");
+    const again = filmReviewPrompt({ title: "Trời xanh", style, format: "short", frames, earlier: [{ issues, answer: "1. Không sửa — khung hình bắt giữa hai dòng phụ đề" }] });
+    expect(again).toContain("Builder: 1. Không sửa — khung hình bắt giữa hai dòng phụ đề");
+    expect(again).toContain("do not raise it again");
+    expect(filmFixPrompt({ lib: "/lib", style, project: "/job/film", script: script as any, format: "short", seconds: 12, issues, earlier: ["1. Đã sửa — đổi font"] })).toContain("Round 1: 1. Đã sửa — đổi font");
   });
 });
 
 describe("video tools in the pipeline", () => {
-  it("makes a styled film: our narration and its timings handed to Claude, the film it builds becomes the video", async () => {
+  it("makes a styled film: the AIs settle research, style and script, Claude builds on our narration, Gemini looks and Claude fixes", async () => {
     const lib = await tmp();
-    await mkdir(path.join(lib, "styles", "blueprint"), { recursive: true });
-    await writeFile(path.join(lib, "styles", "blueprint", "style.json"), JSON.stringify({ slug: "blueprint", en: "Blueprint", category_en: "Lines" }));
+    for (const [slug, en] of [["blueprint", "Blueprint"], ["chalkboard", "Chalkboard"]]) {
+      await mkdir(path.join(lib, "styles", slug), { recursive: true });
+      await writeFile(path.join(lib, "styles", slug, "style.json"), JSON.stringify({ slug, en, category_en: "Lines" }));
+    }
+    // The film in this test is not a real video: frame grabs get a stand-in file, everything else goes to the real ffmpeg.
+    const bin = path.join(await tmp(), "ffmpeg");
+    await writeFile(bin, '#!/bin/sh\ncase "$*" in *-frames:v*) for a; do out=$a; done; echo frame > "$out";; *) exec ffmpeg "$@";; esac\n');
+    await chmod(bin, 0o755);
+    const cued = { ...script, scenes: [script.scenes[0], { ...script.scenes[1], triggerWord: "Ánh sáng xanh" }] };
+    const idea = "Bản vẽ kỹ thuật tự hiện nét trên giấy xanh, tia sáng là các đường kẻ có mũi tên.";
     const prompts: string[] = [];
     let brief: any;
-    const claude = writer(prompts, async (p, o) => {
-      if (!p.startsWith("STYLED FILM:")) return undefined;
-      brief = { opts: o, timings: JSON.parse(await readFile(path.join(o.cwd, "narration.json"), "utf8")), voice: await readFile(path.join(o.cwd, "narration.wav")).then((b) => b.length) };
-      await writeFile(path.join(o.cwd, "film.mp4"), "film");
-      return "FILM: done";
-    });
-    const svc = new VideoService(deps({ claude, styledFilm: { lib, model: "m" } }, await tmp()));
+    let builds = 0;
+    let fixed: any;
+    let fixes = 0;
+    const museOpts: any[] = [];
+    const claude: Agent = {
+      role: "claude",
+      async send(p, _c, o: any) {
+        prompts.push(p);
+        const say = (content: string) => ({ role: "claude" as const, content });
+        if (p.startsWith("RESEARCH:")) return say("bản nghiên cứu");
+        if (p.startsWith("STYLE PICK:")) return say(JSON.stringify({ style: p.includes("chosen by the owner") ? "chalkboard" : "blueprint", alternates: ["chalkboard"], why: "hợp cơ chế", idea }));
+        if (p.startsWith("SCRIPT REVIEW:")) return say("VERDICT: APPROVE");
+        if (p.startsWith("STYLED FILM FIX:")) {
+          fixes++;
+          fixed = { opts: o, prompt: p };
+          return say("1. Đã sửa — đổi font có dấu\nFILM: ok");
+        }
+        if (p.startsWith("STYLED FILM:")) {
+          builds++;
+          brief = { opts: o, timings: JSON.parse(await readFile(path.join(o.cwd, "narration.json"), "utf8")), voice: await readFile(path.join(o.cwd, "narration.wav")).then((b) => b.length) };
+          await writeFile(path.join(o.cwd, "film.mp4"), "film");
+          return say("FILM: done");
+        }
+        return say("NOTES:\n- ổn\n```json\n" + JSON.stringify(cued) + "\n```");
+      },
+    };
+    const gemini: Agent = {
+      role: "gemini",
+      async send(p) {
+        prompts.push(p);
+        const say = (content: string) => ({ role: "gemini" as const, content });
+        if (p.startsWith("RESEARCH CRITIQUE:")) return say("Ổn.\nAGREE: YES");
+        if (p.startsWith("STYLE PICK:")) return say(JSON.stringify({ style: "chalkboard", why: "hợp học sinh", idea: "Phấn trắng trên bảng đen, mọi thứ viết tay như giờ học vật lý." }));
+        if (p.startsWith("STYLE DEBATE:")) return say(JSON.stringify({ agree: true, style: p.includes("chosen by the owner") ? "chalkboard" : "blueprint", idea: "" }));
+        return say("```json\n" + JSON.stringify(cued) + "\n```");
+      },
+    };
+    const muse: any = { role: "muse", media: async () => [], send: async (p: string, _c: unknown, o: any) => (prompts.push(p), museOpts.push(o), { role: "muse", content: "Kịch bản ổn.\nAGREE: YES" }) };
+    const looked: any[] = [];
+    const strong: any = {
+      model: "strong",
+      end: async () => undefined,
+      async ask(p: string, _s: unknown, _session: unknown, extra: any) {
+        looked.push({ p, extra });
+        // Wrong on the first look, clean once Claude has fixed it.
+        return { text: JSON.stringify({ issues: fixes ? [] : [{ file: path.basename(extra.files[0]), problem: 'Phụ đề "Bau troi" thiếu dấu', fix: "Bầu trời" }] }) };
+      },
+    };
+    const svc = new VideoService(
+      deps({ claude, gemini, muse, strong, ffmpeg: bin, aiFixModels: { review: "hydrogen-medium", propose: "x" }, collab: { claudeModel: "c", geminiModel: "g", rounds: 2, reviewRounds: 1 }, styledFilm: { lib, model: "m" } }, await tmp()),
+    );
     await svc.init();
     await expect(svc.createExplainer({ topic: "Vì sao trời xanh", engine: "styled", style: "nope" })).rejects.toThrow(/phong cách/);
-    const job: any = await svc.createExplainer({ topic: "Vì sao trời xanh", engine: "styled", style: "blueprint" });
+    const job: any = await svc.createExplainer({ topic: "Vì sao trời xanh", engine: "styled" });
+    expect(job.styled).toEqual({ slug: "", name: "", by: "ai" });
     await until(() => job.stage === "script_review");
+    expect(job.styled).toMatchObject({ slug: "blueprint", name: "Blueprint", by: "ai", agreed: true, rounds: 2, idea, runnerUp: { slug: "chalkboard" } });
+    expect(job.collab).toMatchObject({ researchAgreed: true, scriptAgreed: true, claudeApproved: true });
+    // The order: research, then the style, then a script written for it.
+    const order = ["RESEARCH CRITIQUE:", "STYLE PICK:", "STYLE DEBATE:", "VIDEO SCRIPT:", "SCRIPT CRITIQUE:", "SCRIPT REVIEW:"].map((h) => prompts.findIndex((p) => p.startsWith(h)));
+    expect(order.every((n, k) => n >= 0 && (k === 0 || n > order[k - 1]))).toBe(true);
+    expect(prompts.find((p) => p.startsWith("VIDEO SCRIPT:"))).toContain(idea);
+    expect(job.collab.debate.some((e: any) => e.stage === "style")).toBe(true);
+    // The script talk goes to the Muse accounts set aside as unable to make videos.
+    expect(museOpts.length).toBeGreaterThan(0);
+    expect(museOpts.every((o) => o?.talkOnly === true)).toBe(true);
+
     await svc.decideScript(job.id, "approve");
     await until(() => job.stage === "final_review");
     expect(brief.opts).toMatchObject({ permitTools: true, model: "m", tools: "Read,Write,Edit,Bash,Glob,Grep" });
     expect(brief.voice).toBeGreaterThan(44);
     expect([...new Set(brief.timings.lines.map((l: any) => l.scene))]).toEqual([1, 2]);
     expect(brief.timings.words.length).toBeGreaterThan(5);
+    expect(brief.timings.scenes.map((s: any) => s.scene)).toEqual([1, 2]);
+    expect(brief.timings.scenes[0].trigger).toBeUndefined();
+    expect(brief.timings.scenes[1].trigger.words).toBe("Ánh sáng xanh");
+    expect(brief.timings.scenes[1].trigger.at).toBeGreaterThanOrEqual(brief.timings.scenes[1].start);
+    expect(prompts.find((p) => p.startsWith("STYLED FILM:"))).toContain(idea);
+    // Gemini looked at frames of the build and Claude fixed what it found, in the film's folder.
+    expect(looked[0].extra.model).toBe("hydrogen-medium");
+    expect(looked[0].p.startsWith("FILM REVIEW:")).toBe(true);
+    expect(looked.flatMap((l) => l.extra.files).length).toBeGreaterThanOrEqual(2);
+    expect(fixed.prompt).toContain('Phụ đề "Bau troi" thiếu dấu → Bầu trời');
+    expect(fixed.opts).toMatchObject({ permitTools: true, model: "m", cwd: brief.opts.cwd });
+    // …then looked again, and stopped at the first look that found nothing.
+    expect(fixes).toBe(1);
+    expect(looked.length).toBe(2);
+    expect(looked[1].p).toContain("Builder: 1. Đã sửa — đổi font có dấu");
+    expect(job.styled.review).toMatchObject({ clean: true, done: true, rounds: [{ issues: [{ scene: 1, fix: "Bầu trời" }], answer: expect.stringContaining("Đã sửa") }] });
     expect(job.output).toMatch(/^film-.*\.mp4$/);
-    expect(job.styled).toEqual({ slug: "blueprint", name: "Blueprint" });
+    expect(job.aiLookRunning).toBeFalsy(); // drawn in code: no AI-look pass
+    expect(builds).toBe(1);
+
+    // A retry of a film that is built and looked at repeats neither.
+    job.stage = "failed";
+    job.failedStage = "producing";
+    await svc.retry(job.id);
+    await until(() => job.stage === "final_review");
+    expect(builds).toBe(1);
+    expect(looked.length).toBe(2);
+    // The owner's note after watching reaches the builder, and the film is built again.
+    await svc.decideFinal(job.id, "revise", "phụ đề to hơn");
+    await until(() => job.stage === "script_review");
+    await svc.decideScript(job.id, "approve");
+    await until(() => job.stage === "final_review");
+    expect(builds).toBe(2);
+    expect(prompts.filter((p) => p.startsWith("STYLED FILM:")).at(-1)).toContain("· phụ đề to hơn");
+  });
+
+  it("lets the owner change the style at the script review: the look is settled again and the pictures rewritten", async () => {
+    const lib = await tmp();
+    for (const [slug, en] of [["blueprint", "Blueprint"], ["chalkboard", "Chalkboard"]]) {
+      await mkdir(path.join(lib, "styles", slug), { recursive: true });
+      await writeFile(path.join(lib, "styles", slug, "style.json"), JSON.stringify({ slug, en, category_en: "Lines" }));
+    }
+    const idea = "Phấn trắng trên bảng đen, mọi thứ viết tay như một giờ học vật lý.";
+    const prompts: string[] = [];
+    const agent = (who: "claude" | "gemini"): Agent => ({
+      role: who,
+      async send(p) {
+        prompts.push(p);
+        const say = (content: string) => ({ role: who, content });
+        if (p.startsWith("RESEARCH:")) return say("bản nghiên cứu");
+        if (p.startsWith("RESEARCH CRITIQUE:")) return say("AGREE: YES");
+        if (p.startsWith("STYLE PICK:")) return say(JSON.stringify({ style: p.includes("chalkboard ·") && p.includes("chosen by the owner") ? "chalkboard" : "blueprint", why: "x", idea }));
+        if (p.startsWith("STYLE DEBATE:")) return say(JSON.stringify({ agree: true, style: p.includes("chosen by the owner") && p.includes("chalkboard ·") ? "chalkboard" : "blueprint", idea: "" }));
+        if (p.startsWith("SCRIPT REVIEW:")) return say("VERDICT: APPROVE");
+        return say("NOTES:\n- ổn\n```json\n" + JSON.stringify(script) + "\n```");
+      },
+    });
+    const muse: any = { role: "muse", media: async () => [], send: async () => ({ role: "muse", content: "AGREE: YES" }) };
+    const svc = new VideoService(deps({ claude: agent("claude"), gemini: agent("gemini"), muse, collab: { claudeModel: "c", geminiModel: "g", rounds: 2 }, styledFilm: { lib } }, await tmp()));
+    await svc.init();
+    const job: any = await svc.createExplainer({ topic: "Vì sao trời xanh", engine: "styled", style: "blueprint" });
+    await until(() => job.stage === "script_review");
+    expect(job.styled).toMatchObject({ slug: "blueprint", by: "ceo", agreed: true });
+    expect(prompts.find((p) => p.startsWith("STYLE PICK:"))).toContain("chosen by the owner");
+    await expect(svc.setFilmStyle(job.id, "blueprint")).rejects.toThrow(/đang dùng/);
+    await expect(svc.setFilmStyle(job.id, "nope")).rejects.toThrow(/phong cách/);
+    const before = prompts.length;
+    await svc.setFilmStyle(job.id, "chalkboard");
+    await until(() => job.stage === "script_review");
+    expect(job.styled).toMatchObject({ slug: "chalkboard", name: "Chalkboard", by: "ceo", idea });
+    const rewrite = prompts.slice(before).find((p) => p.startsWith("VIDEO SCRIPT:"))!;
+    expect(rewrite).toContain('animation draws in the "Chalkboard" style');
+    expect(rewrite).toContain("Đổi phong cách phim sang");
+  });
+
+  it("stops looking at a styled film after four rounds of fixes, and says the last one was not looked at", async () => {
+    const lib = await tmp();
+    await mkdir(path.join(lib, "styles", "blueprint"), { recursive: true });
+    await writeFile(path.join(lib, "styles", "blueprint", "style.json"), JSON.stringify({ slug: "blueprint", en: "Blueprint", category_en: "Lines" }));
+    const bin = path.join(await tmp(), "ffmpeg");
+    await writeFile(bin, '#!/bin/sh\ncase "$*" in *-frames:v*) for a; do out=$a; done; echo frame > "$out";; *) exec ffmpeg "$@";; esac\n');
+    await chmod(bin, 0o755);
+    let fixes = 0;
+    let looks = 0;
+    const agent = (who: "claude" | "gemini"): Agent => ({
+      role: who,
+      async send(p, _c, o: any) {
+        const say = (content: string) => ({ role: who, content });
+        if (p.startsWith("RESEARCH:")) return say("bản nghiên cứu");
+        if (p.startsWith("RESEARCH CRITIQUE:")) return say("AGREE: YES");
+        if (p.startsWith("STYLE PICK:")) return say(JSON.stringify({ style: "blueprint", why: "x", idea: "Bản vẽ kỹ thuật tự hiện nét trên giấy xanh, số viết lớn ở giữa." }));
+        if (p.startsWith("STYLE DEBATE:")) return say(JSON.stringify({ agree: true, style: "blueprint", idea: "" }));
+        if (p.startsWith("SCRIPT REVIEW:")) return say("VERDICT: APPROVE");
+        if (p.startsWith("STYLED FILM FIX:")) return say(`1. Đã sửa — lần ${++fixes}\nFILM: ok`);
+        if (p.startsWith("STYLED FILM:")) return (await writeFile(path.join(o.cwd, "film.mp4"), "film"), say("FILM: done"));
+        return say("NOTES:\n- ổn\n```json\n" + JSON.stringify(script) + "\n```");
+      },
+    });
+    const muse: any = { role: "muse", media: async () => [], send: async () => ({ role: "muse", content: "AGREE: YES" }) };
+    const strong: any = { model: "s", end: async () => undefined, ask: async (_p: string, _s: unknown, _x: unknown, extra: any) => (looks++, { text: JSON.stringify({ issues: [{ file: path.basename(extra.files[0]), problem: "chữ tràn khung", fix: "thu nhỏ" }] }) }) };
+    const svc = new VideoService(deps({ claude: agent("claude"), gemini: agent("gemini"), muse, strong, ffmpeg: bin, aiFixModels: { review: "r", propose: "x" }, collab: { claudeModel: "c", geminiModel: "g", rounds: 2, reviewRounds: 1 }, styledFilm: { lib } }, await tmp()));
+    await svc.init();
+    const job: any = await svc.createExplainer({ topic: "Vì sao trời xanh", engine: "styled", style: "blueprint" });
+    await until(() => job.stage === "script_review");
+    await svc.decideScript(job.id, "approve");
+    await until(() => job.stage === "final_review");
+    expect(fixes).toBe(FILM_REVIEW_ROUNDS);
+    expect(looks).toBe(FILM_REVIEW_ROUNDS); // the scenes' frames fit one group a look
+    expect(job.styled.review).toMatchObject({ clean: false, done: true });
+    expect(job.styled.review.rounds.length).toBe(FILM_REVIEW_ROUNDS);
+    expect(job.progress.map((x: any) => x.text).join("\n")).toContain("lần sửa cuối chưa được Gemini xem lại");
   });
 });

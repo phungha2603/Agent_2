@@ -1,0 +1,401 @@
+{
+  "schema_version": 2,
+  "diagram_type": "workflow",
+  "meta": {
+    "title": "Phim phong cách Lemo-Opuscar (1/2): từ chủ đề đến kịch bản và phong cách được duyệt",
+    "locale": "vi",
+    "quality_profile": "showcase",
+    "feedback_links": false,
+    "output": ".archify/workflow-lemo-opuscar-kich-ban/lemo-opuscar-kich-ban.html",
+    "repository": {
+      "url": "https://github.com/phungha2603/Agent_2.git",
+      "provider": "github",
+      "link_mode": "local-only",
+      "revision": "c3103b3379460a11588e1a7d195b2c84aea8e2b6"
+    },
+    "translations": {
+      "page.title": "{title}",
+      "legend.title": "Chú thích",
+      "viewer.outline.title": "Danh sách bước",
+      "viewer.motion.live": "Chạy",
+      "viewer.motion.still": "Dừng",
+      "viewer.motion.pause": "Dừng chuyển động",
+      "viewer.motion.resume": "Chạy chuyển động",
+      "viewer.export.button": "Xuất",
+      "viewer.export.menu": "Xuất",
+      "viewer.export.diagram": "Xuất sơ đồ",
+      "viewer.preset.classic": "Cổ điển",
+      "viewer.preset.classic.short": "Cổ điển",
+      "viewer.nav.zoomIn": "Phóng to",
+      "viewer.nav.zoomOut": "Thu nhỏ",
+      "viewer.theme.dark": "Tối",
+      "viewer.theme.light": "Sáng",
+      "diagram.description.workflow": "Sơ đồ luồng nghiệp vụ."
+    },
+    "legend": {
+      "entries": {
+        "external": {
+          "label": "CEO (bạn duyệt)"
+        },
+        "backend": {
+          "label": "Claude"
+        },
+        "cloud": {
+          "label": "Gemini"
+        },
+        "messagebus": {
+          "label": "Muse"
+        },
+        "security": {
+          "label": "Kiểm tra tự động"
+        },
+        "database": {
+          "label": "Chạy trên máy"
+        }
+      }
+    }
+  },
+  "lanes": [
+    {
+      "id": "ceo",
+      "label": "CEO"
+    },
+    {
+      "id": "web",
+      "label": "Gemini (Hydrogen, lượt riêng)"
+    },
+    {
+      "id": "claude",
+      "label": "Claude (Opus)"
+    },
+    {
+      "id": "gemini",
+      "label": "Gemini (Neon, 1 hội thoại/video)"
+    },
+    {
+      "id": "muse",
+      "label": "Muse (tài khoản không làm video)"
+    }
+  ],
+  "phases": [
+    {
+      "id": "research",
+      "label": "Tạo và nghiên cứu",
+      "fromCol": 0,
+      "toCol": 1
+    },
+    {
+      "id": "style",
+      "label": "Phong cách",
+      "fromCol": 2,
+      "toCol": 3,
+      "variant": "emphasis"
+    },
+    {
+      "id": "script",
+      "label": "Kịch bản",
+      "fromCol": 4,
+      "toCol": 5
+    }
+  ],
+  "mainPath": [
+    "create",
+    "field",
+    "research",
+    "critique",
+    "pickClaude",
+    "meet",
+    "script",
+    "museCrit",
+    "review",
+    "polish",
+    "scriptOk"
+  ],
+  "nodes": [
+    {
+      "id": "create",
+      "lane": "ceo",
+      "col": 0,
+      "type": "external",
+      "label": "Tạo video",
+      "sublabel": "chọn phong cách hoặc để AI chọn"
+    },
+    {
+      "id": "field",
+      "lane": "web",
+      "col": 0,
+      "type": "cloud",
+      "label": "Tra cứu web",
+      "sublabel": "Hydrogen high · 2 lượt cùng lúc",
+      "sources": [
+        {
+          "path": "src/integrations/video/script.ts",
+          "line": 208,
+          "label": "fieldResearchPrompt"
+        }
+      ]
+    },
+    {
+      "id": "research",
+      "lane": "claude",
+      "col": 0,
+      "type": "backend",
+      "label": "Viết bản nghiên cứu",
+      "sublabel": "từ bản tra cứu",
+      "sources": [
+        {
+          "path": "src/integrations/video/collab.ts",
+          "line": 255,
+          "label": "researchDebate"
+        }
+      ]
+    },
+    {
+      "id": "critique",
+      "lane": "gemini",
+      "col": 1,
+      "type": "cloud",
+      "label": "Góp ý nghiên cứu",
+      "sublabel": "tối đa 5 vòng"
+    },
+    {
+      "id": "pickClaude",
+      "lane": "claude",
+      "col": 2,
+      "type": "backend",
+      "label": "Mỗi bên tự chọn phong cách",
+      "sublabel": "Claude + Gemini Hydrogen high · chưa xem nhau",
+      "sources": [
+        {
+          "path": "src/integrations/video/styledFilm.ts",
+          "line": 181,
+          "label": "styleDebate"
+        }
+      ]
+    },
+    {
+      "id": "meet",
+      "lane": "claude",
+      "col": 3,
+      "type": "backend",
+      "label": "Trả lời nhau lần lượt",
+      "sublabel": "Gemini trước · mỗi bên tối đa 5 lượt",
+      "sources": [
+        {
+          "path": "src/integrations/video/service.ts",
+          "line": 1566,
+          "label": "chooseStyle"
+        }
+      ]
+    },
+    {
+      "id": "rule",
+      "lane": "web",
+      "col": 3,
+      "type": "cloud",
+      "label": "Gemini quyết định",
+      "sublabel": "khi hết lượt mà chưa cùng ý",
+      "sources": [
+        {
+          "path": "src/integrations/video/styledFilm.ts",
+          "line": 143,
+          "label": "styleRulingPrompt"
+        }
+      ]
+    },
+    {
+      "id": "script",
+      "lane": "gemini",
+      "col": 4,
+      "type": "cloud",
+      "label": "Viết kịch bản",
+      "sublabel": "theo phong cách + từ khớp hình",
+      "sources": [
+        {
+          "path": "src/integrations/video/collab.ts",
+          "line": 414,
+          "label": "scriptDebate"
+        }
+      ]
+    },
+    {
+      "id": "museCrit",
+      "lane": "muse",
+      "col": 4,
+      "type": "messagebus",
+      "label": "Góp ý kịch bản",
+      "sublabel": "không luật ảnh chụp",
+      "sources": [
+        {
+          "path": "src/integrations/video/collab.ts",
+          "line": 341,
+          "label": "styledCritiquePrompt"
+        }
+      ]
+    },
+    {
+      "id": "review",
+      "lane": "claude",
+      "col": 4,
+      "type": "backend",
+      "label": "Duyệt kịch bản",
+      "sublabel": "tối đa 3 lần trả về",
+      "sources": [
+        {
+          "path": "src/integrations/video/collab.ts",
+          "line": 359,
+          "label": "styledReviewPrompt"
+        }
+      ]
+    },
+    {
+      "id": "polish",
+      "lane": "claude",
+      "col": 5,
+      "type": "backend",
+      "label": "Đánh bóng kịch bản",
+      "sublabel": "đọc như người xem lướt",
+      "sources": [
+        {
+          "path": "src/integrations/video/service.ts",
+          "line": 1374,
+          "label": "polishScript"
+        }
+      ]
+    },
+    {
+      "id": "scriptOk",
+      "lane": "ceo",
+      "col": 5,
+      "type": "external",
+      "label": "Duyệt kịch bản",
+      "sublabel": "và phong cách · đổi được",
+      "sources": [
+        {
+          "path": "src/integrations/video/service.ts",
+          "line": 1005,
+          "label": "decideScript"
+        },
+        {
+          "path": "src/integrations/video/service.ts",
+          "line": 1580,
+          "label": "setFilmStyle"
+        }
+      ]
+    }
+  ],
+  "edges": [
+    {
+      "from": "create",
+      "to": "field",
+      "variant": "emphasis"
+    },
+    {
+      "from": "field",
+      "to": "research",
+      "label": "bản tra cứu",
+      "variant": "emphasis"
+    },
+    {
+      "from": "research",
+      "to": "critique",
+      "variant": "emphasis"
+    },
+    {
+      "from": "critique",
+      "to": "research",
+      "label": "chưa đồng ý",
+      "variant": "security",
+      "role": "return"
+    },
+    {
+      "from": "critique",
+      "to": "pickClaude",
+      "label": "đồng ý",
+      "variant": "emphasis"
+    },
+    {
+      "from": "pickClaude",
+      "to": "meet",
+      "variant": "emphasis"
+    },
+    {
+      "from": "meet",
+      "to": "script",
+      "label": "cùng ý",
+      "variant": "emphasis"
+    },
+    {
+      "from": "meet",
+      "to": "rule",
+      "label": "hết 5 lượt",
+      "variant": "default",
+      "role": "branch"
+    },
+    {
+      "from": "rule",
+      "to": "script",
+      "label": "đã quyết",
+      "variant": "default"
+    },
+    {
+      "from": "script",
+      "to": "museCrit",
+      "variant": "emphasis"
+    },
+    {
+      "from": "museCrit",
+      "to": "review",
+      "label": "đồng ý",
+      "variant": "emphasis"
+    },
+    {
+      "from": "review",
+      "to": "script",
+      "label": "trả về",
+      "variant": "security",
+      "role": "return"
+    },
+    {
+      "from": "review",
+      "to": "polish",
+      "variant": "emphasis"
+    },
+    {
+      "from": "polish",
+      "to": "scriptOk",
+      "variant": "emphasis"
+    }
+  ],
+  "cards": [
+    {
+      "dot": "amber",
+      "title": "Bạn quyết định",
+      "items": [
+        "Lúc tạo: chọn một phong cách, hoặc để AI chọn (mặc định)",
+        "Duyệt kịch bản: thấy phong cách, hướng hình, lựa chọn thứ hai và hai bên đã cùng ý hay chưa",
+        "Đổi phong cách: AI bàn lại hướng hình rồi viết lại phần hình của kịch bản",
+        "Duyệt thì sang phần 2 (giọng, dựng, soát)"
+      ]
+    },
+    {
+      "dot": "emerald",
+      "title": "Chọn phong cách",
+      "items": [
+        "Lượt 1: Claude và Gemini tự chọn từ danh mục Lemo-Opuscar, không xem lựa chọn của nhau",
+        "Sau đó trả lời nhau, Gemini trước; xong khi một bên nhận nguyên văn phong cách và hướng hình của bên kia",
+        "Hết 5 lượt mỗi bên mà chưa cùng ý: Gemini quyết định giữa hai đề xuất cuối, màn duyệt kịch bản báo rõ",
+        "Bạn chọn sẵn phong cách: hai bên chỉ bàn hướng hình"
+      ]
+    },
+    {
+      "dot": "cyan",
+      "title": "Khác với AI phối hợp",
+      "items": [
+        "Kịch bản không mang luật ảnh chụp: hình được có chữ và số tiếng Việt, một cảnh được vẽ nhiều vật",
+        "Mỗi cảnh ghi từ khớp hình; không có cách làm clip/ảnh tĩnh, không có mục vật thật",
+        "Muse góp ý bằng tài khoản không làm được video, các tài khoản còn lại rảnh cho ảnh và clip của video khác"
+      ]
+    }
+  ]
+}

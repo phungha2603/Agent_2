@@ -341,6 +341,7 @@ app.post("/api/video/series/:id", route(async (req, res) => ok(res, { series: aw
 app.post("/api/video/series/:id/portraits", route(async (req, res) => ok(res, { series: await video.makePortraits(req.params.id) })));
 app.post("/api/video/series/:id/episode", route(async (req, res) => ok(res, { job: await video.createEpisode(req.params.id, req.body ?? {}) })));
 app.post("/api/video/jobs/:id/script", route(async (req, res) => ok(res, await video.decideScript(req.params.id, String(req.body?.action), str(req.body?.feedback)))));
+app.post("/api/video/jobs/:id/style", route(async (req, res) => ok(res, await video.setFilmStyle(req.params.id, String(req.body?.style ?? "")))));
 app.post("/api/video/jobs/:id/images", route(async (req, res) => ok(res, await video.decideImages(req.params.id, String(req.body?.action), req.body?.redo))));
 app.post("/api/video/jobs/:id/ai-fix/analyze", route(async (req, res) => ok(res, await video.analyzeAiLook(req.params.id))));
 app.post("/api/video/jobs/:id/ai-fix/apply", route(async (req, res) => ok(res, await video.applyAiFix(req.params.id, req.body?.items))));

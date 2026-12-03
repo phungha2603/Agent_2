@@ -200,6 +200,7 @@ if [ "$1" = "conversations" ]; then exit 0; fi
 echo start >> "${dir}/calls.txt"
 while [ $# -gt 0 ]; do if [ "$1" = "--log-file" ]; then LOG="$2"; fi; shift; done
 if [ ! -f "${dir}/renewed" ]; then sleep 0.6; touch "${dir}/renewed"; fi
+sleep 0.2 # loading a token takes a moment: without it, on a busy machine one process is done before the next has started
 printf 'token refreshed, new expiry=${stamp(Date.now() + 3_600_000)}\\nResolving model m\\nPropagating selected model override to backend\\n' > "$LOG"
 echo auth >> "${dir}/calls.txt"
 sleep 0.3

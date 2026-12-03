@@ -462,6 +462,7 @@ export function buildVideoDeps(muse?: MuseAgent): VideoDeps {
     rea: deps.reaVideo ? { vlm: process.env.VIDEO_REA_VLM === "on", model: process.env.VIDEO_REA_MODEL || process.env.VIDEO_IMAGE_CHECK_MODEL || undefined } : undefined,
     hyperframes: deps.hyperframes?.model,
     styled: deps.styledFilm?.model,
+    styledReview: deps.styledFilm && deps.strong && (deps.collab?.reviewRounds ?? 0) > 0 ? deps.aiFixModels?.review : undefined,
     lumreels: deps.lumreels ? deps.lumreelsModel : undefined,
     aiFix: deps.strong && gemini && claude && deps.muse?.media && deps.collab ? deps.aiFixModels : undefined,
   });

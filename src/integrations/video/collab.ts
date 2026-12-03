@@ -2,7 +2,7 @@ import type { Agent } from "../../types.js";
 import { looksBlock, motionIssues, AGE_RULE_VI, MOTION_CAMERA, MOTION_LITERAL, MOTION_PEOPLE, MOTION_REALISM, MOTION_SIMPLE, NO_TEXT_VI, REALISM_AVOID, REALISM_GUIDE, REALISM_STYLE_VI, SINGLE_FRAME_VI } from "./realism.js";
 import { HOLD_SEC, MAX_HOLDS, SHOT_SEC, autoShots, normalizeShots } from "./shots.js";
 import { briefControls, referenceBlock } from "./brief.js";
-import { COMPARE_EXCEPTION_VI, ONE_SUBJECT_VI, bibleText, lengthOf, extractJson, fieldResearchPrompt, parseScript, researchPrompt, scriptPrompt } from "./script.js";
+import { COMPARE_EXCEPTION_VI, ONE_SUBJECT_VI, bibleText, lengthOf, extractJson, fieldResearchPrompt, parseScript, researchPrompt, scriptPrompt, styledOf } from "./script.js";
 import type { ClipFlag, Script, Series, Shot, VideoFormat, VideoJob } from "./types.js";
 
 /**
@@ -27,7 +27,7 @@ import type { ClipFlag, Script, Series, Shot, VideoFormat, VideoJob } from "./ty
 export type CollabWho = "claude" | "gemini" | "muse";
 
 export interface DebateEntry {
-  stage: "research" | "script" | "images" | "motion" | "edit" | "review";
+  stage: "research" | "style" | "script" | "images" | "motion" | "edit" | "review";
   who: CollabWho;
   text: string;
   at: string;
@@ -299,6 +299,8 @@ export async function researchDebate(job: VideoJob, ctx: CollabCtx): Promise<{ b
 
 export function scriptCritiquePrompt(job: VideoJob, brief: string, script: Script, reviewerNotes?: string, series?: Series): string {
   if (series) return episodeCritiquePrompt(job, series, brief, script, reviewerNotes);
+  const film = styledOf(job);
+  if (film) return styledCritiquePrompt(job, film, brief, script, reviewerNotes);
   return `SCRIPT CRITIQUE: Bạn là biên kịch thứ hai của một kênh video giải thích kiến thức bằng tiếng Việt. Gemini viết kịch bản dưới đây từ bản nghiên cứu.
 Chủ đề: ${job.topic}
 Độ dài yêu cầu: ${lengthOf(job)}
@@ -318,6 +320,8 @@ Dòng cuối cùng phải đúng là AGREE: YES (không còn mục PHẢI SỬA 
 
 export function scriptReviewPrompt(job: VideoJob, brief: string, script: Script, series?: Series): string {
   if (series) return episodeReviewPrompt(job, series, brief, script);
+  const film = styledOf(job);
+  if (film) return styledReviewPrompt(job, film, brief, script);
   return `SCRIPT REVIEW: You give the final approval of a Vietnamese explainer script before the channel owner reads it. Gemini wrote it and Muse critiqued it, both from your research brief.
 Topic: ${job.topic}
 Required length: ${lengthOf(job)}
@@ -328,6 +332,41 @@ ${JSON.stringify(script)}
 
 Two tiers. REJECT only for what would make the video wrong or unusable: a claim that does not match the brief (a new fact, uncertainty dropped), something misleading or unsafe, a title that promises more than the video delivers, a "visual" that cannot be drawn as one picture or needs text in it, a "visual" that contradicts its scene's "realityAnchor" or an anchor that is not what the brief says of the thing, a "video_ai" scene whose movement is a hand working a tool or several actions in a row (it belongs in a "still" with a callout), a "triggerWord" that does not name what the picture shows, a scene whose lines are about one thing while its picture shows another (a scene whose lines move to another vehicle, part or place must be split — except a scene of kind "compare" or "process", whose picture holds both things), a length far from the target, Vietnamese that reads wrong aloud${job.hook && job.hook !== "auto" ? ", an opening that is not the kind the owner chose" : ""}.
 Everything else is craft, and a matter of judgement rather than a checklist — does the opening give a reason to stay within about 3 seconds (no greeting), do the lines sound like someone talking, does the pace hold, do the words fit the audience, does the ending stay with the viewer (most often it closes the loop on the opening; cautions and tips come before the last line). A script can break a rule of thumb and still be good: judge the result, not the rule. Craft alone is never a reason to reject.
+When you reject: list the required changes in Vietnamese, numbered, blocking ones only. With either verdict you may add, under "GỢI Ý:", up to 4 craft suggestions the retention editor can take or leave.
+The last line must be exactly VERDICT: APPROVE or VERDICT: REJECT.`;
+}
+
+// A film drawn in code (styledFilm.ts): none of the photograph rules apply — words can be drawn, a scene can hold several things.
+
+function styledCritiquePrompt(job: VideoJob, film: { name: string; idea?: string }, brief: string, script: Script, reviewerNotes?: string): string {
+  return `SCRIPT CRITIQUE: Bạn là biên kịch thứ hai của một kênh video giải thích kiến thức bằng tiếng Việt. Gemini viết kịch bản dưới đây từ bản nghiên cứu. Phim được vẽ hoàn toàn bằng code (hoạt hình đồ hoạ, không có ảnh chụp hay cảnh quay) theo phong cách "${film.name}".
+Chủ đề: ${job.topic}
+Độ dài yêu cầu: ${lengthOf(job)}
+${briefControls(job, "review")}${film.idea ? `--- Hướng hình đã thống nhất ---\n${film.idea}\n` : ""}--- Bản nghiên cứu ---
+${brief}
+--- Kịch bản (JSON) ---
+${JSON.stringify(script)}
+
+Góp ý bằng tiếng Việt, chia hai phần. Không viết lại cả kịch bản.
+PHẢI SỬA (đánh số; chỉ những điều làm video sai hoặc không dùng được): câu nói khác hoặc nói quá bản nghiên cứu; điều gây hiểu lầm; "visual" không cho biết vẽ gì, hoặc đòi thứ code không vẽ được (ảnh chụp, người thật, cảnh quay); "visual" vẽ một ý khác với lời đọc của cảnh; "triggerWord" không gọi tên thứ hình đang vẽ; độ dài lệch xa mục tiêu; câu tiếng Việt đọc lên bị sai hoặc vấp; cảnh 1 chào hỏi hay giới thiệu chủ đề.
+GỢI Ý (tối đa 4 điều, người viết được nhận hoặc bỏ): phần tay nghề — xét kết quả khi nghe, không dò theo luật: câu mở có cho người xem lý do ở lại trong khoảng 3 giây không; lời đọc có giống người đang nói chuyện thật không; người xem có phải chờ lâu mà không có gì mới không; hình có giúp hiểu ý nhanh hơn chỉ nghe không; câu cuối có đọng lại không — thường là khép lại câu hỏi mở đầu (lời dặn, lưu ý an toàn đứng trước nó). Một kịch bản có thể phá một mẹo quen thuộc mà vẫn hay.
+Hình của phim này được có chữ và số tiếng Việt (code vẽ chữ đúng): không góp ý đòi bỏ chữ khỏi hình, không đòi mỗi cảnh chỉ có một vật.
+${reviewerNotes ? `--- Quyết định của Claude, người duyệt cuối (đã có hiệu lực) ---\n${requiredOf(reviewerNotes).slice(0, 4000)}\nKhông góp ý đòi làm ngược các điểm này. Kịch bản đã làm theo chúng là đúng; chỉ góp ý điều khác.\n` : ""}
+Nếu không có mục PHẢI SỬA nào, nói một câu (vẫn được ghi GỢI Ý).
+Dòng cuối cùng phải đúng là AGREE: YES (không còn mục PHẢI SỬA nào, dù còn gợi ý) hoặc AGREE: NO.`;
+}
+
+function styledReviewPrompt(job: VideoJob, film: { name: string; idea?: string }, brief: string, script: Script): string {
+  return `SCRIPT REVIEW: You give the final approval of a Vietnamese explainer script before the channel owner reads it. Gemini wrote it and Muse critiqued it, both from your research brief. The film is drawn entirely in code (animated graphics — no photographs, no footage) in the "${film.name}" style.
+Topic: ${job.topic}
+Required length: ${lengthOf(job)}
+${briefControls(job, "review")}${film.idea ? `--- Visual direction agreed for the film ---\n${film.idea}\n` : ""}--- Your research brief ---
+${brief}
+--- Script (JSON) ---
+${JSON.stringify(script)}
+
+Two tiers. REJECT only for what would make the video wrong or unusable: a claim that does not match the brief (a new fact, uncertainty dropped), something misleading or unsafe, a title that promises more than the video delivers, a "visual" that does not say what is drawn or asks for what code cannot draw (a photograph, a real person, filmed footage), a "visual" that draws another idea than its scene's lines or goes against the agreed visual direction, a "triggerWord" that does not name what the picture shows, a length far from the target, Vietnamese that reads wrong aloud${job.hook && job.hook !== "auto" ? ", an opening that is not the kind the owner chose" : ""}. Words and numbers drawn in the picture are fine, and so is a scene that holds several things.
+Everything else is craft, and a matter of judgement rather than a checklist — does the opening give a reason to stay within about 3 seconds (no greeting), do the lines sound like someone talking, does the pace hold, do the words fit the audience, does the picture make the idea quicker to grasp than the words alone, does the ending stay with the viewer (most often it closes the loop on the opening; cautions and tips come before the last line). A script can break a rule of thumb and still be good: judge the result, not the rule. Craft alone is never a reason to reject.
 When you reject: list the required changes in Vietnamese, numbered, blocking ones only. With either verdict you may add, under "GỢI Ý:", up to 4 craft suggestions the retention editor can take or leave.
 The last line must be exactly VERDICT: APPROVE or VERDICT: REJECT.`;
 }

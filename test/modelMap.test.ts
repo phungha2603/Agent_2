@@ -20,8 +20,8 @@ describe("videoModelMap", () => {
   it("shows the strong model through Antigravity, falling back to the light one", () => {
     const rows = videoModelMap(base);
     expect(row(rows, "Nghiên cứu chủ đề")).toMatchObject({ model: "neon-medium", via: expect.stringContaining("Antigravity"), fallback: expect.stringContaining("flash-lite"), on: true });
-    expect(row(rows, "Viết kịch bản", "AI phối hợp, phim dài tập")).toMatchObject({ model: "neon-medium", via: expect.stringContaining("1 hội thoại mỗi video") });
-    expect(row(rows, "Viết kịch bản", "LumReels, phim phong cách").model).toBe("Mặc định của Claude CLI");
+    expect(row(rows, "Viết kịch bản", "AI phối hợp, phim dài tập, phim phong cách")).toMatchObject({ model: "neon-medium", via: expect.stringContaining("1 hội thoại mỗi video") });
+    expect(row(rows, "Viết kịch bản", "LumReels").model).toBe("Mặc định của Claude CLI");
     expect(row(rows, "SEO: tiêu đề, mô tả, ý chính, hashtag")).toMatchObject({ who: "Gemini", model: "flash-lite" });
   });
 

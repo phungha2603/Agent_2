@@ -18,7 +18,7 @@
       <div class="logo" aria-hidden="true"><span data-ico="arrows"></span></div>
       <div class="brand-text">
         <h1>Luồng nghiệp vụ</h1>
-        <p class="topbar-sub">Từng bước của Công ty AI và Auto Video: ai làm, bạn duyệt ở đâu, bị trả về thì đi đâu</p>
+        <p class="topbar-sub">Từng bước của Công ty AI và Auto Video (kiểu AI phối hợp, kiểu phim phong cách Lemo-Opuscar): ai làm, bạn duyệt ở đâu, bị trả về thì đi đâu</p>
       </div>
     </div>
     <div class="controls">
@@ -30,13 +30,15 @@
     <section class="view flows-view">
       <div class="flows-tabs" role="tablist" aria-label="Chọn luồng">
         <button role="tab" class="flows-tab" data-flow="cong-ty-ai" aria-controls="flows-frame">Công ty AI</button>
-        <button role="tab" class="flows-tab" data-flow="auto-video-kich-ban" aria-controls="flows-frame">Auto Video 1: đến kịch bản</button>
-        <button role="tab" class="flows-tab" data-flow="auto-video-dung-dang" aria-controls="flows-frame">Auto Video 2: đến lúc đăng</button>
-        <button role="tab" class="flows-tab" data-flow="auto-video-sua-lo-ai" aria-controls="flows-frame">Auto Video 3: sửa lộ AI</button>
+        <button role="tab" class="flows-tab" data-flow="auto-video-kich-ban" aria-controls="flows-frame">AI phối hợp 1: đến kịch bản</button>
+        <button role="tab" class="flows-tab" data-flow="auto-video-dung-dang" aria-controls="flows-frame">AI phối hợp 2: đến lúc đăng</button>
+        <button role="tab" class="flows-tab" data-flow="auto-video-sua-lo-ai" aria-controls="flows-frame">AI phối hợp 3: sửa lộ AI</button>
+        <button role="tab" class="flows-tab" data-flow="lemo-opuscar-kich-ban" aria-controls="flows-frame">Lemo-Opuscar 1: đến kịch bản</button>
+        <button role="tab" class="flows-tab" data-flow="lemo-opuscar-dung-dang" aria-controls="flows-frame">Lemo-Opuscar 2: đến lúc đăng</button>
         <a class="flows-open" id="flows-open" target="_blank" rel="noopener">Mở riêng</a>
       </div>
       <iframe id="flows-frame" class="flows-frame" title="Sơ đồ luồng nghiệp vụ" role="tabpanel"></iframe>
-      <p class="muted small flows-note">Vẽ bằng Archify từ mã nguồn (01/12/2026); ba sơ đồ đầu gắn nguồn ở commit 5eb5565, bấm một bước để xem chỗ trong mã. Đổi luồng thì sửa <code>public/flow-diagrams/*.archify.json</code> rồi chạy lại <code>archify finalize</code>.</p>
+      <p class="muted small flows-note">Vẽ bằng Archify từ mã nguồn; bấm một bước để xem chỗ trong mã (commit gắn nguồn ghi trong từng file). Auto Video chia theo kiểu dựng: AI phối hợp và phim phong cách Lemo-Opuscar. Đổi luồng thì sửa <code>public/flow-diagrams/*.archify.json</code> rồi chạy lại <code>archify finalize</code>.</p>
     </section>
   </main>
 

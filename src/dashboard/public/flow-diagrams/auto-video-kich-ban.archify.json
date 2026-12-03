@@ -2,7 +2,7 @@
   "schema_version": 2,
   "diagram_type": "workflow",
   "meta": {
-    "title": "Auto Video (1/3): từ chủ đề đến kịch bản được duyệt",
+    "title": "AI phối hợp (1/3): từ chủ đề đến kịch bản được duyệt",
     "locale": "vi",
     "quality_profile": "showcase",
     "feedback_links": false,
@@ -128,7 +128,7 @@
       "sources": [
         {
           "path": "src/integrations/video/script.ts",
-          "line": 200,
+          "line": 208,
           "label": "fieldResearchPrompt"
         }
       ]
@@ -158,7 +158,7 @@
       "sources": [
         {
           "path": "src/integrations/video/service.ts",
-          "line": 1393,
+          "line": 1276,
           "label": "research"
         }
       ]
@@ -181,12 +181,12 @@
       "sources": [
         {
           "path": "src/integrations/video/collab.ts",
-          "line": 375,
+          "line": 414,
           "label": "scriptDebate"
         },
         {
           "path": "src/integrations/video/script.ts",
-          "line": 344,
+          "line": 358,
           "label": "parseScript"
         }
       ]
@@ -217,7 +217,7 @@
       "sources": [
         {
           "path": "src/integrations/video/service.ts",
-          "line": 1488,
+          "line": 1374,
           "label": "polishScript"
         }
       ]
@@ -232,7 +232,7 @@
       "sources": [
         {
           "path": "src/integrations/video/service.ts",
-          "line": 1122,
+          "line": 1005,
           "label": "decideScript"
         }
       ]
@@ -343,7 +343,8 @@
       "dot": "cyan",
       "title": "Kiểu dựng khác",
       "items": [
-        "LumReels và phim phong cách: Gemini Neon nghiên cứu một lượt, Claude viết kịch bản rồi đánh bóng",
+        "LumReels: Gemini Neon nghiên cứu một lượt, Claude viết kịch bản rồi đánh bóng",
+        "Phim phong cách (Lemo-Opuscar): có sơ đồ riêng — cùng cách nghiên cứu và bàn kịch bản, thêm bước chọn phong cách",
         "Phim dài tập: lời thoại theo nhân vật, không đánh bóng",
         "Không tra cứu được web: Claude viết từ kiến thức sẵn có"
       ]

@@ -1,0 +1,301 @@
+{
+  "schema_version": 2,
+  "diagram_type": "workflow",
+  "meta": {
+    "title": "Phim phong cách Lemo-Opuscar (2/2): từ kịch bản đến lúc đăng",
+    "locale": "vi",
+    "quality_profile": "showcase",
+    "feedback_links": false,
+    "output": ".archify/workflow-lemo-opuscar-dung-dang/lemo-opuscar-dung-dang.html",
+    "repository": {
+      "url": "https://github.com/phungha2603/Agent_2.git",
+      "provider": "github",
+      "link_mode": "local-only",
+      "revision": "c3103b3379460a11588e1a7d195b2c84aea8e2b6"
+    },
+    "translations": {
+      "page.title": "{title}",
+      "legend.title": "Chú thích",
+      "viewer.outline.title": "Danh sách bước",
+      "viewer.motion.live": "Chạy",
+      "viewer.motion.still": "Dừng",
+      "viewer.motion.pause": "Dừng chuyển động",
+      "viewer.motion.resume": "Chạy chuyển động",
+      "viewer.export.button": "Xuất",
+      "viewer.export.menu": "Xuất",
+      "viewer.export.diagram": "Xuất sơ đồ",
+      "viewer.preset.classic": "Cổ điển",
+      "viewer.preset.classic.short": "Cổ điển",
+      "viewer.nav.zoomIn": "Phóng to",
+      "viewer.nav.zoomOut": "Thu nhỏ",
+      "viewer.theme.dark": "Tối",
+      "viewer.theme.light": "Sáng",
+      "diagram.description.workflow": "Sơ đồ luồng nghiệp vụ."
+    },
+    "legend": {
+      "entries": {
+        "external": {
+          "label": "CEO (bạn duyệt)"
+        },
+        "backend": {
+          "label": "Claude"
+        },
+        "cloud": {
+          "label": "Gemini"
+        },
+        "messagebus": {
+          "label": "Muse"
+        },
+        "security": {
+          "label": "Kiểm tra tự động"
+        },
+        "database": {
+          "label": "Chạy trên máy"
+        }
+      }
+    }
+  },
+  "lanes": [
+    {
+      "id": "ceo",
+      "label": "CEO"
+    },
+    {
+      "id": "web",
+      "label": "Gemini (Hydrogen, lượt riêng)"
+    },
+    {
+      "id": "claude",
+      "label": "Claude (Opus)"
+    },
+    {
+      "id": "gemini",
+      "label": "Gemini (Neon, 1 hội thoại/video)"
+    },
+    {
+      "id": "local",
+      "label": "Trên máy"
+    }
+  ],
+  "phases": [
+    {
+      "id": "start",
+      "label": "Đã duyệt",
+      "fromCol": 0,
+      "toCol": 0
+    },
+    {
+      "id": "build",
+      "label": "Giọng và dựng",
+      "fromCol": 1,
+      "toCol": 2
+    },
+    {
+      "id": "check",
+      "label": "Soát bản dựng",
+      "fromCol": 3,
+      "toCol": 4,
+      "variant": "emphasis"
+    },
+    {
+      "id": "publish",
+      "label": "Xuất bản",
+      "fromCol": 5,
+      "toCol": 5
+    }
+  ],
+  "mainPath": [
+    "scriptOk",
+    "voice",
+    "build",
+    "look",
+    "seo",
+    "final"
+  ],
+  "nodes": [
+    {
+      "id": "scriptOk",
+      "lane": "ceo",
+      "col": 0,
+      "type": "external",
+      "label": "Duyệt kịch bản",
+      "sublabel": "đã duyệt ở phần 1",
+      "sources": [
+        {
+          "path": "src/integrations/video/service.ts",
+          "line": 1005,
+          "label": "decideScript"
+        },
+        {
+          "path": "src/integrations/video/service.ts",
+          "line": 1580,
+          "label": "setFilmStyle"
+        }
+      ]
+    },
+    {
+      "id": "voice",
+      "lane": "local",
+      "col": 1,
+      "type": "database",
+      "label": "Giọng đọc VieNeu",
+      "sublabel": "mốc từng chữ + từ khớp hình",
+      "sources": [
+        {
+          "path": "src/integrations/video/service.ts",
+          "line": 1601,
+          "label": "produceStyled"
+        }
+      ]
+    },
+    {
+      "id": "build",
+      "lane": "claude",
+      "col": 2,
+      "type": "backend",
+      "label": "Dựng cả phim bằng code",
+      "sublabel": "hình, nhạc, phụ đề · 30–90 phút",
+      "sources": [
+        {
+          "path": "src/integrations/video/styledFilm.ts",
+          "line": 301,
+          "label": "buildStyledFilm"
+        }
+      ]
+    },
+    {
+      "id": "look",
+      "lane": "web",
+      "col": 3,
+      "type": "security",
+      "label": "Xem khung hình",
+      "sublabel": "Hydrogen medium · chữ, phụ đề, hình khớp lời",
+      "sources": [
+        {
+          "path": "src/integrations/video/service.ts",
+          "line": 1696,
+          "label": "reviewStyledFilm"
+        }
+      ]
+    },
+    {
+      "id": "fix",
+      "lane": "claude",
+      "col": 4,
+      "type": "backend",
+      "label": "Sửa và dựng lại",
+      "sublabel": "được bác ghi chú sai",
+      "sources": [
+        {
+          "path": "src/integrations/video/styledFilm.ts",
+          "line": 388,
+          "label": "fixStyledFilm"
+        }
+      ]
+    },
+    {
+      "id": "seo",
+      "lane": "gemini",
+      "col": 5,
+      "type": "cloud",
+      "label": "SEO",
+      "sublabel": "model nhẹ: tiêu đề, mô tả, ảnh bìa",
+      "sources": [
+        {
+          "path": "src/integrations/video/service.ts",
+          "line": 2209,
+          "label": "seoJob"
+        }
+      ]
+    },
+    {
+      "id": "final",
+      "lane": "ceo",
+      "col": 5,
+      "type": "external",
+      "label": "Xem video, đăng",
+      "sublabel": "đăng · sửa · bỏ",
+      "sources": [
+        {
+          "path": "src/integrations/video/service.ts",
+          "line": 1023,
+          "label": "decideFinal"
+        }
+      ]
+    }
+  ],
+  "edges": [
+    {
+      "from": "scriptOk",
+      "to": "voice",
+      "label": "duyệt",
+      "variant": "emphasis"
+    },
+    {
+      "from": "voice",
+      "to": "build",
+      "variant": "emphasis"
+    },
+    {
+      "from": "build",
+      "to": "look",
+      "variant": "emphasis"
+    },
+    {
+      "from": "look",
+      "to": "fix",
+      "label": "có lỗi",
+      "variant": "default",
+      "role": "branch"
+    },
+    {
+      "from": "fix",
+      "to": "look",
+      "label": "xem lại, tối đa 4 vòng",
+      "variant": "security",
+      "role": "return"
+    },
+    {
+      "from": "look",
+      "to": "seo",
+      "label": "không còn lỗi",
+      "variant": "emphasis"
+    },
+    {
+      "from": "seo",
+      "to": "final",
+      "variant": "emphasis"
+    }
+  ],
+  "cards": [
+    {
+      "dot": "amber",
+      "title": "Bạn quyết định",
+      "items": [
+        "Xem video rồi đăng, yêu cầu sửa hoặc bỏ",
+        "Yêu cầu sửa: quay về viết kịch bản (phần 1); ghi chú của bạn tới cả Claude dựng phim",
+        "Chạy lại sau lỗi: phim đã dựng xong và các vòng soát đã xong không làm lại"
+      ]
+    },
+    {
+      "dot": "cyan",
+      "title": "Soát bản dựng",
+      "items": [
+        "Mỗi cảnh một khung ngay sau từ khớp hình và một khung gần cuối cảnh",
+        "Có lỗi: Claude sửa, dựng lại, Gemini xem lại; dừng khi một lần xem không còn lỗi, tối đa 4 vòng",
+        "Hết 4 vòng: lần sửa cuối chưa được xem lại, các giây có lỗi hiện ở màn xem video",
+        "Gemini không xem được: dùng phim như đã dựng; mất đăng nhập agy: video dừng ở Lỗi",
+        "Không chạy rea-video: phim vẽ bằng code, không có hình AI"
+      ]
+    },
+    {
+      "dot": "emerald",
+      "title": "Claude dựng phim nhận gì",
+      "items": [
+        "Kịch bản đã duyệt, phong cách và hướng hình đã thống nhất",
+        "Giọng đọc đã thu, mốc giây từng chữ, đầu/cuối từng cảnh và giây đọc tới từ khớp hình",
+        "Hướng dẫn của Lemo-Opuscar và STYLE.md của phong cách (đọc từ bản clone trên máy)"
+      ]
+    }
+  ]
+}

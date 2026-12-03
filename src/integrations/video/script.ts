@@ -25,6 +25,13 @@ const LIST_COMMAS = 3;
 export const ONE_SUBJECT_RULE = `- One subject per scene: a scene has one picture, so all its lines are about the same concrete thing (one vehicle, one part, one place). When the narration moves to another thing — from a scooter to an automatic car, from the brake lever to the brake disc — that starts a new scene with its own "visual". The "visual" shows exactly the thing that scene's lines name, never the thing from the scene before.`;
 /** Explainers only (a series has no scene kinds): the one scene that may hold two things. */
 export const COMPARE_EXCEPTION = ` The exception is a scene of kind "compare" or "process": its lines may set two things against each other, because its picture is a diagram or one real frame that holds both (two scooters parked side by side).`;
+/** Instead of the one-subject rule on a film drawn in code: its scenes are animated, so a scene can hold more than one thing. */
+export const ONE_BEAT_RULE = `- One beat per scene: a scene is one animated beat of the film, and its "visual" draws what its lines say, as they say it. When the narration moves on to another idea, that starts a new scene.`;
+/** The Lemo-Opuscar style and agreed look of a styled film (styledFilm.ts); undefined on every other video. */
+export const styledOf = (job: object): { name: string; idea?: string } | undefined => {
+  const j = job as { engine?: string; styled?: { name?: string; idea?: string } };
+  return j.engine === "styled" && j.styled?.name ? { name: j.styled.name, idea: j.styled.idea } : undefined;
+};
 export const ONE_SUBJECT_VI = `mỗi cảnh chỉ nói về một vật cụ thể (một loại xe, một bộ phận, một nơi) và "visual" vẽ đúng vật đó — lời chuyển sang vật khác (từ xe tay ga sang ô tô số tự động) thì phải tách thành cảnh mới có hình riêng`;
 export const COMPARE_EXCEPTION_VI = `; riêng cảnh loại "compare" hoặc "process" được nói về hai vật, vì hình của nó là sơ đồ hoặc một khung có cả hai`;
 
@@ -75,10 +82,11 @@ export function scriptLint(script: Script, target?: { format: VideoFormat; durat
     const text = sc.lines.map((l) => l.text).join(" ");
     const lower = text.toLowerCase();
     // The fields that tie picture to voice, on scripts written with them.
-    if (script.scenes.some((x) => x.shotType)) {
-      if (!sc.shotType) issues.push({ scene: i + 1, text: 'Thiếu "shotType" (video_ai / still / diagram).' });
+    const typed = script.scenes.some((x) => x.shotType);
+    if (typed || script.scenes.some((x) => x.triggerWord)) {
+      if (typed && !sc.shotType) issues.push({ scene: i + 1, text: 'Thiếu "shotType" (video_ai / still / diagram).' });
       if (!sc.triggerWord) issues.push({ scene: i + 1, text: 'Thiếu "triggerWord", hoặc từ đó không có trong lời đọc của cảnh: hình không biết phải khớp vào lúc nào.' });
-      if (!sc.realityAnchor && sc.shotType !== "diagram") issues.push({ scene: i + 1, text: 'Thiếu "realityAnchor": ảnh không có mô tả vật thật để vẽ theo.' });
+      if (typed && !sc.realityAnchor && sc.shotType !== "diagram") issues.push({ scene: i + 1, text: 'Thiếu "realityAnchor": ảnh không có mô tả vật thật để vẽ theo.' });
       if (sc.shotType === "video_ai" && HAND_WORK.test(sc.visual)) issues.push({ scene: i + 1, text: `Cảnh clip AI có bàn tay thao tác ("${sc.visual.match(HAND_WORK)![0]}"): clip sinh ra dễ méo tay và vật — cân nhắc "still" với trạng thái trước hoặc sau.` });
     }
     for (const c of CLICHES) if (lower.includes(c)) issues.push({ scene: i + 1, text: `Cụm sáo rỗng: "${c}".` });
@@ -124,7 +132,7 @@ Rules:
 ${HOOK_RULE}
 ${SPOKEN_RULES}
 ${BREATH_RULE}
-${ONE_SUBJECT_RULE}${script.scenes.some((s) => s.kind) ? COMPARE_EXCEPTION : ""} (Splitting a scene for this is allowed.)
+${styledOf(job) ? ONE_BEAT_RULE : `${ONE_SUBJECT_RULE}${script.scenes.some((s) => s.kind) ? COMPARE_EXCEPTION : ""}`} (Splitting a scene for this is allowed.)
 
 Answer in two parts:
 NOTES: up to 6 Vietnamese bullet points — where viewers would leave and what you changed${reviewerNotes ? ", and one line per reviewer change saying it is done" : ""}.
@@ -251,9 +259,12 @@ export function scriptPrompt(opts: {
 }): string {
   const { job, series, brief } = opts;
   const speakers = series ? `"narrator" or exactly one of: ${series.characters.map((c) => JSON.stringify(c.name)).join(", ")}` : `always "narrator"`;
+  const film = series ? undefined : styledOf(job);
   const visual = series
     ? `an English image prompt for this scene's single frame: setting, which characters (by name), their pose and expression, camera angle, lighting. Do not describe the characters' looks or the art style — those are added automatically.`
-    : `an English note (20–40 words) of what this scene's single picture shows: the subject and what it is doing, where, and the hour when the narration implies one. Only the content, something one real photograph can hold, with no readable text in it — the photographic look is the art director's job later.`;
+    : film
+      ? `an English note (20–40 words) of what this scene's animation draws in the "${film.name}" style: what appears, how it arrives or moves, and any word or number drawn as part of the picture (quoted, in Vietnamese). The film is drawn in code — the shapes, lines, figures and diagrams of that style — so name only what such a style can draw, in line with the agreed visual direction; never a photograph or filmed footage.`
+      : `an English note (20–40 words) of what this scene's single picture shows: the subject and what it is doing, where, and the hour when the narration implies one. Only the content, something one real photograph can hold, with no readable text in it — the photographic look is the art director's job later.`;
   // Explainers label each scene by what its picture does: compare/process scenes can become HyperFrames diagrams.
   // A collab explainer made with clipScenes = "motion" also says how each scene is made and what ties its picture to the voice.
   const made = job as { engine?: string; clipScenes?: string; sceneGraphics?: string };
@@ -271,7 +282,10 @@ ${diagrams ? `  "diagram": drawn by code as motion graphics. For what a camera c
 - triggerWord: the 1–4 words of this scene's lines, copied exactly, that name what the picture shows — the moment picture and voice have to meet. The thing is on screen when they are said, and a still's pointer appears with them.
 - realityAnchor: {"truth": one Vietnamese sentence of what is physically true of the thing this scene shows — its real shape, parts, material, state — taken from the brief's section 6 or its facts, never a figure of speech (a scene whose line is an analogy anchors the real thing the analogy explains or the everyday object it uses, as that object really looks); "setting": where and under what light it is, in Vietnam}. The picture is drawn to the anchor, so "visual" must agree with it.
 - callout: only on a "still" scene, and on most of them — {"what": the one part to point at, 2–8 Vietnamese words naming something the picture visibly shows, "kind": "ring" (an outline around it) | "arrow" (an arrow to a small part, or to one of several alike) | "loupe" (a round magnifier showing a detail too small to see at full frame), "label": at most 3 Vietnamese words written next to it — its name, or a number with its unit the line says; "" for none}. null when the whole picture is the point and nothing in it needs finding.`
-          : ""
+          : film
+            ? `
+- triggerWord: the 1–4 words of this scene's lines, copied exactly, that name what the animation shows — the moment picture and voice have to meet: the builder times the drawing so that thing is on screen when they are said.`
+            : ""
       }`;
   const revision = opts.previousScript
     ? `\n--- Your previous draft (rewrite it; keep what works) ---\n${JSON.stringify(opts.previousScript)}\n--- Owner's revision requests (every one must be done) ---\n${job.feedback.map((f) => `- ${f}`).join("\n")}\n`
@@ -281,14 +295,14 @@ ${diagrams ? `  "diagram": drawn by code as motion graphics. For what a camera c
   return `VIDEO SCRIPT: Write the final script of one ${series ? `episode (episode ${job.episode}) of an original series` : "explainer video"} for a Vietnamese channel on YouTube and Facebook.
 ${series ? `--- Series bible ---\n${bibleText(series)}\n` : ""}--- ${series ? "Episode outline" : "Research brief"} ---
 ${brief}
-${job.notes ? `--- Notes from the owner ---\n${job.notes}\n` : ""}${series ? "" : briefControls(job, "script")}${revision}${opts.extra ? `\n${opts.extra}\n` : ""}
+${job.notes ? `--- Notes from the owner ---\n${job.notes}\n` : ""}${series ? "" : briefControls(job, "script")}${film ? `--- The film (drawn entirely in code, no photographs) ---\nStyle: ${film.name}\n${film.idea ? `Visual direction agreed for it: ${film.idea}\n` : ""}` : ""}${revision}${opts.extra ? `\n${opts.extra}\n` : ""}
 Rules:
 - Length: ${lengthOf(job)}.
 - Every spoken line, title, description, tags, thumbnailText, onScreenText and summary in natural spoken Vietnamese. Only "visual" is in English.
 ${series ? '- The first scene opens on the concrete question or conflict within 3 seconds — no greeting, no "xin chào các bạn".' : `${HOOK_RULE}\n${SPOKEN_RULES}`}
 - speaker: ${speakers}.${series ? "" : " Every claim must come from the research brief; say plainly when something is uncertain."}
 ${BREATH_RULE}
-${ONE_SUBJECT_RULE}${series ? "" : COMPARE_EXCEPTION}
+${film ? ONE_BEAT_RULE : `${ONE_SUBJECT_RULE}${series ? "" : COMPARE_EXCEPTION}`}
 - Each scene: 1–4 lines and one picture. visual: ${visual}${kinds}
 - onScreenText: a small one-line card at the top of the frame, at most 5 words (~28 characters) — a number with its unit or a short key phrase (e.g. "3 nguyên lý chính", "Chênh lệch 40%"), never a repeat of the whole line. Optional: "" on most scenes. A card on every scene looks like a template; give one only where seeing it written helps — a number, a term to remember, the main takeaway.
 - title: at most 70 characters, honest — it must not promise what the video does not deliver.
@@ -297,7 +311,7 @@ ${ONE_SUBJECT_RULE}${series ? "" : COMPARE_EXCEPTION}
 ${series ? '- summary: 2–4 sentences of what happened in this episode, for continuity.\n' : `- music, in English: the mood and 2–3 instruments of an instrumental background bed, at most 20 words (e.g. "curious and light, soft piano, pizzicato strings, gentle pulse"). ${job.musicMood ? `The owner wants this music: "${job.musicMood}" — write exactly that, in English, adding only instruments if none are named.` : "Fit it to the topic and the audience."}\n`}- ${SAFETY}
 
 Answer with exactly one \`\`\`json block and nothing else:
-{"title": "...", "description": "...", "tags": ["..."], "thumbnailText": "...",${series ? ' "summary": "...",' : ' "music": "...",'} "scenes": [{"lines": [{"speaker": "narrator", "text": "..."}],${series ? "" : shotSchema ? ' "kind": "example", "shotType": "still", "triggerWord": "...", "realityAnchor": {"truth": "...", "setting": "..."}, "callout": {"what": "...", "kind": "ring", "label": "..."},' : ' "kind": "concept",'} "visual": "...", "onScreenText": "..."}]}`;
+{"title": "...", "description": "...", "tags": ["..."], "thumbnailText": "...",${series ? ' "summary": "...",' : ' "music": "...",'} "scenes": [{"lines": [{"speaker": "narrator", "text": "..."}],${series ? "" : shotSchema ? ' "kind": "example", "shotType": "still", "triggerWord": "...", "realityAnchor": {"truth": "...", "setting": "..."}, "callout": {"what": "...", "kind": "ring", "label": "..."},' : film ? ' "kind": "concept", "triggerWord": "...",' : ' "kind": "concept",'} "visual": "...", "onScreenText": "..."}]}`;
 }
 
 export function biblePrompt(input: { premise: string; genre: string; style?: string; voices: string[] }): string {
