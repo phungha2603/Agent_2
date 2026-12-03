@@ -11,7 +11,7 @@
       "url": "https://github.com/phungha2603/Agent_2.git",
       "provider": "github",
       "link_mode": "local-only",
-      "revision": "9d6a27c89a26cbeef11469e36600b85023e2bfb9"
+      "revision": "67e86e59a2b52f9890021714f68ac77a982fe659"
     },
     "translations": {
       "page.title": "{title}",
@@ -145,7 +145,7 @@
       "sources": [
         {
           "path": "src/integrations/video/collab.ts",
-          "line": 567,
+          "line": 572,
           "label": "imageRequests"
         }
       ]
@@ -160,7 +160,7 @@
       "sources": [
         {
           "path": "src/integrations/video/service.ts",
-          "line": 2362,
+          "line": 2365,
           "label": "drawPicture"
         },
         {
@@ -188,12 +188,12 @@
       "sources": [
         {
           "path": "src/integrations/video/service.ts",
-          "line": 1804,
+          "line": 1807,
           "label": "checkImages"
         },
         {
           "path": "src/integrations/video/service.ts",
-          "line": 1839,
+          "line": 1842,
           "label": "paintOutText"
         }
       ]
@@ -208,7 +208,7 @@
       "sources": [
         {
           "path": "src/integrations/video/service.ts",
-          "line": 1032,
+          "line": 1035,
           "label": "decideImages"
         }
       ]
@@ -223,7 +223,7 @@
       "sources": [
         {
           "path": "src/integrations/video/collab.ts",
-          "line": 595,
+          "line": 600,
           "label": "motionRequests"
         }
       ]
@@ -238,17 +238,17 @@
       "sources": [
         {
           "path": "src/integrations/video/service.ts",
-          "line": 2620,
+          "line": 2623,
           "label": "animate"
         },
         {
           "path": "src/integrations/video/service.ts",
-          "line": 2835,
+          "line": 2838,
           "label": "wantsClip"
         },
         {
           "path": "src/integrations/video/service.ts",
-          "line": 2920,
+          "line": 2923,
           "label": "clipStart"
         }
       ]
@@ -263,17 +263,17 @@
       "sources": [
         {
           "path": "src/integrations/video/collab.ts",
-          "line": 790,
+          "line": 795,
           "label": "editPlan"
         },
         {
           "path": "src/integrations/video/service.ts",
-          "line": 2821,
+          "line": 2824,
           "label": "keepCallouts"
         },
         {
           "path": "src/integrations/video/service.ts",
-          "line": 2851,
+          "line": 2854,
           "label": "locateMarks"
         }
       ]
@@ -288,7 +288,7 @@
       "sources": [
         {
           "path": "src/integrations/video/service.ts",
-          "line": 1888,
+          "line": 1891,
           "label": "renderNow"
         }
       ]
@@ -303,7 +303,7 @@
       "sources": [
         {
           "path": "src/integrations/video/collab.ts",
-          "line": 825,
+          "line": 830,
           "label": "reviewEdit"
         }
       ]
@@ -318,7 +318,7 @@
       "sources": [
         {
           "path": "src/integrations/video/service.ts",
-          "line": 2187,
+          "line": 2190,
           "label": "seoJob"
         }
       ]
@@ -333,12 +333,12 @@
       "sources": [
         {
           "path": "src/integrations/video/service.ts",
-          "line": 1137,
+          "line": 1140,
           "label": "decideFinal"
         },
         {
           "path": "src/integrations/video/service.ts",
-          "line": 2274,
+          "line": 2277,
           "label": "publishJob"
         }
       ]
@@ -353,7 +353,7 @@
       "sources": [
         {
           "path": "src/integrations/video/service.ts",
-          "line": 2889,
+          "line": 2892,
           "label": "watchClip"
         },
         {
