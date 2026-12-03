@@ -11,7 +11,7 @@
       "url": "https://github.com/phungha2603/Agent_2.git",
       "provider": "github",
       "link_mode": "local-only",
-      "revision": "406a509a8ec6a5373c4b0e0baa47e08c40c564d3"
+      "revision": "c4b2f43f1fa8b01d3264af724a7630872c31a10a"
     },
     "translations": {
       "page.title": "{title}",
@@ -118,7 +118,7 @@
       "col": 0,
       "type": "external",
       "label": "Tạo video",
-      "sublabel": "chọn phong cách hoặc để AI chọn"
+      "sublabel": "chọn phong cách · tự duyệt tuỳ chọn"
     },
     {
       "id": "field",
@@ -130,7 +130,7 @@
       "sources": [
         {
           "path": "src/integrations/video/script.ts",
-          "line": 208,
+          "line": 267,
           "label": "fieldResearchPrompt"
         }
       ]
@@ -168,7 +168,7 @@
       "sources": [
         {
           "path": "src/integrations/video/styledFilm.ts",
-          "line": 181,
+          "line": 250,
           "label": "styleDebate"
         }
       ]
@@ -183,7 +183,7 @@
       "sources": [
         {
           "path": "src/integrations/video/service.ts",
-          "line": 1566,
+          "line": 1637,
           "label": "chooseStyle"
         }
       ]
@@ -198,7 +198,7 @@
       "sources": [
         {
           "path": "src/integrations/video/styledFilm.ts",
-          "line": 143,
+          "line": 192,
           "label": "styleRulingPrompt"
         }
       ]
@@ -258,7 +258,7 @@
       "sources": [
         {
           "path": "src/integrations/video/service.ts",
-          "line": 1374,
+          "line": 1441,
           "label": "polishScript"
         }
       ]
@@ -269,16 +269,16 @@
       "col": 5,
       "type": "external",
       "label": "Duyệt kịch bản",
-      "sublabel": "và phong cách · đổi được",
+      "sublabel": "và phong cách · tự duyệt thì bỏ qua",
       "sources": [
         {
           "path": "src/integrations/video/service.ts",
-          "line": 1005,
+          "line": 1056,
           "label": "decideScript"
         },
         {
           "path": "src/integrations/video/service.ts",
-          "line": 1580,
+          "line": 1651,
           "label": "setFilmStyle"
         }
       ]
@@ -373,6 +373,7 @@
       "title": "Bạn quyết định",
       "items": [
         "Lúc tạo: chọn một phong cách, hoặc để AI chọn (mặc định)",
+        "Tuỳ chọn \"Tự duyệt\": bỏ qua bước này và chạy thẳng tới bước xem video; nếu Claude chưa duyệt hoặc Gemini phải quyết phong cách thì video dừng ở \"Lỗi\" chờ bạn",
         "Duyệt kịch bản: thấy phong cách, hướng hình, lựa chọn thứ hai và hai bên đã cùng ý hay chưa",
         "Đổi phong cách: AI bàn lại hướng hình rồi viết lại phần hình của kịch bản",
         "Duyệt thì sang phần 2 (giọng, dựng, soát)"

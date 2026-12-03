@@ -11,7 +11,7 @@
       "url": "https://github.com/phungha2603/Agent_2.git",
       "provider": "github",
       "link_mode": "local-only",
-      "revision": "406a509a8ec6a5373c4b0e0baa47e08c40c564d3"
+      "revision": "c4b2f43f1fa8b01d3264af724a7630872c31a10a"
     },
     "translations": {
       "page.title": "{title}",
@@ -123,12 +123,12 @@
       "sources": [
         {
           "path": "src/integrations/video/service.ts",
-          "line": 1005,
+          "line": 1056,
           "label": "decideScript"
         },
         {
           "path": "src/integrations/video/service.ts",
-          "line": 1580,
+          "line": 1651,
           "label": "setFilmStyle"
         }
       ]
@@ -143,7 +143,7 @@
       "sources": [
         {
           "path": "src/integrations/video/service.ts",
-          "line": 1601,
+          "line": 1672,
           "label": "produceStyled"
         }
       ]
@@ -158,7 +158,7 @@
       "sources": [
         {
           "path": "src/integrations/video/styledFilm.ts",
-          "line": 301,
+          "line": 370,
           "label": "buildStyledFilm"
         }
       ]
@@ -173,7 +173,7 @@
       "sources": [
         {
           "path": "src/integrations/video/service.ts",
-          "line": 1696,
+          "line": 1767,
           "label": "reviewStyledFilm"
         }
       ]
@@ -188,7 +188,7 @@
       "sources": [
         {
           "path": "src/integrations/video/styledFilm.ts",
-          "line": 388,
+          "line": 457,
           "label": "fixStyledFilm"
         }
       ]
@@ -203,7 +203,7 @@
       "sources": [
         {
           "path": "src/integrations/video/service.ts",
-          "line": 2209,
+          "line": 2280,
           "label": "seoJob"
         }
       ]
@@ -218,7 +218,7 @@
       "sources": [
         {
           "path": "src/integrations/video/service.ts",
-          "line": 1023,
+          "line": 1074,
           "label": "decideFinal"
         }
       ]
@@ -272,6 +272,7 @@
       "dot": "amber",
       "title": "Bạn quyết định",
       "items": [
+        "Phim tạo với \"Tự duyệt\" bỏ qua bước duyệt kịch bản và vào thẳng giọng đọc",
         "Xem video rồi đăng, yêu cầu sửa hoặc bỏ",
         "Yêu cầu sửa: quay về viết kịch bản (phần 1); ghi chú của bạn tới cả Claude dựng phim",
         "Chạy lại sau lỗi: phim đã dựng xong và các vòng soát đã xong không làm lại"
@@ -295,6 +296,14 @@
         "Kịch bản đã duyệt, phong cách và hướng hình đã thống nhất",
         "Giọng đọc đã thu, mốc giây từng chữ, đầu/cuối từng cảnh và giây đọc tới từ khớp hình",
         "Hướng dẫn của Lemo-Opuscar và STYLE.md của phong cách (đọc từ bản clone trên máy)"
+      ]
+    },
+    {
+      "dot": "cyan",
+      "title": "Token Claude",
+      "items": [
+        "Mỗi lượt Claude của phim này được đếm token, cộng theo bước: nghiên cứu, phong cách + kịch bản, dựng phim, sửa theo Gemini",
+        "Hiện ở màn duyệt kịch bản và màn xem video; chỉ tính Claude, không tính Gemini và Muse"
       ]
     }
   ]
