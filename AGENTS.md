@@ -23,7 +23,7 @@ src/
   apply/          ghi file vào dự án
   store/          ghi JSON nguyên tử vào data/ (taskStore, planStore, callLogStore)
   dashboard/      server.ts (API + SSE), slots.ts, notify.ts, telegram.ts, auth.ts
-    public/       giao diện: index.html + app.js (công ty), seo.*, video.*, flows.*, common.js, style.css
+    public/       giao diện: index.html + app.js (công ty), seo.*, video.*, flows.*, github.*, common.js, style.css
       flow-diagrams/   6 sơ đồ luồng Archify (.archify.json + .html)
   integrations/
     contentSeo.ts      tab Auto Content SEO
@@ -60,6 +60,7 @@ docs/             tài liệu chi tiết (xem bên dưới)
 | Auto Video: luồng, kịch bản, hình, âm thanh | `integrations/video/` — xem [docs/auto-video.md](docs/auto-video.md) |
 | Auto Video: vẽ ảnh bằng iPhone, lỗi thiết bị (`DrawerUnavailable`) | `integrations/video/iphoneGemini.ts`, gọi từ `service.ts`; video dừng ở "Lỗi", bấm Chạy lại thì chỉ vẽ ảnh còn thiếu — [docs/auto-video.md](docs/auto-video.md), [docs/operations.md](docs/operations.md) |
 | Sơ đồ luồng ở trang /flows | [docs/flow-diagrams.md](docs/flow-diagrams.md) |
+| Trang /github (Nguồn GitHub): repo đang dùng, mục đích, tiến trình | `dashboard/public/github-sources.json` + `github.html`/`github.js`; thêm hoặc bỏ repo thì sửa cả file này lẫn [docs/external-repos.md](docs/external-repos.md) (`test/githubSources.test.ts` kiểm file mã và việc docs có nhắc repo) |
 
 ## Lệnh
 

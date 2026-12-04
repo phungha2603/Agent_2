@@ -1,0 +1,47 @@
+<!doctype html>
+<html lang="vi">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Nguồn GitHub</title>
+  <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
+  <script>document.documentElement.dataset.theme = localStorage.getItem("dash-theme") || "dark";</script>
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Be+Vietnam+Pro:wght@400;500;600&family=JetBrains+Mono:wght@400;500&display=swap" />
+  <link rel="stylesheet" href="style.css" />
+</head>
+<body>
+  <header class="topbar">
+    <nav id="app-nav" class="app-nav" aria-label="Chuyển trang"></nav>
+    <div class="brand">
+      <div class="logo" aria-hidden="true"><span data-ico="arrows"></span></div>
+      <div class="brand-text">
+        <h1>Nguồn GitHub</h1>
+        <p class="topbar-sub">Các repo bên ngoài hệ thống đang dùng: dùng cho việc gì, ở tiến trình nào, giấy phép, phiên bản và nằm ở đâu trên máy</p>
+      </div>
+    </div>
+    <div class="controls">
+      <button id="theme-btn" class="btn btn-ghost btn-square" title="Đổi giao diện sáng / tối" aria-label="Đổi giao diện sáng / tối">◐</button>
+    </div>
+  </header>
+
+  <main>
+    <section class="view gh-view">
+      <div class="gh-filters">
+        <input id="gh-search" class="gh-search" type="search" placeholder="Tìm theo tên, mục đích, file…" aria-label="Tìm repo" />
+        <div id="gh-areas" class="gh-chips" role="group" aria-label="Lọc theo tab"></div>
+        <div id="gh-process" class="gh-chips" role="group" aria-label="Lọc theo tiến trình"></div>
+      </div>
+      <p id="gh-count" class="muted small"></p>
+      <div id="gh-list" class="gh-list"></div>
+      <h2 class="gh-h2">Đã cân nhắc và không dùng</h2>
+      <ul id="gh-rejected" class="gh-rejected"></ul>
+      <p class="muted small gh-note">Dữ liệu ở <code>public/github-sources.json</code>; cách cài, số đo và dự phòng ở <code>docs/external-repos.md</code>. Thêm hoặc bỏ repo thì sửa cả hai.</p>
+    </section>
+  </main>
+
+  <script src="common.js"></script>
+  <script src="github.js"></script>
+</body>
+</html>

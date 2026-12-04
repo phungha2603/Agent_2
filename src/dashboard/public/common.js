@@ -113,12 +113,13 @@ function applyTheme(theme) {
   if (btn) btn.innerHTML = ico(theme === "light" ? "moon" : "sun");
 }
 
-// ---------- navigation between the three pages ----------
+// ---------- navigation between the pages ----------
 const PAGES = [
   { href: "/", label: "Công ty AI", key: "company" },
   { href: "/seo", label: "Auto Content SEO", key: "seo" },
   { href: "/video", label: "Auto Video", key: "video" },
   { href: "/flows", label: "Luồng nghiệp vụ", key: "flows" },
+  { href: "/github", label: "Nguồn GitHub", key: "github" },
 ];
 function renderAppNav() {
   const nav = $("#app-nav");

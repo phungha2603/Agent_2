@@ -59,6 +59,7 @@ app.use(express.static(path.join(__dirname, "public")));
 app.get("/video", (_req, res) => res.sendFile(path.join(__dirname, "public", "video.html")));
 app.get("/seo", (_req, res) => res.sendFile(path.join(__dirname, "public", "seo.html")));
 app.get("/flows", (_req, res) => res.sendFile(path.join(__dirname, "public", "flows.html")));
+app.get("/github", (_req, res) => res.sendFile(path.join(__dirname, "public", "github.html")));
 
 /** Express 4 doesn't catch rejected promises — without this, one bad request crashes the server. */
 const route = (fn: (req: Request, res: Response) => Promise<unknown>) => (req: Request, res: Response, next: NextFunction) => {

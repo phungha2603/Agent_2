@@ -2,6 +2,8 @@
 
 Tổng quan ở [AGENTS.md](../AGENTS.md); tính năng dùng chúng ở [auto-video.md](auto-video.md).
 
+Trang `/github` ("Nguồn GitHub") của dashboard liệt kê các repo này theo tab và tiến trình, đọc từ `src/dashboard/public/github-sources.json`; cột phiên bản, giấy phép hay nơi cài đổi ở đây thì sửa cả file JSON đó.
+
 ## Repo bên ngoài của tab Auto Video
 
 Tab Auto Video chạy bằng các dự án mã nguồn mở dưới đây, đều cho dùng thương mại và đều chạy trên máy này (trừ dịch vụ web ở cuối). Phiên bản ghi là bản đã kiểm thử ngày 28/11/2026.
