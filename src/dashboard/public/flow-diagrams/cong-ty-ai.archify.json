@@ -11,7 +11,7 @@
       "url": "https://github.com/phungha2603/Agent_2.git",
       "provider": "github",
       "link_mode": "local-only",
-      "revision": "fe00fc9f53010799207fe3df648f88fa9dd35b96"
+      "revision": "fa9449daed63c3380910379d462baf0dd7c6d297"
     },
     "translations": {
       "page.title": "{title}",
@@ -140,7 +140,7 @@
       "sources": [
         {
           "path": "src/orchestrator/planner.ts",
-          "line": 220,
+          "line": 218,
           "label": "prompt PLAN"
         }
       ]
@@ -151,7 +151,7 @@
       "col": 1,
       "type": "cloud",
       "label": "Thẩm định kế hoạch",
-      "sublabel": "Neon qua Antigravity",
+      "sublabel": "Neon high qua Antigravity",
       "sources": [
         {
           "path": "src/orchestrator/planner.ts",
@@ -182,7 +182,7 @@
       "col": 2,
       "type": "cloud",
       "label": "Ý tưởng",
-      "sublabel": "flash-lite, API free",
+      "sublabel": "Neon medium qua Antigravity",
       "sources": [
         {
           "path": "src/orchestrator/pipeline.ts",
@@ -220,7 +220,7 @@
       "col": 3,
       "type": "cloud",
       "label": "Thẩm định architecture",
-      "sublabel": "Neon qua Antigravity",
+      "sublabel": "Neon medium qua Antigravity",
       "sources": [
         {
           "path": "src/orchestrator/pipeline.ts",
@@ -265,7 +265,7 @@
       "col": 5,
       "type": "cloud",
       "label": "Review code",
-      "sublabel": "flash-lite; lỗi thì Claude thay",
+      "sublabel": "Neon medium; lỗi thì Claude thay",
       "sources": [
         {
           "path": "src/orchestrator/pipeline.ts",
@@ -284,7 +284,7 @@
       "sources": [
         {
           "path": "src/orchestrator/pipeline.ts",
-          "line": 868,
+          "line": 871,
           "label": "review_claude"
         }
       ]
@@ -299,7 +299,7 @@
       "sources": [
         {
           "path": "src/orchestrator/pipeline.ts",
-          "line": 889,
+          "line": 892,
           "label": "resolveCheckpoint"
         }
       ]
@@ -417,8 +417,8 @@
       "dot": "cyan",
       "title": "Model",
       "items": [
-        "Gemini mạnh (Neon) qua Antigravity: thẩm định kế hoạch + architecture",
-        "Gemini nhẹ (flash-lite, API free): ý tưởng, review code, nén ngữ cảnh cho Claude",
+        "Gemini mạnh (Neon) qua Antigravity: ý tưởng, thẩm định architecture, review code (task không có ảnh) ở mức medium; thẩm định kế hoạch ở mức high",
+        "Gemini nhẹ (flash-lite, API free): nén ngữ cảnh cho Claude, review code có ảnh tham chiếu/screenshot",
         "Sửa hoặc build hỏng quá số lần cho phép: task dừng, báo bạn; bấm Thử lại thì task hết vòng thẩm định architecture quay về thiết kế, task khác quay về viết code"
       ]
     }
