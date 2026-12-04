@@ -83,6 +83,9 @@ export function createMockAgent(role: RoleName): Agent {
         if (prompt.startsWith("PLAN:")) {
           return { role, content: JSON.stringify(MOCK_PLAN) };
         }
+        if (prompt.startsWith("LESSON:")) {
+          return { role, content: "Khi nộp bài, đính kèm kết quả chạy kiểm tra thật và đối chiếu từng tiêu chí nghiệm thu." };
+        }
         if (prompt.startsWith("REBALANCE:")) {
           return { role, content: JSON.stringify(mockRebalance(prompt)) };
         }

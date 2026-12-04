@@ -20,6 +20,40 @@ export interface Lesson {
   createdAt: string;
   decidedAt?: string;
   source?: { taskId: string; title: string };
+  /** The raw feedback the proposal was written from, kept when `text` is an AI summary of it. */
+  original?: string;
+}
+
+/** Turns a task's raw review feedback into one short general rule; returns undefined when it cannot. */
+export type LessonSummarizer = (prompt: string, task: TaskRecord) => Promise<string | undefined>;
+
+const MAX_SUMMARY_CHARS = 600;
+const FEEDBACK_CHARS_FOR_SUMMARY = 700;
+
+/** Starts with "LESSON:" so the mock agent can recognise the call (like REVIEW:/PLAN:). */
+export function buildLessonPrompt(task: TaskRecord): string {
+  const log = task.feedbackLog ?? [];
+  const lines = log.slice(-3).map((f) => `- [${f.by}] ${f.text.replace(/\s+/g, " ").slice(0, FEEDBACK_CHARS_FOR_SUMMARY)}`);
+  return [
+    "LESSON: Viết một bài học cho nhân sự AI từ phản hồi bên dưới.",
+    `Task «${task.context.title}» phải sửa ${log.length} lần trước khi được duyệt. Phản hồi gần nhất (có thể bằng tiếng Anh, có thể bị cắt):`,
+    ...lines,
+    "",
+    "Yêu cầu: trả lời BẰNG TIẾNG VIỆT, đúng 1–2 câu, là một QUY TẮC CHUNG áp dụng được cho các task sau",
+    "(không kể lại task này, không nhắc tên file hay tên task). Bắt đầu bằng động từ hoặc \"Khi …\".",
+    "Không dùng markdown, không tiêu đề, không giải thích thêm. Chỉ trả về nội dung bài học.",
+  ].join("\n");
+}
+
+/** Plain one-line text out of a model reply: no code fences, bullets or bold markers. */
+export function cleanSummary(reply: string): string {
+  return reply
+    .replace(/```[a-z]*\n?/gi, "")
+    .replace(/\*\*|__/g, "")
+    .replace(/^\s*(?:[-*•]|\d+[.)]|bài học:)\s*/gim, "")
+    .replace(/\s+/g, " ")
+    .trim()
+    .slice(0, MAX_SUMMARY_CHARS);
 }
 
 /** Lessons per role carried into prompts (most recent first), so guidance stays short. */
@@ -112,18 +146,32 @@ export function decideLesson(id: string, decision: "accept" | "dismiss" | "remov
  * away from them — pending until the CEO turns it into a general rule.
  * Nothing is proposed for a task that went through cleanly.
  */
-export async function proposeLessonFrom(task: TaskRecord): Promise<Lesson | undefined> {
+export async function proposeLessonFrom(task: TaskRecord, summarize?: LessonSummarizer): Promise<Lesson | undefined> {
   const log = task.feedbackLog ?? [];
   if (!task.slotId || !log.length) return undefined;
   const rounds = log.length;
   const lines = log.slice(-3).map((f) => `- [${f.by}] ${f.text.replace(/\s+/g, " ").slice(0, 360)}`);
-  const text = `Task «${task.context.title}» phải sửa ${rounds} lần trước khi được duyệt. Phản hồi chính:\n${lines.join("\n")}`.slice(0, MAX_CANDIDATE_CHARS);
+  const raw = `Task «${task.context.title}» phải sửa ${rounds} lần trước khi được duyệt. Phản hồi chính:\n${lines.join("\n")}`.slice(0, MAX_CANDIDATE_CHARS);
+  let text = raw;
+  let summarized = false;
+  // Skip the AI call when this task already has a pending proposal; the locked check below is still the real guard.
+  if (summarize && !(await loadLessons()).some((l) => l.source?.taskId === task.id && l.status === "pending")) {
+    try {
+      const rule = cleanSummary((await summarize(buildLessonPrompt(task), task)) ?? "");
+      if (rule.length >= 15) {
+        text = rule;
+        summarized = true;
+      }
+    } catch {
+      // The raw feedback is still a usable proposal.
+    }
+  }
   const slotId = task.slotId;
   const now = new Date().toISOString();
   // The duplicate check lives inside the locked update: two shipments of one task at once would both pass it outside.
   return update((lessons) => {
     if (lessons.some((l) => l.source?.taskId === task.id && l.status === "pending")) return undefined;
-    const lesson: Lesson = { id: randomUUID(), slotId, text, status: "pending", createdAt: now, source: { taskId: task.id, title: task.context.title } };
+    const lesson: Lesson = { id: randomUUID(), slotId, text, status: "pending", createdAt: now, source: { taskId: task.id, title: task.context.title }, ...(summarized ? { original: raw } : {}) };
     lessons.push(lesson);
     return lesson;
   });

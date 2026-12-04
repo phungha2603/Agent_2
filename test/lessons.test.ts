@@ -49,4 +49,30 @@ describe("lessons", () => {
     await l.addLesson("AG-03", "new one");
     expect((await l.loadLessons()).map((x) => x.text)).toEqual(["new one"]);
   });
+
+  it("uses the AI summary as the proposal and keeps the raw feedback", async () => {
+    const l = await lessons();
+    const summarize = vi.fn(async () => "**Khi nộp bài**, luôn đính kèm kết quả chạy test thật.");
+    const lesson = await l.proposeLessonFrom(shippedTask("t2"), summarize);
+    expect(summarize.mock.calls[0][0]).toMatch(/^LESSON:/);
+    expect(lesson?.text).toBe("Khi nộp bài, luôn đính kèm kết quả chạy test thật.");
+    expect(lesson?.original).toMatch(/phải sửa 1 lần/);
+  });
+
+  it("falls back to the raw feedback when the summary fails or is empty", async () => {
+    const l = await lessons();
+    const failed = await l.proposeLessonFrom(shippedTask("t3"), async () => { throw new Error("quota"); });
+    expect(failed?.text).toMatch(/phải sửa 1 lần/);
+    expect(failed?.original).toBeUndefined();
+    const empty = await l.proposeLessonFrom(shippedTask("t4"), async () => "  ");
+    expect(empty?.text).toMatch(/phải sửa 1 lần/);
+  });
+
+  it("does not call the summarizer again for a task that already has a pending lesson", async () => {
+    const l = await lessons();
+    const summarize = vi.fn(async () => "Khi nộp bài, luôn đính kèm kết quả chạy test thật.");
+    await l.proposeLessonFrom(shippedTask("t5"), summarize);
+    expect(await l.proposeLessonFrom(shippedTask("t5"), summarize)).toBeUndefined();
+    expect(summarize).toHaveBeenCalledTimes(1);
+  });
 });

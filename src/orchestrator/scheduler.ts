@@ -606,7 +606,10 @@ export class Company extends EventEmitter {
     if (finalCheckpoint) await this.recordInGit(task, act === "approve");
     if (finalCheckpoint && act === "approve" && task.stage === "done") {
       // A task that needed corrections leaves its role a lesson for the CEO to review.
-      void proposeLessonFrom(task)
+      void proposeLessonFrom(task, async (prompt, t) => {
+        const res = await this.agents.claude.send(prompt, { title: t.context.title }, { taskId: `lesson:${t.id}`, model: this.settings.planModel });
+        return res.content;
+      })
         .then((l) => l && this.emit("lessons"))
         .catch(() => {});
     }
