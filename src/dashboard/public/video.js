@@ -717,7 +717,6 @@ function filmStyleBlock(job) {
 }
 
 const VID_USAGE_STEP = { researching: "Nghiên cứu", writing: "Phong cách + kịch bản", producing: "Giọng + dựng (khác)", film: "Dựng phim", fix: "Sửa theo Gemini", seo: "SEO" };
-const fmtTok = (n) => (n >= 1e6 ? `${(n / 1e6).toFixed(2)}M` : n >= 1e3 ? `${(n / 1e3).toFixed(1)}k` : String(n));
 
 /** What Claude spent on a styled film, by step. Claude only: Gemini and Muse are not counted. */
 function usageBlock(job) {
