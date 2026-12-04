@@ -38,6 +38,7 @@ docs/             tài liệu chi tiết (xem bên dưới)
 
 ## Đọc gì trước
 
+0. `PLAN.md` — việc đang chờ (ngắn). Đọc đầu phiên; chỉ mở file chi tiết nó trỏ tới khi việc liên quan. Khi có việc mới được nhắc tới mà chưa làm, hoặc một việc đổi trạng thái, cập nhật `PLAN.md` (cách làm ghi trong file).
 1. `src/types.ts` — kiểu dùng chung.
 2. `src/org/roles.ts` — 16 vị trí và cổng duyệt.
 3. `src/orchestrator/pipeline.ts` — một task đi qua các bước nào, prompt ở `PROMPTS`.

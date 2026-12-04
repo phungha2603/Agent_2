@@ -62,6 +62,8 @@ export interface SendOptions {
   tier?: "strong";
   /** Gemini strong calls: another Antigravity model for this call only (e.g. GEMINI_MODEL_PLAN_REVIEW); unset = GEMINI_MODEL_STRONG. Separate from `model`, which may be a Claude model. */
   strongModel?: string;
+  /** Gemini strong calls: "throw" = a used-up agy quota fails the call (the company asks the CEO) instead of answering with the light model. */
+  strongQuota?: "throw";
   /** Muse pool: keep this chat on the accounts set aside for talking (those that cannot make videos), leaving the clip accounts' browsers closed. */
   talkOnly?: boolean;
   /** Claude CLI: report the tokens this call used in `AgentResponse.usage` (only styled films ask). */

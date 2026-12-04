@@ -291,6 +291,47 @@ function renderComposer() {
   requestAnimationFrame(() => $("#composer").classList.remove("no-anim"));
 }
 
+// ---------- agy (strong Gemini) out of quota: the CEO picks how its steps go on ----------
+const AGY_CHOICE_LABEL = { claude: "Claude Sonnet 5.5", light: "Gemini nhẹ", wait: "chờ tới lúc reset" };
+
+function agyLeft(q) {
+  if (!q?.resetAt) return null;
+  const s = Math.max(0, Math.round((new Date(q.resetAt).getTime() - Date.now()) / 1000));
+  const pad = (n) => String(n).padStart(2, "0");
+  return `${pad(Math.floor(s / 3600))}:${pad(Math.floor((s % 3600) / 60))}:${pad(s % 60)}`;
+}
+
+function renderAgyBanner() {
+  const el = $("#agy-banner");
+  const q = state.agyQuota;
+  if (!q) {
+    el.hidden = true;
+    el.innerHTML = "";
+    return;
+  }
+  el.hidden = false;
+  const left = agyLeft(q);
+  const at = q.resetAt ? new Date(q.resetAt).toLocaleTimeString("vi-VN", { hour: "2-digit", minute: "2-digit" }) : "";
+  const choice = (c, label, cls, title) =>
+    `<button class="btn ${q.choice === c ? "btn-primary" : cls}" data-action="agy-choice" data-choice="${c}" title="${esc(title)}" ${q.choice === c ? 'aria-pressed="true"' : ""}>${label}</button>`;
+  el.innerHTML = `
+    <div class="agy-main">
+      <div class="agy-title">Gemini (agy) đã hết hạn mức</div>
+      <div class="agy-when">${left ? `Reset sau <b class="agy-count">${left}</b> (lúc ${esc(at)})` : "agy không báo giờ reset: sau 30 phút hệ thống thử lại agy."}</div>
+      <div class="agy-state muted small">${q.choice ? `Đang chạy: các bước của agy dùng <b>${esc(AGY_CHOICE_LABEL[q.choice])}</b>. Đổi được bất cứ lúc nào; tới giờ reset sẽ tự quay lại agy.` : "Các bước cần agy (ý tưởng, thẩm định architecture, review code, thẩm định kế hoạch) đang chờ bạn chọn. Việc khác vẫn chạy."}</div>
+    </div>
+    <div class="agy-actions">
+      ${choice("claude", "Chuyển sang Claude Sonnet 5.5", "btn-soft", "Claude Sonnet 5.5 trả lời thay, không công cụ. Tốn hạn mức Claude; Claude sẽ tự thẩm định architecture do chính Claude viết.")}
+      ${choice("light", "Dùng Gemini nhẹ", "btn-soft", "Gemini nhẹ qua API key trả lời thay (cách cũ khi agy lỗi).")}
+      ${choice("wait", "Chờ reset", "btn-ghost", "Các bước cần agy đứng yên tới giờ reset rồi tự chạy tiếp.")}
+    </div>`;
+}
+
+async function loadAgyQuota() {
+  state.agyQuota = await fetch("/api/agy-quota").then((r) => r.json()).catch(() => state.agyQuota);
+  renderAgyBanner();
+}
+
 function renderDoneBanner() {
   const el = $("#done-banner");
   const plan = state.plan;
@@ -2008,6 +2049,13 @@ document.addEventListener("click", async (e) => {
     case "banner-dismiss":
       localStorage.setItem("dash-banner-dismissed", ds.plan);
       return renderDoneBanner();
+    case "agy-choice":
+      return void post("/api/agy-quota/decision", { choice: ds.choice }).then((r) => {
+        if (!r) return loadAgyQuota();
+        state.agyQuota = r;
+        renderAgyBanner();
+        toast(`Các bước của agy: ${AGY_CHOICE_LABEL[ds.choice]}.`);
+      });
   }
   btn.disabled = true;
   try {
@@ -2473,6 +2521,7 @@ function applyStatus(data) {
 }
 
 async function loadStatus() {
+  loadAgyQuota();
   applyStatus(await fetch("/api/status").then((r) => r.json()));
 }
 
@@ -2541,6 +2590,12 @@ function connect() {
       toast(next.moves.length ? `Sếp đề xuất ${next.moves.length} thay đổi: chọn và bấm Áp dụng.` : "Sếp thấy phân bổ hiện tại ổn.");
     }
   });
+  es.addEventListener("agyQuota", (e) => {
+    const was = state.agyQuota;
+    state.agyQuota = JSON.parse(e.data);
+    renderAgyBanner();
+    if (was && !state.agyQuota) toast("Hạn mức agy đã reset: các bước của Gemini quay lại agy.");
+  });
   es.addEventListener("control", (e) => {
     state.control = JSON.parse(e.data);
     renderTelemetry();
@@ -2571,6 +2626,8 @@ setInterval(() => {
   for (const el of document.querySelectorAll(".elapsed[data-since]")) el.textContent = elapsed(el.dataset.since);
   const clock = $(".run-clock");
   if (clock && !clock.dataset.end) clock.textContent = fmtDur(Date.now() - new Date(clock.dataset.start).getTime());
+  const agyCount = $(".agy-count");
+  if (agyCount) agyCount.textContent = agyLeft(state.agyQuota);
 }, 1000);
 setInterval(() => state.view === "timeline" && renderTimeline(), 5000);
 window.addEventListener("resize", scheduleEdges);

@@ -20,6 +20,7 @@ import {
 import { buildHandoff, reachedHandoffPoint, type HandoffPoint } from "./handoff.js";
 import { execFile } from "node:child_process";
 import { hhmm as clockTime, quotaResumeAt } from "./quota.js";
+import { AGY_CHOICES, AgyQuotaGate, type AgyChoice, type AgyQuotaState } from "./agyQuota.js";
 import { formatSurvey, surveyProject } from "../verify/survey.js";
 import { commitTaskFiles, discardTaskFiles, ensureProjectRepo, isGitRepo, type GithubOps } from "../verify/gitProject.js";
 import type { Notifier } from "../dashboard/notify.js";
@@ -314,6 +315,8 @@ function directiveApplies(d: Directive, task: TaskRecord, activePlanId: string |
 
 export class Company extends EventEmitter {
   readonly engines: Record<EngineName, Semaphore>;
+  /** agy's quota ran out: asks the CEO how the strong Gemini calls go on (events "agyQuota", "agyQuotaExhausted"). */
+  private readonly agyGate: AgyQuotaGate;
   private readonly agents: Agents;
   private readonly rawAgents: Agents;
   private readonly pipeline: PipelineConfig;
@@ -367,15 +370,34 @@ export class Company extends EventEmitter {
       onEnd: (id: string, engine: EngineName) => this.popActivity(id, engine),
       onCall: (rec: CallRecord) => this.recordCall(rec),
     };
+    const claude = limitAgent(opts.agents.claude, this.engines.claude, "claude", hooks);
+    this.agyGate = new AgyQuotaGate();
+    this.agyGate.on("change", (s: AgyQuotaState | null) => this.emit("agyQuota", s));
+    this.agyGate.on("exhausted", (s: AgyQuotaState) => this.emit("agyQuotaExhausted", s));
     this.agents = {
-      claude: limitAgent(opts.agents.claude, this.engines.claude, "claude", hooks),
-      gemini: limitAgent(opts.agents.gemini, this.engines.gemini, "gemini", hooks),
+      claude,
+      // Outside the engine limits: a call waiting for the CEO's answer holds no Gemini slot, and one switched to Claude queues for Claude.
+      gemini: this.agyGate.wrap(limitAgent(opts.agents.gemini, this.engines.gemini, "gemini", hooks), claude),
       muse: limitAgent(opts.agents.muse, this.engines.muse, "muse", hooks),
     };
   }
 
+  agyQuotaSnapshot(): AgyQuotaState | null {
+    return this.agyGate.snapshot();
+  }
+
+  async decideAgyQuota(choice: string): Promise<AgyQuotaState> {
+    if (!AGY_CHOICES.includes(choice as AgyChoice)) throw new UserError(`Lựa chọn không hợp lệ: ${choice}`);
+    try {
+      return await this.agyGate.decide(choice as AgyChoice);
+    } catch (err) {
+      throw new UserError((err as Error).message);
+    }
+  }
+
   async init(): Promise<void> {
     this.state = await loadDashboardState();
+    await this.agyGate.init();
     const plan = await this.activePlan();
     if (plan?.status === "drafting") {
       // The process that was generating it is gone.

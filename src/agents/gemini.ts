@@ -86,6 +86,7 @@ export function createGeminiAgent(opts: { apiKeys: string[]; model?: string; str
           return { role: "gemini", content: text, verdict: verdictFor(prompt, text) };
         } catch (err) {
           if (sendOpts?.signal?.aborted || (opts.stopWhenSignedOut && (err as Error).name === "AntigravitySignedOut")) throw err;
+          if (sendOpts?.strongQuota === "throw" && (err as Error).name === "AntigravityQuotaExhausted") throw err;
           console.warn(`Gemini ${strong.model} unavailable (${(err as Error).message}); answering with ${model}.`);
           onChunk?.(`\n…(${strong.model} unavailable, switching to ${model})…\n`);
         }

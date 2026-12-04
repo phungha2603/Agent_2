@@ -28,6 +28,34 @@ export class AntigravitySignedOut extends Error {
   }
 }
 
+/** agy's model quota is used up. `resetInMs`: what agy says is left until it resets ("resets in 2h14m"), when it says so. */
+export class AntigravityQuotaExhausted extends Error {
+  constructor(
+    detail: string,
+    readonly resetInMs?: number,
+  ) {
+    super(`Antigravity (agy) đã hết hạn mức: ${detail}`);
+    this.name = "AntigravityQuotaExhausted";
+  }
+}
+
+const UNIT_MS: Record<string, number> = { d: 86_400_000, h: 3_600_000, m: 60_000, s: 1000 };
+
+/**
+ * Reads a quota-exhausted failure out of agy's output: undefined for any other
+ * failure; otherwise the time left until the reset, when the text names one
+ * ("resets in 2h14m", "reset sau 3h 5m"). Nothing else about the quota is read.
+ */
+export function agyQuotaFailure(text: string): { resetInMs?: number } | undefined {
+  if (!/RESOURCE_EXHAUSTED|quota|rate.?limit|\b429\b|out of credits|resets?\s+(?:in|sau)\b/i.test(text)) return undefined;
+  const m = text.match(/resets?\s+(?:in|sau)\s+((?:\d+\s*[dhms][a-z]*[\s,]*)+)/i);
+  if (!m) return {};
+  let ms = 0;
+  // [a-z]* rather than \w*: in "2h14m" the unit "h" must not swallow the "14".
+  for (const [, n, unit] of m[1].matchAll(/(\d+)\s*([dhms])[a-z]*/gi)) ms += Number(n) * UNIT_MS[unit.toLowerCase()];
+  return ms > 0 ? { resetInMs: ms } : {};
+}
+
 // At the start of a line: the JSON result is one line starting with "{", so a reply that quotes these words does not match.
 const SIGNED_OUT = /^\s*Authentication required\. Please visit/m;
 /** After a sign-out is seen, calls fail at once for this long instead of each starting an OAuth prompt that nobody answers. */
@@ -308,7 +336,10 @@ export function createAntigravityRunner(opts: {
       const result = parsePrintResult(proc.stdout);
       if (!result || result.status !== "SUCCESS" || typeof result.response !== "string") {
         if (result?.conversation_id && !conversationId) await clean(result.conversation_id);
-        throw new Error(`agy failed (exit ${proc.code}, status ${result?.status ?? "none"}): ${(proc.stderr || proc.stdout).trim().slice(0, 300)}`);
+        const output = (proc.stderr || proc.stdout).trim();
+        const quota = agyQuotaFailure(`${proc.stderr}\n${proc.stdout}`);
+        if (quota) throw new AntigravityQuotaExhausted(output.slice(0, 300), quota.resetInMs);
+        throw new Error(`agy failed (exit ${proc.code}, status ${result?.status ?? "none"}): ${output.slice(0, 300)}`);
       }
       if (!command && !servedModel(await readFile(logFile, "utf8").catch(() => ""), model)) {
         if (result.conversation_id && !conversationId) await clean(result.conversation_id);
@@ -374,7 +405,7 @@ export function createAntigravityRunner(opts: {
         s = { ...s, ...totalsOf(c), compactions: s.compactions + 1 };
         log(`Antigravity: compacted ${key} (${s.contextTokens} tokens of context).`);
       } catch (err) {
-        if (signal?.aborted || err instanceof AntigravitySignedOut) throw err;
+        if (signal?.aborted || err instanceof AntigravitySignedOut || err instanceof AntigravityQuotaExhausted) throw err;
         log(`Antigravity: /compact failed for ${key} (${(err as Error).message.slice(0, 160)}); continuing.`);
       }
     }
@@ -382,7 +413,7 @@ export function createAntigravityRunner(opts: {
     try {
       r = await call(prompt, s?.conversationId, signal);
     } catch (err) {
-      if (!s || signal?.aborted || err instanceof AntigravitySignedOut) throw err;
+      if (!s || signal?.aborted || err instanceof AntigravitySignedOut || err instanceof AntigravityQuotaExhausted) throw err;
       // The conversation may be gone (deleted in the app): start this session over once.
       log(`Antigravity: ${key} could not continue (${(err as Error).message.slice(0, 160)}); starting a new conversation.`);
       await forget(key);

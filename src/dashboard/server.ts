@@ -209,6 +209,17 @@ company.on("rebalance", debounced(SLOT_DEBOUNCE_MS, () => broadcast("rebalance",
 company.on("live", (chunk) => broadcast("live", chunk));
 company.on("call", (c) => broadcast("call", c));
 company.on("lessons", debounced(SLOT_DEBOUNCE_MS, async () => broadcast("lessons", await company.lessonsSummary())));
+company.on("agyQuota", (s) => broadcast("agyQuota", s));
+company.on("agyQuotaExhausted", (s: { resetAt?: string }) => {
+  const mins = s.resetAt ? Math.max(0, Math.ceil((Date.parse(s.resetAt) - Date.now()) / 60_000)) : undefined;
+  const when =
+    mins !== undefined
+      ? `Hạn mức reset sau ${Math.floor(mins / 60)}h${String(mins % 60).padStart(2, "0")}m (lúc ${new Date(s.resetAt!).toLocaleTimeString("vi-VN", { hour: "2-digit", minute: "2-digit" })}).`
+      : "agy không báo giờ reset.";
+  const ask = "Chọn trên dashboard: chuyển sang Claude Sonnet 5.5, dùng Gemini nhẹ, hoặc chờ reset. Các bước cần agy đang chờ bạn.";
+  notifier?.("Công ty AI · Gemini (agy) hết hạn mức", when);
+  phone?.("Công ty AI · Gemini (agy) hết hạn mức", `${when}\n${ask}`, "/");
+});
 contentSeo?.on("change", debounced(300, () => broadcast("contentseo", contentSeo.snapshot())));
 video.on("change", debounced(300, () => broadcast("video", video.snapshot())));
 video.on("finished", (job) => {
@@ -301,6 +312,8 @@ app.post("/api/rebalance/:id/apply", route(async (req, res) => {
 }));
 app.post("/api/rebalance/dismiss", route(async (_req, res) => ok(res, company.dismissRebalance())));
 
+app.get("/api/agy-quota", (_req, res) => res.json(company.agyQuotaSnapshot()));
+app.post("/api/agy-quota/decision", route(async (req, res) => ok(res, await company.decideAgyQuota(String(req.body?.choice ?? "")))));
 app.post("/api/control/pause", route(async (_req, res) => ok(res, await company.pause())));
 app.post("/api/control/resume", route(async (_req, res) => ok(res, await company.resume())));
 app.post("/api/control/stop", route(async (_req, res) => ok(res, await company.stop())));
