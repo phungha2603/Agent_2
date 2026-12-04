@@ -1,12 +1,14 @@
 import { execFile } from "node:child_process";
 
 /** Tells the CEO something needs them (or finished) while they're not looking at the dashboard. */
-export type Notifier = (title: string, body: string) => void;
+/** `path` is the page the message is about (a deep link for the phone); the desktop notifier ignores it. */
+export type Notifier = (title: string, body: string, path?: string) => void;
 
 const BATCH_MS = 4000;
 
-function escapeAppleScript(s: string): string {
-  return s.replace(/\\/g, "\\\\").replace(/"/g, '\\"').replace(/\s+/g, " ").slice(0, 240);
+/** Control characters (NUL included) make execFile throw; the text goes through argv, never into script source. */
+function clean(s: string): string {
+  return s.replace(/[\u0000-\u001f\u007f]+/g, " ").replace(/\s+/g, " ").trim().slice(0, 240);
 }
 
 /**
@@ -22,10 +24,17 @@ export function createMacNotifier(opts: { platform?: string; env?: NodeJS.Proces
   const show =
     opts.show ??
     ((title: string, body: string) => {
-      const script = `display notification "${escapeAppleScript(body)}" with title "${escapeAppleScript(title)}" sound name "Glass"`;
-      execFile("osascript", ["-e", script], () => {
-        /* a failed notification must never affect the run */
-      });
+      try {
+        execFile(
+          "osascript",
+          ["-e", "on run argv", "-e", 'display notification (item 1 of argv) with title (item 2 of argv) sound name "Glass"', "-e", "end run", "--", clean(body), clean(title)],
+          () => {
+            /* a failed notification must never affect the run */
+          },
+        );
+      } catch {
+        /* same: never let a notification crash the server */
+      }
     });
   let pending: { title: string; body: string }[] = [];
   let timer: NodeJS.Timeout | null = null;
@@ -33,8 +42,12 @@ export function createMacNotifier(opts: { platform?: string; env?: NodeJS.Proces
     timer = null;
     const batch = pending;
     pending = [];
-    if (batch.length === 1) show(`AI Company · ${batch[0].title}`, batch[0].body);
-    else if (batch.length > 1) show(`AI Company · ${batch.length} cập nhật`, batch.map((e) => `${e.title}: ${e.body}`).join(" · "));
+    try {
+      if (batch.length === 1) show(`Công ty AI · ${batch[0].title}`, batch[0].body);
+      else if (batch.length > 1) show(`Công ty AI · ${batch.length} cập nhật`, batch.map((e) => `${e.title}: ${e.body}`).join(" · "));
+    } catch {
+      /* a timer callback must never throw */
+    }
   };
   return (title, body) => {
     pending.push({ title, body });

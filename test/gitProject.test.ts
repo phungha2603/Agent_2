@@ -1,5 +1,5 @@
 import { execFileSync } from "node:child_process";
-import { existsSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { describe, expect, it } from "vitest";
@@ -56,5 +56,44 @@ describe("ensureProjectRepo", () => {
     expect(files).toMatch(/app\.py/);
     expect(files).toMatch(/\.gitignore/);
     expect(await ensureProjectRepo(dir)).toBeUndefined();
+  });
+});
+
+describe("path hygiene and nested repos", () => {
+  it("restores a tracked file given as ./path instead of deleting it", async () => {
+    const dir = repo();
+    writeFileSync(path.join(dir, "keep.txt"), "edited\n");
+    const res = await discardTaskFiles(dir, ["./keep.txt"]);
+    expect(res.restored).toEqual(["keep.txt"]);
+    expect(readFileSync(path.join(dir, "keep.txt"), "utf8")).toBe("approved\n");
+    await expect(discardTaskFiles(dir, ["../outside.txt"])).rejects.toThrow(/outside/);
+  });
+
+  it("gives a folder inside a parent repo its own repository", async () => {
+    const parent = repo();
+    const sub = path.join(parent, "child");
+    mkdirSync(sub);
+    writeFileSync(path.join(sub, "a.txt"), "x\n");
+    expect(await isGitRepo(sub)).toBe(false);
+    expect((await ensureProjectRepo(sub))?.commit).toBeTruthy();
+    expect(existsSync(path.join(sub, ".git"))).toBe(true);
+    expect(await isGitRepo(sub)).toBe(true);
+  });
+});
+
+describe("deleted files", () => {
+  it("commits a deletion and can undo an uncommitted one", async () => {
+    const { mkdtempSync, writeFileSync, existsSync, rmSync } = await import("node:fs");
+    const { tmpdir } = await import("node:os");
+    const nodePath = await import("node:path");
+    const { ensureProjectRepo, commitTaskFiles, discardTaskFiles } = await import("../src/verify/gitProject.js");
+    const dir = mkdtempSync(nodePath.join(tmpdir(), "git-del-"));
+    writeFileSync(nodePath.join(dir, "old.txt"), "keep me");
+    await ensureProjectRepo(dir);
+    rmSync(nodePath.join(dir, "old.txt"));
+    await discardTaskFiles(dir, ["old.txt"]); // rejected: comes back
+    expect(existsSync(nodePath.join(dir, "old.txt"))).toBe(true);
+    rmSync(nodePath.join(dir, "old.txt"));
+    expect(await commitTaskFiles(dir, ["old.txt"], "remove old")).toBeTruthy(); // approved: the deletion is a commit
   });
 });

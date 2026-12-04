@@ -32,9 +32,13 @@ function yamlStructureProblems(content: string): string[] {
   const indentOf = (l: string) => l.length - l.trimStart().length;
   const significant = (l: string) => l.trim() !== "" && !l.trimStart().startsWith("#");
   let blockIndent = -1;
+  // The previous significant line, tracked as we go: searching back for it on every line made this quadratic.
+  let prev: string | undefined;
   for (let i = 0; i < lines.length; i++) {
     const line = lines[i];
     if (!significant(line)) continue;
+    const before = prev;
+    prev = line;
     const indent = indentOf(line);
     if (blockIndent >= 0) {
       if (indent > blockIndent) continue;
@@ -42,16 +46,18 @@ function yamlStructureProblems(content: string): string[] {
     }
     if (/^\t/.test(line)) out.push(`line ${i + 1}: indented with a tab (YAML only allows spaces)`);
     const body = line.trim();
-    if (/[:-]\s*[|>][+-]?\d*\s*(#.*)?$/.test(body)) {
+    // Block scalar header, with the indentation and chomping indicators in either order: "|", "|-", "|2", "|2-", ">+1".
+    if (/[:-]\s*[|>](?:[+-]?\d*|\d+[+-])\s*(#.*)?$/.test(body)) {
       blockIndent = indent;
       continue;
     }
     if (body === "---" || body === "..." || body.startsWith("- ") || body === "-" || body.startsWith("%")) continue;
+    // Lines of a multi-line flow collection ("[a,", "b]", "{k: v,") are not "key: value" lines.
+    if (/^[\[\]{}]/.test(body) || /[\]}],?$/.test(body) && !/^("[^"]*"|'[^']*'|[^\s"'#][^#]*?)\s*:(\s|$)/.test(body)) continue;
     const isKey = /^("[^"]*"|'[^']*'|[^\s"'#][^#]*?)\s*:(\s|$)/.test(body);
     if (!isKey) {
-      const prev = lines.slice(0, i).reverse().find(significant);
       // A plain scalar may continue on a more-indented line; anything else that isn't "key:" is broken.
-      if (!prev || indent <= indentOf(prev)) out.push(`line ${i + 1}: "${body.slice(0, 60)}" is not a "key: value" or "- item" line — the indentation looks lost`);
+      if (!before || indent <= indentOf(before)) out.push(`line ${i + 1}: "${body.slice(0, 60)}" is not a "key: value" or "- item" line — the indentation looks lost`);
       continue;
     }
   }
@@ -104,7 +110,8 @@ const swiftParse = tool("swiftc -parse", "swiftc", (f) => ["-parse", f]);
 
 function checksFor(relPath: string, content: string): ToolCheck[] {
   const ext = path.extname(relPath).toLowerCase();
-  const shebang = content.startsWith("#!") ? content.slice(0, content.indexOf("\n")) : "";
+  const newline = content.indexOf("\n");
+  const shebang = content.startsWith("#!") ? (newline === -1 ? content : content.slice(0, newline)) : "";
   if (ext === ".py" || /python/.test(shebang)) return [python];
   if (ext === ".sh" || ext === ".bash" || /\b(ba)?sh\b/.test(shebang)) return [bashCheck];
   if (ext === ".js" || ext === ".mjs" || ext === ".cjs") return [nodeCheck];
@@ -118,7 +125,7 @@ function checksFor(relPath: string, content: string): ToolCheck[] {
  * Markdown-rendered text, then the language's own syntax check where a tool
  * for it is installed. Returns human-readable problems; empty means clean.
  */
-export async function checkFileContent(relPath: string, content: string): Promise<string[]> {
+export async function checkFileContent(relPath: string, content: string, onDisk?: string): Promise<string[]> {
   const problems = renderedMarkdownSigns(content);
   const ext = path.extname(relPath).toLowerCase();
   const base = path.basename(relPath);
@@ -136,7 +143,14 @@ export async function checkFileContent(relPath: string, content: string): Promis
   }
 
   const checks = checksFor(relPath, content);
-  if (checks.length) {
+  if (checks.length && onDisk) {
+    // Already on disk: check it where it is, so `node --check` sees the project's own package.json ("type": "module") and nothing is copied.
+    const dir = path.dirname(onDisk);
+    for (const check of checks) {
+      const problem = await check(onDisk);
+      if (problem) problems.push(problem.split(dir + path.sep).join(""));
+    }
+  } else if (checks.length) {
     const dir = await mkdtemp(path.join(tmpdir(), "filecheck-"));
     try {
       const file = path.join(dir, base);
@@ -152,22 +166,35 @@ export async function checkFileContent(relPath: string, content: string): Promis
   return problems;
 }
 
-export async function checkFiles(files: { path: string; content: string }[]): Promise<FileProblem[]> {
-  const out: FileProblem[] = [];
-  for (const f of files) {
-    const problems = await checkFileContent(f.path, f.content);
-    if (problems.length) out.push({ path: f.path, problems });
-  }
-  return out;
+const CHECK_CONCURRENCY = 4;
+
+/** Runs `fn` over `items`, at most CHECK_CONCURRENCY at a time, keeping the results in input order. */
+export async function mapLimited<T, R>(items: T[], fn: (item: T) => Promise<R>): Promise<R[]> {
+  const results = new Array<R>(items.length);
+  let next = 0;
+  const worker = async () => {
+    while (next < items.length) {
+      const i = next++;
+      results[i] = await fn(items[i]);
+    }
+  };
+  await Promise.all(Array.from({ length: Math.min(CHECK_CONCURRENCY, items.length) }, worker));
+  return results;
+}
+
+export async function checkFiles(files: { path: string; content: string; onDisk?: string }[]): Promise<FileProblem[]> {
+  const checked = await mapLimited(files, async (f) => ({ path: f.path, problems: await checkFileContent(f.path, f.content, f.onDisk) }));
+  return checked.filter((f) => f.problems.length);
 }
 
 /** The same checks against files already written under `cwd` (a missing file is itself a problem). */
 export async function checkWrittenFiles(cwd: string, relPaths: string[]): Promise<FileProblem[]> {
-  const files: { path: string; content: string }[] = [];
+  const files: { path: string; content: string; onDisk: string }[] = [];
   const out: FileProblem[] = [];
   for (const p of relPaths) {
     try {
-      files.push({ path: p, content: await readFile(path.resolve(cwd, p), "utf8") });
+      const onDisk = path.resolve(cwd, p);
+      files.push({ path: p, content: await readFile(onDisk, "utf8"), onDisk });
     } catch (err) {
       out.push({ path: p, problems: [`could not be read back from disk: ${(err as Error).message}`] });
     }

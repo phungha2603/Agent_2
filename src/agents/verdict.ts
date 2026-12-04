@@ -6,7 +6,7 @@ export type Verdict = "approve" | "reject";
 export const VERDICT_INSTRUCTION =
   "End your reply with exactly one final line on its own, and nothing after it: `VERDICT: APPROVE` or `VERDICT: REJECT`.";
 
-const VERDICT_LINE_RE = /^verdict\s*[:：-]\s*(approve|approved|reject|rejected)\s*\.?$/i;
+const VERDICT_LINE_RE = /^verdict\s*[:：-]\s*(approve|approved|reject|rejected)\s*[.!]?$/i;
 
 /**
  * Reads the verdict from the reply's closing `VERDICT:` line. Scanning prose
@@ -17,7 +17,9 @@ const VERDICT_LINE_RE = /^verdict\s*[:：-]\s*(approve|approved|reject|rejected)
 export function parseVerdict(text: string): Verdict | undefined {
   const lines = text
     .split(/\r?\n/)
-    .map((l) => l.replace(/[*_`#>]/g, "").trim())
+    // A quoted line ("> VERDICT: APPROVE") is the reviewer citing someone else, not their own verdict.
+    .filter((l) => !/^\s*>/.test(l))
+    .map((l) => l.replace(/[*_`#]/g, "").replace(/^\s*[-•]\s+/, "").trim())
     .filter(Boolean);
   for (let i = lines.length - 1; i >= Math.max(0, lines.length - 5); i--) {
     const m = lines[i].match(VERDICT_LINE_RE);
@@ -46,10 +48,15 @@ export async function sendReview(agent: Agent, prompt: string, context: TaskCont
     { title: context.title },
     opts,
   );
-  if (followUp.verdict) return { ...res, verdict: followUp.verdict };
+  // The follow-up call cost tokens too: they are added to the review's, not dropped.
+  const usage = res.usage && followUp.usage
+    ? { input: res.usage.input + followUp.usage.input, output: res.usage.output + followUp.usage.output, cacheRead: res.usage.cacheRead + followUp.usage.cacheRead, cacheWrite: res.usage.cacheWrite + followUp.usage.cacheWrite, turns: res.usage.turns + followUp.usage.turns }
+    : (res.usage ?? followUp.usage);
+  if (followUp.verdict) return { ...res, usage, verdict: followUp.verdict };
   return {
     ...res,
     verdict: "reject",
+    usage,
     content: `${res.content}\n\n(The reviewer gave no readable VERDICT line, even when asked again — counted as a rejection.)`,
   };
 }

@@ -2,6 +2,7 @@ import { readFile, stat } from "node:fs/promises";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { roleById, teamById } from "./roles.js";
+import { isSafeId, safeJsonPath } from "../store/safePath.js";
 
 /** playbooks/ at the repository root — resolved from this file, not the working directory. */
 export const PLAYBOOK_DIR = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../../playbooks");
@@ -62,11 +63,12 @@ export function parsePlaybook(slotId: string, raw: string): Playbook {
 const cache = new Map<string, { mtimeMs: number; playbook: Playbook }>();
 
 export function playbookPath(slotId: string): string {
-  return path.join(PLAYBOOK_DIR, `${slotId}.md`);
+  return safeJsonPath(PLAYBOOK_DIR, slotId, ".md");
 }
 
 /** The role's playbook, re-read whenever the file changes on disk (edits apply to the next step). */
 export async function loadPlaybook(slotId: string): Promise<Playbook | undefined> {
+  if (!isSafeId(slotId)) return undefined;
   const file = playbookPath(slotId);
   const info = await stat(file).catch(() => undefined);
   if (!info) return undefined;

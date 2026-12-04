@@ -9,13 +9,33 @@ import { rename, unlink, writeFile } from "node:fs/promises";
  * content or the new complete content, never something in between that
  * fails JSON.parse.
  */
-export async function writeFileAtomic(targetPath: string, content: string): Promise<void> {
+const writing = new Map<string, Promise<unknown>>();
+
+export function writeFileAtomic(targetPath: string, content: string): Promise<void> {
+  // One write at a time per file, in call order: two concurrent saves of the same record can't interleave their temp/rename steps.
+  const run = (writing.get(targetPath) ?? Promise.resolve()).then(
+    () => writeNow(targetPath, content),
+    () => writeNow(targetPath, content),
+  );
+  const tail = run.then(
+    () => undefined,
+    () => undefined,
+  );
+  writing.set(targetPath, tail);
+  void tail.then(() => {
+    if (writing.get(targetPath) === tail) writing.delete(targetPath);
+  });
+  return run;
+}
+
+async function writeNow(targetPath: string, content: string): Promise<void> {
   const rand = randomBytes(4).toString("hex");
   const tmpPath = `${targetPath}.tmp-${process.pid}-${Date.now()}-${rand}`;
-  await writeFile(tmpPath, content, "utf8");
   try {
+    await writeFile(tmpPath, content, "utf8");
     await rename(tmpPath, targetPath);
   } catch (err) {
+    // Also when writeFile itself failed halfway (disk full): the partial temp file must not stay behind.
     await unlink(tmpPath).catch(() => {});
     throw err;
   }

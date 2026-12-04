@@ -1,9 +1,41 @@
+/**
+ * Gathers messages for `ms` and sends them as one: several tasks reaching a checkpoint together are one phone
+ * buzz, not five. A lone message keeps its own deep link; a group links to the inbox.
+ */
+export function batchPhone(phone: PhoneNotifier | undefined, ms = 4000): PhoneNotifier | undefined {
+  if (!phone) return undefined;
+  let held: { title: string; body: string; path?: string }[] = [];
+  let timer: NodeJS.Timeout | null = null;
+  const flushNow = () => {
+    timer = null;
+    const batch = held;
+    held = [];
+    if (batch.length === 1) phone(batch[0].title, batch[0].body, batch[0].path);
+    else if (batch.length > 1) phone(`Công ty AI · ${batch.length} cập nhật`, batch.map((e) => `${e.title}: ${e.body}`).join("\n"), "/?inbox=waiting");
+  };
+  const out = ((title: string, body: string, path?: string) => {
+    held.push({ title, body, path });
+    timer ??= setTimeout(flushNow, ms);
+  }) as PhoneNotifier;
+  out.flush = async () => {
+    if (timer) clearTimeout(timer);
+    if (held.length) flushNow();
+    await phone.flush();
+  };
+  return out;
+}
+
 /** Sends one message to the CEO's phone; never throws and never holds up the caller. */
 export type PhoneNotifier = ((title: string, body: string, path?: string) => void) & {
   flush: () => Promise<void>;
 };
 
 const MAX_BODY_CHARS = 600;
+const MAX_TITLE_CHARS = 200;
+/** Telegram refuses a message over 4096 characters; the HTML escaping can make a short text longer, so the cut is made after it. */
+const MAX_TEXT_CHARS = 4000;
+/** Messages waiting while Telegram is unreachable: the oldest are dropped past this. */
+const MAX_PENDING = 50;
 const MAX_RETRIES = 2;
 const MAX_RETRY_AFTER_MS = 5_000;
 
@@ -85,7 +117,16 @@ export function createTelegramNotifier(opts: { env?: NodeJS.ProcessEnv; fetch?: 
   const pending = new Set<Promise<void>>();
 
   const deliver = async (title: string, body: string, url?: string): Promise<void> => {
-    const text = `<b>${esc(title)}</b>${body ? `\n${esc(truncateUtf16(body, MAX_BODY_CHARS))}` : ""}`;
+    const titleText = esc(truncateUtf16(title, MAX_TITLE_CHARS));
+    let bodyText = body ? esc(truncateUtf16(body, MAX_BODY_CHARS)) : "";
+    // Cut the plain text before escaping would grow it past the limit, never in the middle of an entity such as &amp;.
+    const room = MAX_TEXT_CHARS - titleText.length - 8;
+    if (bodyText.length > room) {
+      let cut = truncateUtf16(bodyText, Math.max(0, room));
+      cut = cut.replace(/&[a-z]*$/, "");
+      bodyText = cut;
+    }
+    const text = `<b>${titleText}</b>${bodyText ? `\n${bodyText}` : ""}`;
     let useMarkup = Boolean(url);
     let markupRetried = false;
     let retries = 0;
@@ -134,6 +175,10 @@ export function createTelegramNotifier(opts: { env?: NodeJS.ProcessEnv; fetch?: 
 
   const notify = ((title: string, body: string, path?: string) => {
     const url = buildButtonUrl(base, path);
+    if (pending.size >= MAX_PENDING) {
+      console.warn("Hàng đợi thông báo Telegram đầy (mất mạng?): bỏ thông báo mới.");
+      return;
+    }
     const task = last.then(() => deliver(title, body, url));
     last = task;
     pending.add(task);

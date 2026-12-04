@@ -134,7 +134,7 @@ const KEY_LINE = [
 ];
 // The runner's own "FAILED:" line or a test runner's failure header — not any
 // "error" text, which passing tests print on purpose when testing error paths.
-const FAILURE = /^FAILED\b|^(FAIL|ERROR): /m;
+const FAILURE = /^FAILED\b|^(FAIL|ERROR): |^== .* FAILED ==$/m;
 const SMALL_SECTION_CHARS = 1500;
 const FAILURE_TAIL_LINES = 80;
 
@@ -152,7 +152,8 @@ export function condenseVerificationLog(log: string, writtenFiles: string[]): st
 
   const sections: string[][] = [[]];
   for (const line of log.split("\n")) {
-    if (line.startsWith("$ ") && sections[sections.length - 1].length) sections.push([]);
+    // The syntax and role check blocks are appended after the last command's output: their own sections, or a long passing log would swallow them.
+    if ((line.startsWith("$ ") || line.startsWith("== ")) && sections[sections.length - 1].length) sections.push([]);
     sections[sections.length - 1].push(line);
   }
   return sections

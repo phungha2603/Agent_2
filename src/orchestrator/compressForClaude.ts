@@ -1,3 +1,4 @@
+import { isAbortError } from "../agents/abort.js";
 import type { Agent, TaskContext } from "../types.js";
 
 /** Below this, compressing isn't worth an extra Gemini round-trip. */
@@ -21,7 +22,7 @@ type CompressibleField = (typeof COMPRESSIBLE_FIELDS)[number];
  * means Claude gets the original, uncompressed context instead of being
  * blocked on this.
  */
-export async function compressForClaude(gemini: Agent, context: TaskContext, signal?: AbortSignal): Promise<TaskContext> {
+export async function compressForClaude(gemini: Agent, context: TaskContext, signal?: AbortSignal, taskId?: string): Promise<TaskContext> {
   const candidates: { field: CompressibleField; text: string }[] = [];
   for (const field of COMPRESSIBLE_FIELDS) {
     const raw = context[field];
@@ -39,8 +40,9 @@ export async function compressForClaude(gemini: Agent, context: TaskContext, sig
 
   let reply: string;
   try {
-    reply = (await gemini.send(prompt, { title: context.title }, { signal })).content;
-  } catch {
+    reply = (await gemini.send(prompt, { title: context.title }, { signal, taskId })).content;
+  } catch (err) {
+    if (isAbortError(err, signal)) throw err;
     return context;
   }
 

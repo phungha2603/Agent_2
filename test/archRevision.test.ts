@@ -3,31 +3,27 @@ import { createPatch } from "diff";
 import { applyArchitectureRevision } from "../src/orchestrator/archRevision.js";
 
 describe("applyArchitectureRevision", () => {
+  const current = "line 1\nline 2\nold line 3\nline 4\n";
+  const updated = "line 1\nline 2\nnew line 3\nline 4\n";
+
   it("applies a well-formed unified diff and reports it as patched", () => {
-    const current = "line 1\nline 2\nold line 3\nline 4\n";
-    const updated = "line 1\nline 2\nnew line 3\nline 4\n";
-    const patch = createPatch("spec", current, updated);
-
-    const result = applyArchitectureRevision(current, patch);
-    expect(result.patched).toBe(true);
-    expect(result.spec).toBe(updated);
+    expect(applyArchitectureRevision(current, createPatch("spec", current, updated))).toEqual({ status: "patched", spec: updated });
   });
 
-  it("falls back to using the reply verbatim when it isn't a diff at all", () => {
-    const current = "old full spec";
+  it("applies a diff wrapped in a ```diff fence", () => {
+    const fenced = "```diff\n" + createPatch("spec", current, updated).trim() + "\n```";
+    expect(applyArchitectureRevision(current, fenced)).toEqual({ status: "patched", spec: updated });
+  });
+
+  it("treats a reply that isn't a diff as the complete new guide", () => {
     const reply = "Here is the complete updated guide: new full spec text.";
-
-    const result = applyArchitectureRevision(current, reply);
-    expect(result.patched).toBe(false);
-    expect(result.spec).toBe(reply);
+    expect(applyArchitectureRevision("old full spec", reply)).toEqual({ status: "full", spec: reply });
   });
 
-  it("falls back to using the reply verbatim when the diff looks right but doesn't match the current text", () => {
-    const current = "completely different text that the diff below doesn't describe";
+  it("reports a diff that doesn't match as failed instead of making it the spec", () => {
     const patch = createPatch("spec", "line 1\nline 2\nold line 3\n", "line 1\nline 2\nnew line 3\n");
-
-    const result = applyArchitectureRevision(current, patch);
-    expect(result.patched).toBe(false);
-    expect(result.spec).toBe(patch); // the raw (unapplied) diff text becomes the new spec, not silently dropped
+    const result = applyArchitectureRevision("completely different text that the diff below doesn't describe", patch);
+    expect(result.status).toBe("patch_failed");
+    expect("spec" in result).toBe(false);
   });
 });

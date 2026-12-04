@@ -140,7 +140,7 @@ async function loadNavBadges() {
     el.title = `${n} việc chờ bạn`;
   }
 }
-setInterval(loadNavBadges, 20_000);
+setInterval(() => !document.hidden && loadNavBadges(), 20_000);
 
 /** Live updates for one page: only its own events; `onOpen` resyncs whatever was missed while disconnected. */
 function liveEvents(topic, handlers, onOpen) {
@@ -153,9 +153,16 @@ function liveEvents(topic, handlers, onOpen) {
   es.addEventListener("error", () => {
     if (conn) (conn.textContent = "Mất kết nối, đang thử lại"), (conn.className = "conn bad");
   });
-  for (const [name, fn] of Object.entries(handlers)) es.addEventListener(name, (e) => fn(JSON.parse(e.data)));
+  for (const [name, fn] of Object.entries(handlers)) es.addEventListener(name, (e) => {
+    try {
+      fn(JSON.parse(e.data));
+    } catch (err) {
+      console.warn(`SSE ${name}:`, err);
+    }
+  });
   // This page's own changes can change its count right away.
-  for (const name of Object.keys(handlers)) es.addEventListener(name, debounce(loadNavBadges, 1500));
+  const refreshBadges = debounce(loadNavBadges, 1500); // one shared timer, not one per event name
+  for (const name of Object.keys(handlers)) es.addEventListener(name, refreshBadges);
   return es;
 }
 

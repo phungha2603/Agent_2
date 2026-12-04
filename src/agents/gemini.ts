@@ -2,25 +2,26 @@ import type { Agent, AgentResponse, SendOptions, TaskContext } from "../types.js
 import type { StrongGemini } from "./antigravity.js";
 import { formatContext } from "./context.js";
 import { readImageParts } from "./imageParts.js";
-import { HttpStatusError, createKeyPool, withKeyRotation, withRetry } from "./retry.js";
+import { HttpStatusError, createKeyPool, parseGoogleRetryDelayMs, withKeyRotation, withRetry } from "./retry.js";
 import { SseDecoder, geminiChunkText } from "./streamParsers.js";
 import { verdictFor } from "./verdict.js";
 
 const DEFAULT_MODEL = "gemini-2.5-pro";
+/** A whole request, streaming included: a connection that goes quiet must end, not hold an engine slot forever. */
+const HTTP_TIMEOUT_MS = Number(process.env.GEMINI_HTTP_TIMEOUT_MS) || 10 * 60_000;
 
-/** Pulls RetryInfo.retryDelay (e.g. "45s") out of a Gemini 429 error body, if present. */
-export function parseGoogleRetryDelayMs(errorBodyText: string): number | undefined {
-  try {
-    const body = JSON.parse(errorBodyText);
-    const details: any[] = body?.error?.details ?? [];
-    const retryInfo = details.find((d) => typeof d?.["@type"] === "string" && d["@type"].includes("RetryInfo"));
-    const match = /^([\d.]+)s$/.exec(retryInfo?.retryDelay ?? "");
-    if (!match) return undefined;
-    const seconds = Number(match[1]);
-    return Number.isFinite(seconds) ? Math.ceil(seconds * 1000) : undefined;
-  } catch {
-    return undefined;
-  }
+/** The caller's Stop signal plus the request timeout. */
+function withTimeout(signal: AbortSignal | undefined): AbortSignal {
+  const timeout = AbortSignal.timeout(HTTP_TIMEOUT_MS);
+  return signal ? AbortSignal.any([signal, timeout]) : timeout;
+}
+
+export { parseGoogleRetryDelayMs };
+
+/** Why a non-streaming reply has no text: blocked by a safety filter, or simply empty. */
+function emptyReply(data: any): Error {
+  const reason = data?.candidates?.[0]?.finishReason ?? data?.promptFeedback?.blockReason;
+  return new Error(reason ? `Gemini returned no text (${reason}).` : "Gemini returned an empty reply.");
 }
 
 /**
@@ -41,26 +42,34 @@ export function createGeminiAgent(opts: { apiKeys: string[]; model?: string; str
   return {
     role: "gemini",
     async send(prompt: string, context: TaskContext, sendOpts?: SendOptions): Promise<AgentResponse> {
-      const parts: unknown[] = [{ text: `${prompt}\n\n${formatContext(context)}` }];
-      if (prompt.startsWith("REVIEW:")) {
-        parts.push(...(await readImageParts("Reference style image (target look):", context.referenceImagePath)));
-        parts.push(...(await readImageParts("Actual screenshot of the running implementation:", context.implementationScreenshotPath)));
-      }
-      const body = JSON.stringify({ contents: [{ role: "user", parts }] });
       const onChunk = sendOpts?.onChunk;
+      const rendered = `${prompt}\n\n${formatContext(context)}`;
+      // Built only when the light model is actually called: the strong route is text only, so its calls never read the images from disk.
+      let body: string | undefined;
+      const buildBody = async (): Promise<string> => {
+        if (body) return body;
+        const parts: unknown[] = [{ text: rendered }];
+        if (prompt.startsWith("REVIEW:")) {
+          parts.push(...(await readImageParts("Reference style image (target look):", context.referenceImagePath)));
+          parts.push(...(await readImageParts("Actual screenshot of the running implementation:", context.implementationScreenshotPath)));
+        }
+        return (body = JSON.stringify({ contents: [{ role: "user", parts }] }));
+      };
 
-      const requestWith = (callModel: string) => async (apiKey: string): Promise<{ text: string }> => {
+      const requestWith = (callModel: string, requestBody: string) => async (apiKey: string): Promise<{ text: string }> => {
         const headers = { "Content-Type": "application/json", "x-goog-api-key": apiKey };
         const base = `https://generativelanguage.googleapis.com/v1beta/models/${callModel}`;
         const url = onChunk ? `${base}:streamGenerateContent?alt=sse` : `${base}:generateContent`;
-        const res = await fetch(url, { method: "POST", headers, body, signal: sendOpts?.signal });
+        const res = await fetch(url, { method: "POST", headers, body: requestBody, signal: withTimeout(sendOpts?.signal) });
         if (!res.ok) {
           const errText = await res.text();
           throw new HttpStatusError(res.status, `Gemini API error ${res.status}: ${errText}`, parseGoogleRetryDelayMs(errText));
         }
         if (!onChunk) {
           const data = (await res.json()) as any;
-          return { text: (data?.candidates?.[0]?.content?.parts ?? []).map((p: any) => p.text ?? "").join("") };
+          const text = (data?.candidates?.[0]?.content?.parts ?? []).map((p: any) => p.text ?? "").join("");
+          if (!text.trim()) throw emptyReply(data);
+          return { text };
         }
         const decoder = new SseDecoder();
         const utf8 = new TextDecoder();
@@ -76,12 +85,13 @@ export function createGeminiAgent(opts: { apiKeys: string[]; model?: string; str
           decoder.push(utf8.decode(chunk, { stream: true })).forEach(consume);
         }
         decoder.flush().forEach(consume);
+        if (!full.trim()) throw new Error("Gemini returned an empty reply.");
         return { text: full };
       };
 
       if (strong && (sendOpts?.tier === "strong" || sendOpts?.model === strong.model)) {
         try {
-          const { text } = await strong.ask(`${prompt}\n\n${formatContext(context)}`, sendOpts?.signal, sendOpts?.session, sendOpts?.strongModel ? { model: sendOpts.strongModel } : undefined);
+          const { text } = await strong.ask(rendered, sendOpts?.signal, sendOpts?.session, sendOpts?.strongModel ? { model: sendOpts.strongModel } : undefined);
           onChunk?.(text);
           return { role: "gemini", content: text, verdict: verdictFor(prompt, text) };
         } catch (err) {
@@ -100,11 +110,12 @@ export function createGeminiAgent(opts: { apiKeys: string[]; model?: string; str
       // the pool from there if this call's starting key is rate-limited.
       keyPool.rotate();
 
+      const requestBody = await buildBody();
       let attempt = 0;
       const { text } = await withRetry(async () => {
         if (attempt++ > 0) onChunk?.("\n…(retrying)…\n");
-        return withKeyRotation(keyPool, requestWith(lightModel));
-      });
+        return withKeyRotation(keyPool, requestWith(lightModel, requestBody));
+      }, { signal: sendOpts?.signal });
 
       const verdict = verdictFor(prompt, text);
       return { role: "gemini", content: text, verdict };

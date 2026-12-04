@@ -528,3 +528,34 @@ function reaVideo() {
 export function youtubeTokenFile(lang?: "en"): string {
   return path.resolve(process.cwd(), lang === "en" ? "data/video/youtube-token-en.json" : "data/video/youtube-token.json");
 }
+
+export interface ModelRow {
+  step: string;
+  model: string;
+  /** Where the call goes: "API", "Claude CLI", "agy" (Antigravity), "Muse"… */
+  via: string;
+}
+
+/** Which model each step of the company's pipeline runs on right now, as the dashboard's "Model đang dùng" panel shows it. */
+export function companyModelMap(): ModelRow[] {
+  const env = (k: string) => process.env[k]?.trim() || undefined;
+  const strong = geminiStrong();
+  const geminiReal = provider("GEMINI_PROVIDER") === "real";
+  const claudeVia = claudeProvider() === "api" ? "API" : "Claude CLI";
+  const claudeReal = claudeProvider() !== "mock";
+  const claude = (...keys: string[]): string => (claudeReal ? keys.map(env).find(Boolean) ?? env("CLAUDE_MODEL") ?? "mặc định của CLI/API" : "agent giả");
+  const light = env("GEMINI_MODEL") ?? "gemini (mặc định)";
+  const gemini = (model: string | undefined, via?: string): { model: string; via: string } =>
+    geminiReal ? { model: model ?? light, via: via ?? "API" } : { model: "agent giả", via: "mock" };
+  const strongOrLight = strong ? gemini(strong.model, "agy") : gemini(undefined);
+  const museCount = museProfileDirs().length;
+  return [
+    { step: "Lập kế hoạch (Sếp)", model: claude("CLAUDE_MODEL_PLAN"), via: claudeVia },
+    { step: "Thẩm định kế hoạch", ...(env("GEMINI_MODEL_PLAN_REVIEW") ? gemini(env("GEMINI_MODEL_PLAN_REVIEW")) : strongOrLight) },
+    { step: "Ý tưởng · thẩm định thiết kế · review code", ...strongOrLight },
+    { step: "Thiết kế (architecture)", model: claude("CLAUDE_MODEL_ARCHITECTURE"), via: claudeVia },
+    { step: "Claude chốt (review cuối)", model: claude("CLAUDE_MODEL_REVIEW"), via: claudeVia },
+    { step: "Vị trí tier mạnh / tier nhẹ", model: `${env("CLAUDE_MODEL_STRONG") ?? "như mặc định"} / ${env("CLAUDE_MODEL_LIGHT") ?? "như mặc định"}`, via: claudeVia },
+    { step: "Viết code (Muse)", model: provider("MUSE_PROVIDER") === "real" ? `${museCount} tài khoản` : "agent giả", via: "Muse" },
+  ];
+}

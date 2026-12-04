@@ -158,9 +158,10 @@ export function deriveStatus(stage: Stage | undefined): SlotStatus {
     case "implementation":
       return { label: "Viết code", colorClass: "green", progress };
     case "verification":
+      return { label: "Kiểm tra (build/test)", colorClass: "purple", progress };
     case "review_gemini":
     case "review_claude":
-      return { label: "Kiểm thử", colorClass: "purple", progress };
+      return { label: "Review code", colorClass: "purple", progress };
     default:
       return { label: "Rảnh", colorClass: "gray", progress };
   }

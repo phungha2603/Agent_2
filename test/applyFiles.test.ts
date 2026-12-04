@@ -72,3 +72,79 @@ describe("writeFiles", () => {
     await expect(writeFiles(cwd, [{ path: "../escape.ts", content: "x" }])).rejects.toThrow(/outside the project/);
   });
 });
+
+describe("writeFiles hardening", () => {
+  it("refuses '.', '..' and absolute paths before writing anything", async () => {
+    const { mkdtempSync, existsSync } = await import("node:fs");
+    const { tmpdir } = await import("node:os");
+    const { join } = await import("node:path");
+    const { writeFiles } = await import("../src/apply/applyFiles.js");
+    const dir = mkdtempSync(join(tmpdir(), "wf-"));
+    for (const bad of [".", "..", "../x", "/etc/passwd", "a/../../x"]) {
+      await expect(writeFiles(dir, [{ path: "ok.txt", content: "1" }, { path: bad, content: "2" }])).rejects.toThrow(/outside/);
+    }
+    expect(existsSync(join(dir, "ok.txt"))).toBe(false);
+  });
+
+  it("refuses to write through a symlink that leaves the project", async () => {
+    const { mkdtempSync, symlinkSync, existsSync } = await import("node:fs");
+    const { tmpdir } = await import("node:os");
+    const { join } = await import("node:path");
+    const { writeFiles } = await import("../src/apply/applyFiles.js");
+    const dir = mkdtempSync(join(tmpdir(), "wf-"));
+    const outside = mkdtempSync(join(tmpdir(), "outside-"));
+    symlinkSync(outside, join(dir, "link"));
+    symlinkSync(join(outside, "target.txt"), join(dir, "file-link"));
+    await expect(writeFiles(dir, [{ path: "link/x.txt", content: "1" }])).rejects.toThrow(/symlink/);
+    await expect(writeFiles(dir, [{ path: "file-link", content: "1" }])).rejects.toThrow(/symlink/);
+    expect(existsSync(join(outside, "x.txt"))).toBe(false);
+  });
+});
+
+describe("parseFileBlocks details", () => {
+  it("keeps an indented ``` inside a file's code instead of closing the file there", () => {
+    const text = ["FILE: README.md", "````md", "Example:", "  ```js", "  run()", "  ```", "done", "````", ""].join("\n");
+    const [f] = parseFileBlocks(text);
+    expect(f.fenced).toBe(true);
+    expect(f.content).toContain("done");
+    expect(f.content).toContain("  ```js");
+  });
+
+  it("reads '### FILE:' headings and drops a '(updated)' remark from the path", () => {
+    const text = "### FILE: src/a.ts (updated)\n```ts\nexport const a = 1;\n```\n";
+    expect(parseFileBlocks(text).map((f) => f.path)).toEqual(["src/a.ts"]);
+  });
+
+  it("keeps one entry per file, with the last block's content", () => {
+    const text = "FILE: a.ts\n```\nold\n```\nFILE: ./a.ts\n```\nnew\n```\nFILE: b.ts\n```\nb\n```\n";
+    const files = parseFileBlocks(text);
+    expect(files.map((f) => f.path)).toEqual(["a.ts", "b.ts"]);
+    expect(files[0].content).toBe("new\n");
+  });
+});
+
+describe("DELETE: directives", () => {
+  it("parses DELETE lines outside code blocks and keeps FILE blocks", () => {
+    const files = parseFileBlocks("DELETE: old/a.ts\nFILE: b.ts\n```\nx\n```\n**DELETE:** `c.ts`\n");
+    expect(files.map((f) => [f.path, f.deleted ?? false])).toEqual([["old/a.ts", true], ["b.ts", false], ["c.ts", true]]);
+  });
+
+  it("does not read a DELETE line inside a file's code as a directive", () => {
+    const files = parseFileBlocks("FILE: README.md\n````\nDELETE: x.ts\n````\n");
+    expect(files).toHaveLength(1);
+    expect(files[0].content).toContain("DELETE: x.ts");
+  });
+
+  it("removes the file, refuses paths outside the project, and a later FILE block revives it", async () => {
+    const { mkdtempSync, writeFileSync, existsSync } = await import("node:fs");
+    const { tmpdir } = await import("node:os");
+    const nodePath = await import("node:path");
+    const { writeFiles } = await import("../src/apply/applyFiles.js");
+    const dir = mkdtempSync(nodePath.join(tmpdir(), "del-"));
+    writeFileSync(nodePath.join(dir, "gone.ts"), "x");
+    expect(await writeFiles(dir, parseFileBlocks("DELETE: gone.ts\n"))).toEqual(["gone.ts"]);
+    expect(existsSync(nodePath.join(dir, "gone.ts"))).toBe(false);
+    await expect(writeFiles(dir, parseFileBlocks("DELETE: ../outside.ts\n"))).rejects.toThrow(/outside/);
+    expect(parseFileBlocks("DELETE: a.ts\nFILE: a.ts\n```\nnew\n```\n")[0].deleted).toBeUndefined();
+  });
+});

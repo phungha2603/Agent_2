@@ -13,6 +13,15 @@ describe("quotaResumeAt", () => {
     expect(quotaResumeAt("usage limit reached, resets 9am", now)!.getDate()).toBe(26);
     expect(quotaResumeAt("You've hit your limit · resets 23:00", now)!.getHours()).toBe(23);
   });
+  it("ignores durations ('resets in 5 seconds') and reads the time in the zone the message names", () => {
+    expect(quotaResumeAt("usage limit reached, resets 5 seconds", now)).toBeUndefined();
+    expect(quotaResumeAt("limit hit, resets in 3 hours", now)).toBeUndefined();
+    const at = quotaResumeAt("You've hit your limit · resets 7pm (UTC)", new Date(Date.UTC(2026, 10, 25, 12, 0)))!;
+    expect(at.toISOString()).toBe("2026-11-25T19:02:00.000Z");
+    const tomorrow = quotaResumeAt("limit · resets 9:00 (GMT+7)", new Date(Date.UTC(2026, 10, 25, 12, 0)))!;
+    expect(tomorrow.toISOString()).toBe("2026-11-26T02:02:00.000Z"); // 09:00 in GMT+7 is 02:00Z, already past today
+    expect(quotaResumeAt("limit · resets 7pm (Asia/Saigon)", new Date(Date.UTC(2026, 10, 25, 5, 0)))!.toISOString()).toBe("2026-11-25T12:02:00.000Z");
+  });
   it("leaves every other error to the normal retries", () => {
     expect(quotaResumeAt("MCP error -32000: Connection closed", now)).toBeUndefined();
     expect(quotaResumeAt("You've hit your 5-hour limit", now)).toBeUndefined(); // no time given

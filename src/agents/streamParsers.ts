@@ -1,4 +1,4 @@
-import { HttpStatusError } from "./retry.js";
+import { HttpStatusError, parseGoogleRetryDelayMs } from "./retry.js";
 import type { TokenUsage } from "../types.js";
 
 /**
@@ -9,9 +9,17 @@ import type { TokenUsage } from "../types.js";
  */
 export class SseDecoder {
   private buffer = "";
+  /** A "\r" ending a chunk may be half of "\r\n": held back until the next chunk shows which. */
+  private pendingCR = "";
 
   push(chunk: string): string[] {
-    this.buffer += chunk.replace(/\r\n?/g, "\n");
+    let text = this.pendingCR + chunk;
+    this.pendingCR = "";
+    if (text.endsWith("\r")) {
+      this.pendingCR = "\r";
+      text = text.slice(0, -1);
+    }
+    this.buffer += text.replace(/\r\n?/g, "\n");
     const events: string[] = [];
     let boundary: number;
     while ((boundary = this.buffer.indexOf("\n\n")) !== -1) {
@@ -30,6 +38,7 @@ export class SseDecoder {
   flush(): string[] {
     const rest = this.buffer;
     this.buffer = "";
+    this.pendingCR = "";
     return rest.trim() ? this.push(`${rest}\n\n`) : [];
   }
 }
@@ -58,14 +67,19 @@ export function geminiChunkText(payload: string): string {
   // Carry the error's own HTTP code, so a 503 "high demand" or a 429 inside
   // the stream is retried like one on the initial response — not treated as
   // final (which sent reviews straight to the Claude stand-in).
-  if (data?.error) throw new HttpStatusError(Number(data.error.code) || 0, `Gemini stream error: ${JSON.stringify(data.error)}`);
+  if (data?.error) throw new HttpStatusError(Number(data.error.code) || 0, `Gemini stream error: ${JSON.stringify(data.error)}`, parseGoogleRetryDelayMs(payload));
   return (data?.candidates?.[0]?.content?.parts ?? []).map((p: any) => (typeof p?.text === "string" ? p.text : "")).join("");
 }
 
 /** Text delta in one Anthropic Messages API stream event, or "" for events without text. */
 export function anthropicChunkText(payload: string): string {
   const data = JSON.parse(payload);
-  if (data?.type === "error") throw new Error(`Claude stream error: ${JSON.stringify(data.error)}`);
+  // Typed like an HTTP status so withRetry retries an overloaded or rate-limited stream the way it retries the initial response.
+  if (data?.type === "error") {
+    const kind = data.error?.type;
+    const status = kind === "overloaded_error" ? 529 : kind === "rate_limit_error" ? 429 : kind === "api_error" ? 500 : 0;
+    throw new HttpStatusError(status, `Claude stream error: ${JSON.stringify(data.error)}`);
+  }
   if (data?.type === "content_block_delta" && data.delta?.type === "text_delta") return data.delta.text ?? "";
   return "";
 }

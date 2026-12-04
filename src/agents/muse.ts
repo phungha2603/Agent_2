@@ -45,7 +45,8 @@ export function createMuseAgent(opts: { serverPath: string; profileDir?: string;
 
   function scheduleClose(pending: Promise<Client> | null): Promise<void> {
     if (!pending) return closing;
-    const next = pending.then((old) => old.close()).catch(() => {});
+    // A hung close() must not block every later connect (they wait on `closing`).
+    const next = pending.then((old) => Promise.race([old.close(), new Promise<void>((r) => setTimeout(r, 10_000).unref?.())])).catch(() => {});
     closing = closing.then(() => next);
     return closing;
   }
@@ -81,14 +82,30 @@ export function createMuseAgent(opts: { serverPath: string; profileDir?: string;
 
   return {
     role: "muse",
-    label: opts.profileDir ? opts.profileDir.split("/").pop() : "default profile",
+    label: opts.profileDir ? path.basename(opts.profileDir) : "default profile",
     /** Opens this account's browser if needed and asks muse.ai who is logged in. */
     async identity(): Promise<MuseIdentity> {
-      const c = await getClient();
-      const res = await c.callTool({ name: "muse_status", arguments: { launch: true } }, undefined, { timeout: 120_000 });
-      const raw = Array.isArray(res.content) ? res.content.filter((b: any) => b.type === "text").map((b: any) => b.text).join("\n") : "";
-      const parsed = JSON.parse(raw);
-      return { loggedIn: Boolean(parsed.loggedIn), viewerId: parsed.viewerId ?? null };
+      const clientRef = getClient();
+      try {
+        const c = await clientRef;
+        const res = await c.callTool({ name: "muse_status", arguments: { launch: true } }, undefined, { timeout: 120_000 });
+        const raw = Array.isArray(res.content) ? res.content.filter((b: any) => b.type === "text").map((b: any) => b.text).join("\n") : "";
+        if (res.isError) throw new Error(toolError(raw));
+        let parsed: any;
+        try {
+          parsed = JSON.parse(raw);
+        } catch {
+          throw new Error(`muse_status did not answer with JSON: ${raw.slice(0, 200)}`);
+        }
+        return { loggedIn: Boolean(parsed.loggedIn), viewerId: parsed.viewerId ?? null };
+      } catch (err) {
+        // A broken status check leaves a dead or stuck browser cached: the next call must start a fresh one.
+        if (clientPromise === clientRef) {
+          clientPromise = null;
+          scheduleClose(clientRef);
+        }
+        throw err;
+      }
     },
     async close(): Promise<void> {
       const pending = clientPromise;
@@ -199,8 +216,20 @@ export function createMuseAgent(opts: { serverPath: string; profileDir?: string;
       } catch {
         // Not JSON (e.g. an error string) — use rawText as-is.
       }
-      if (!parsed || typeof parsed.reply !== "string") return { role: "muse", content: rawText };
-      return { role: "muse", content: museReplyOrThrow(parsed, timeoutSec) };
+      // Text that is not the {reply, replyFormat} object cannot be shown to be Markdown, so it is never used as code.
+      if (!parsed || typeof parsed.reply !== "string") {
+        throw new Error(`Muse-Chat-MCP did not return a {reply, replyFormat} object — refusing to use its raw text as code: ${rawText.slice(0, 200)}`);
+      }
+      try {
+        return { role: "muse", content: museReplyOrThrow(parsed, timeoutSec) };
+      } catch (err) {
+        // A timed-out chat leaves the browser mid-reply: reconnect fresh next time instead of reusing it.
+        if (parsed.timedOut && clientPromise === clientRef) {
+          clientPromise = null;
+          scheduleClose(clientRef);
+        }
+        throw err;
+      }
     },
   };
 }
@@ -339,7 +368,7 @@ export async function collectMedia(
   signal?: AbortSignal,
   wait: { totalMs?: number; pollMs?: number; want?: "image" | "video"; wantMs?: number; retryMs?: number; marker?: string } = {},
 ): Promise<MuseMediaFile[]> {
-  const { readFile, unlink } = await import("node:fs/promises");
+  const { open, unlink } = await import("node:fs/promises");
   const head = squash(prompt).slice(0, 120);
   const sleep = (ms: number) =>
     new Promise<void>((resolve) => {
@@ -397,7 +426,19 @@ export async function collectMedia(
         await unlink(s.file).catch(() => {});
         continue;
       }
-      const hdr = await readFile(s.file).then((b) => b.subarray(0, 16), () => Buffer.alloc(0));
+      // Only the first bytes decide the type: never read a whole video into memory for them.
+      const hdr = await open(s.file, "r").then(
+        async (fh) => {
+          try {
+            const buf = Buffer.alloc(16);
+            const { bytesRead } = await fh.read(buf, 0, 16, 0);
+            return buf.subarray(0, bytesRead);
+          } finally {
+            await fh.close();
+          }
+        },
+        () => Buffer.alloc(0),
+      );
       const type = sniffMedia(hdr);
       if (type && (s.bytes ?? 0) > 10_000) {
         if (wait.want && type.kind !== wait.want) {
@@ -413,6 +454,8 @@ export async function collectMedia(
     return out;
   };
   const previews = await until((n) => n > 0);
+  // Stop is not "Muse made nothing": the caller must not count it as a failure of this account.
+  if (signal?.aborted) throw abortError();
   if (!previews.size) return [];
   const wantBy = Date.now() + (wait.wantMs ?? 0);
   for (let pass = 0; ; pass++) {
@@ -429,7 +472,11 @@ export async function collectMedia(
       return true;
     });
     const out = hasCandidate ? await download(ours) : [];
-    if (!wait.want || out.some((f) => f.kind === wait.want) || Date.now() >= wantBy || signal?.aborted) return out;
+    if (signal?.aborted) {
+      await Promise.all(out.map((f) => unlink(f.path).catch(() => {})));
+      throw abortError();
+    }
+    if (!wait.want || out.some((f) => f.kind === wait.want) || Date.now() >= wantBy) return out;
     await Promise.all(out.map((f) => unlink(f.path).catch(() => {})));
     await sleep(wait.retryMs ?? MEDIA_RETRY_MS);
   }
@@ -480,7 +527,6 @@ export function createMusePoolAgent(pool: PoolAccount[], opts: { cooldownMs?: nu
           warn(`Muse ${name}: could not check its login (${(err as Error).message.slice(0, 120)}) — kept, treated as its own account.`);
         }
       }
-      if (ids.every((i) => excluded.has(i))) for (const i of ids) excluded.delete(i); // nothing usable: let the real error surface
       const byViewer = new Map<string, number[]>();
       for (const [i, v] of viewerOf) byViewer.set(v, [...(byViewer.get(v) ?? []), i]);
       for (const ids of byViewer.values()) {
@@ -503,9 +549,11 @@ export function createMusePoolAgent(pool: PoolAccount[], opts: { cooldownMs?: nu
   const noVideo = { has: (i: number) => (noVideoAt.get(i) ?? -Infinity) > now() - 30 * 60_000, add: (i: number) => void noVideoAt.set(i, now()), clear: () => noVideoAt.clear() };
 
   function tryTake(usable?: (i: number) => boolean): number | undefined {
-    const free = pool
-      .map((_, i) => i)
-      .filter((i) => !busy.has(i) && !excluded.has(i) && !busyViewers.has(viewerOf.get(i) ?? `#${i}`) && (usable?.(i) ?? true));
+    const allowed = pool.map((_, i) => i).filter((i) => usable?.(i) ?? true);
+    // Every allowed account is logged out: use them anyway so the real error surfaces — for this request only, never by
+    // forgetting the exclusion (another request with different accounts still needs it).
+    const live = allowed.filter((i) => !excluded.has(i));
+    const free = (live.length ? live : allowed).filter((i) => !busy.has(i) && !busyViewers.has(viewerOf.get(i) ?? `#${i}`));
     if (!free.length) return undefined;
     const pick = free.find((i) => !cooling(i)) ?? free[0];
     busy.add(pick);
@@ -554,10 +602,13 @@ export function createMusePoolAgent(pool: PoolAccount[], opts: { cooldownMs?: nu
       });
     }
   }
+  function wakeWaiters(): void {
+    for (const wake of waiters.splice(0)) wake();
+  }
   function release(index: number): void {
     busy.delete(index);
     busyViewers.delete(viewerOf.get(index) ?? `#${index}`);
-    for (const wake of waiters.splice(0)) wake();
+    wakeWaiters();
   }
 
   async function onAccount<T>(run: (account: PoolAccount) => Promise<T>, usable?: (i: number) => boolean, signal?: AbortSignal): Promise<T> {
@@ -587,12 +638,16 @@ export function createMusePoolAgent(pool: PoolAccount[], opts: { cooldownMs?: nu
   async function media(prompt: string, mopts: MuseMediaOptions): Promise<MuseMediaResult> {
     if (mopts.want !== "video") return onAccount((a) => a.media!(prompt, mopts), makes, mopts.signal);
     for (;;) {
+      // Every account was recently told "no video": ask them afresh instead of waiting for one that will never be picked.
+      if (pool.every((_, i) => neverVideo.has(i) || noVideo.has(i))) noVideo.clear();
       try {
         return await onAccount((a) => a.media!(prompt, mopts), (i) => !neverVideo.has(i) && !noVideo.has(i), mopts.signal);
       } catch (err) {
         if (!(err instanceof MuseVideoBlocked)) throw err;
         if (pool.every((_, i) => excluded.has(i) || neverVideo.has(i) || noVideo.has(i))) {
           noVideo.clear();
+          // Callers parked in acquire() were skipped over while every account looked blocked; they must look again now.
+          wakeWaiters();
           throw err;
         }
       }

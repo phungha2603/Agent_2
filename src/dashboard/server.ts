@@ -8,13 +8,13 @@ import { pipeline } from "node:stream/promises";
 import { fileURLToPath } from "node:url";
 import express, { type NextFunction, type Request, type Response } from "express";
 import { Company, isUserError, UserError } from "../orchestrator/scheduler.js";
-import { buildAgents, buildPipelineConfig, buildProjectConfigSnapshot, buildSchedulerSettings, buildVideoDeps } from "../config.js";
+import { buildAgents, buildPipelineConfig, buildProjectConfigSnapshot, buildSchedulerSettings, buildVideoDeps, companyModelMap } from "../config.js";
 import { createMacNotifier } from "./notify.js";
-import { createTelegramNotifier } from "./telegram.js";
+import { batchPhone, createTelegramNotifier } from "./telegram.js";
 import { createGithubOps } from "../verify/gitProject.js";
 import { ContentSeoService } from "../integrations/contentSeo.js";
 import { VideoService } from "../integrations/video/service.js";
-import { basicAuth, isLoopback } from "./auth.js";
+import { allowedHostnames, basicAuth, csrfGuard, hostGuard, isLoopback } from "./auth.js";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const PORT = Number(process.env.DASHBOARD_PORT ?? 4000);
@@ -52,6 +52,8 @@ const SUMMARY_DEBOUNCE_MS = 400;
 
 const notifier = createMacNotifier();
 const phone = createTelegramNotifier();
+// The company's own milestones are batched for the phone; the desktop notifier batches by itself.
+const companyPhone = batchPhone(phone, 4000);
 
 // One set of agents for the whole process: in particular one Muse MCP
 // server, so there's only ever one Chrome on the Muse profile.
@@ -61,7 +63,10 @@ const company = new Company({
   pipeline: buildPipelineConfig(),
   settings: buildSchedulerSettings(),
   projectConfig: buildProjectConfigSnapshot,
-  notify: notifier,
+  notify: (title, body, path) => {
+    notifier?.(title, body);
+    companyPhone?.(`Công ty AI · ${title}`, body, path);
+  },
   projectsRoot: process.env.PROJECTS_ROOT?.trim() || undefined,
   github: process.env.GITHUB_PROJECTS === "0" ? undefined : createGithubOps({ visibility: process.env.GITHUB_PROJECTS_VISIBILITY === "public" ? "public" : "private" }),
 });
@@ -69,25 +74,21 @@ const company = new Company({
 const contentSeo = process.env.CONTENTSEO_DIR?.trim() ? new ContentSeoService(process.env.CONTENTSEO_DIR.trim()) : undefined;
 const video = new VideoService(buildVideoDeps(agents.muse));
 
+function publicOrigins(): string[] {
+  try {
+    return process.env.DASHBOARD_PUBLIC_URL?.trim() ? [new URL(process.env.DASHBOARD_PUBLIC_URL.trim()).origin] : [];
+  } catch {
+    return [];
+  }
+}
+
 const app = express();
 app.disable("x-powered-by");
 // For uptime checks; says nothing about the company.
 app.get("/healthz", (_req, res) => res.json({ ok: true }));
 if (AUTH_ENABLED) app.use(basicAuth(AUTH_USER!, AUTH_PASSWORD!));
-// Same-origin CSRF guard for browser-originated mutating API calls; non-browser tools without Origin/Referer still work.
-const MUTATING_METHODS = new Set(["POST", "PUT", "DELETE", "PATCH"]);
-app.use("/api", (req, res, next) => {
-  if (!MUTATING_METHODS.has(req.method)) return next();
-  const source = req.headers.origin !== undefined ? req.headers.origin : req.headers.referer;
-  if (source === undefined) return next();
-  const expectedHost = req.headers.host?.toLowerCase();
-  try {
-    if (expectedHost && new URL(source).host.toLowerCase() === expectedHost) return next();
-  } catch {
-    // Malformed Origin/Referer header — reject below.
-  }
-  res.status(403).json({ error: "Yêu cầu khác nguồn bị chặn." });
-});
+if (!AUTH_ENABLED) app.use(hostGuard(allowedHostnames()));
+app.use("/api", csrfGuard(publicOrigins()));
 app.use(express.json({ limit: "1mb" }));
 app.use(express.static(path.join(__dirname, "public")));
 // Three separate pages in one process: the AI company at /, Content SEO and Auto Video on their own.
@@ -102,6 +103,14 @@ const route = (fn: (req: Request, res: Response) => Promise<unknown>) => (req: R
 };
 const str = (v: unknown) => (typeof v === "string" ? v : undefined);
 
+/** A file download whose name may hold Vietnamese letters: Express writes the RFC 5987 form, a raw non-ASCII header value would be a 500. */
+function sendDownload(res: Response, filename: string, type: string, content: string) {
+  res.attachment(filename);
+  res.setHeader("X-Content-Type-Options", "nosniff");
+  res.type(type).send(content);
+}
+
+app.get("/api/models", (_req, res) => res.json(companyModelMap()));
 app.get("/api/status", route(async (_req, res) => res.json(await company.statusSnapshot())));
 app.get("/api/timeline", route(async (_req, res) => res.json(await company.timeline())));
 app.get("/api/scoreboard", route(async (_req, res) => res.json(await company.scoreboard())));
@@ -121,25 +130,18 @@ app.get("/api/projects/:id/guide", route(async (req, res) => {
 // The AI conversation of a plan, task by task and stage by stage; ?download=1 (with task/stage/round to narrow it) as Markdown.
 app.get("/api/conversation", route(async (req, res) => {
   if (!req.query.download) {
-    // Full prompts and replies only for the thread being read; the list carries their sizes.
-    const conv = await company.conversation(str(req.query.plan));
-    const open = str(req.query.task);
-    return res.json({
-      ...conv,
-      threads: conv.threads.map((t) =>
-        t.id === open ? t : { ...t, segments: t.segments.map((s) => ({ ...s, calls: s.calls.map((c) => ({ ...c, prompt: "", output: "", promptChars: c.prompt.length, outputChars: c.output.length })) })) },
-      ),
-    });
+    // Full prompts and replies only for the thread being read; the others are read as sizes only.
+    return res.json(await company.conversation(str(req.query.plan), str(req.query.task) ?? ""));
   }
-  const f = await company.conversationFile(String(req.query.plan ?? ""), { taskId: str(req.query.task), stage: str(req.query.stage), round: req.query.round ? Number(req.query.round) : undefined });
-  res.setHeader("Content-Disposition", `attachment; filename="${f.filename.replace(/"/g, "")}"`);
-  res.type("text/markdown").send(f.content);
+  const round = req.query.round === undefined ? undefined : Number(str(req.query.round));
+  if (round !== undefined && !Number.isInteger(round)) return res.status(400).json({ error: "round phải là số nguyên" });
+  const f = await company.conversationFile(str(req.query.plan) ?? "", { taskId: str(req.query.task), stage: str(req.query.stage), round });
+  sendDownload(res, f.filename, "text/markdown", f.content);
 }));
 app.get("/api/artifacts/content", route(async (req, res) => {
-  const art = await company.artifactContent(String(req.query.taskId), String(req.query.kind) as any, str(req.query.path));
+  const art = await company.artifactContent(str(req.query.taskId) ?? "", (str(req.query.kind) ?? "") as any, str(req.query.path));
   if (req.query.download) {
-    res.setHeader("Content-Disposition", `attachment; filename="${art.filename.replace(/"/g, "")}"`);
-    res.type("text/plain").send(art.content);
+    sendDownload(res, art.filename, "text/plain", art.content);
   } else {
     res.json(art);
   }
@@ -150,37 +152,69 @@ app.get("/api/artifacts/content", route(async (req, res) => {
 type Topic = "company" | "video" | "seo";
 const topicOf = (event: string): Topic => (event === "video" ? "video" : event === "contentseo" ? "seo" : "company");
 const clients = new Map<Response, Topic | null>();
+const MAX_SSE_CLIENTS = 50;
+/** A client that has not read this much is stalled (lost network, sleeping laptop): dropped instead of buffering for it. */
+const MAX_SSE_BACKLOG_BYTES = 2 * 1024 * 1024;
+const dropClient = (c: Response) => {
+  clients.delete(c);
+  try {
+    c.end();
+  } catch {
+    // Ignore errors while tearing down a dead SSE stream.
+  }
+};
 const broadcast = (event: string, data: unknown) => {
   const topic = topicOf(event);
   let frame: string | undefined;
   for (const [c, want] of [...clients]) {
     if (want && want !== topic) continue;
     try {
-      if (c.writableEnded || c.destroyed) {
-        clients.delete(c);
+      if (c.writableEnded || c.destroyed || c.writableLength > MAX_SSE_BACKLOG_BYTES) {
+        dropClient(c);
         continue;
       }
       c.write((frame ??= `event: ${event}\ndata: ${JSON.stringify(data)}\n\n`));
     } catch {
-      clients.delete(c);
-      try {
-        c.end();
-      } catch {
-        // Ignore errors while tearing down a dead SSE stream.
-      }
+      dropClient(c);
     }
   }
 };
+/** Whether anyone is watching this page: a snapshot nobody will receive is not worth computing. */
+const watching = (topic: Topic) => [...clients.values()].some((want) => want === null || want === topic);
 
-function debounced(ms: number, fn: () => Promise<void> | void): () => void {
+/**
+ * Runs `fn` at most once at a time: a trigger during a run is remembered and
+ * answered by one more run afterwards, so a slow earlier snapshot can never
+ * arrive after a newer one.
+ */
+function debounced(ms: number, fn: () => Promise<void> | void, topic: Topic = "company"): () => void {
   let timer: NodeJS.Timeout | null = null;
-  return () => {
+  let inFlight = false;
+  let dirty = false;
+  const run = async () => {
+    if (inFlight) {
+      dirty = true;
+      return;
+    }
+    inFlight = true;
+    try {
+      if (watching(topic)) await Promise.resolve(fn()).catch(() => {});
+    } finally {
+      inFlight = false;
+      if (dirty) {
+        dirty = false;
+        schedule();
+      }
+    }
+  };
+  const schedule = () => {
     if (timer) return;
-    timer = setTimeout(async () => {
+    timer = setTimeout(() => {
       timer = null;
-      if (clients.size) await Promise.resolve(fn()).catch(() => {});
+      void run();
     }, ms);
   };
+  return schedule;
 }
 
 // Telemetry and the bottleneck/handoff summary depend on every slot — recompute them at most a few times a second.
@@ -198,7 +232,7 @@ company.on("slot", (slotId: string) => {
     slotId,
     setTimeout(async () => {
       pendingSlots.delete(slotId);
-      if (clients.size) broadcast("slot", await company.slotSnapshot(slotId).catch(() => null));
+      if (watching("company")) broadcast("slot", await company.slotSnapshot(slotId).catch(() => null));
     }, SLOT_DEBOUNCE_MS),
   );
 });
@@ -206,7 +240,19 @@ company.on("plan", debounced(SLOT_DEBOUNCE_MS, async () => broadcast("plan", awa
 company.on("engines", debounced(SLOT_DEBOUNCE_MS, () => broadcast("engines", company.engineSnapshot())));
 company.on("control", pushSummary);
 company.on("rebalance", debounced(SLOT_DEBOUNCE_MS, () => broadcast("rebalance", company.rebalanceSnapshot())));
-company.on("live", (chunk) => broadcast("live", chunk));
+// Streamed text arrives token by token. Each chunk already carries the buffer so far, so only the latest per task is kept and sent about ten times a second.
+const liveBuffer = new Map<string, unknown>();
+let liveTimer: NodeJS.Timeout | null = null;
+company.on("live", (chunk: { id?: string }) => {
+  if (!watching("company")) return;
+  liveBuffer.set(String(chunk?.id ?? ""), chunk);
+  liveTimer ??= setTimeout(() => {
+    liveTimer = null;
+    const batch = [...liveBuffer.values()];
+    liveBuffer.clear();
+    for (const c of batch) broadcast("live", c);
+  }, 100);
+});
 company.on("call", (c) => broadcast("call", c));
 company.on("lessons", debounced(SLOT_DEBOUNCE_MS, async () => broadcast("lessons", await company.lessonsSummary())));
 company.on("agyQuota", (s) => broadcast("agyQuota", s));
@@ -220,8 +266,8 @@ company.on("agyQuotaExhausted", (s: { resetAt?: string }) => {
   notifier?.("Công ty AI · Gemini (agy) hết hạn mức", when);
   phone?.("Công ty AI · Gemini (agy) hết hạn mức", `${when}\n${ask}`, "/");
 });
-contentSeo?.on("change", debounced(300, () => broadcast("contentseo", contentSeo.snapshot())));
-video.on("change", debounced(300, () => broadcast("video", video.snapshot())));
+contentSeo?.on("change", debounced(300, () => broadcast("contentseo", contentSeo.snapshot()), "seo"));
+video.on("change", debounced(300, () => broadcast("video", video.snapshot()), "video"));
 video.on("finished", (job) => {
   const what: Record<string, string> = { script_review: "Kịch bản chờ duyệt", image_review: "Ảnh chờ duyệt", final_review: "Video chờ xem", published: "Đã đăng", failed: "Lỗi" };
   const title = job.script?.title ?? job.topic ?? "";
@@ -235,6 +281,7 @@ contentSeo?.on("finished", (run) => {
 });
 
 app.get("/api/events", (req, res) => {
+  if (clients.size >= MAX_SSE_CLIENTS) return void res.status(503).set("Retry-After", "10").send("Quá nhiều kết nối SSE.");
   res.writeHead(200, {
     "Content-Type": "text/event-stream",
     "Cache-Control": "no-cache",
@@ -244,19 +291,21 @@ app.get("/api/events", (req, res) => {
   res.write("retry: 3000\n\n");
   const t = String(req.query.topic ?? "");
   clients.set(res, t === "company" || t === "video" || t === "seo" ? t : null);
-  const ping = setInterval(() => {
-    try {
-      if (res.writableEnded || res.destroyed) throw new Error("closed");
-      res.write(": ping\n\n");
-    } catch {
-      clearInterval(ping);
-      clients.delete(res);
-    }
-  }, 25000);
-  req.on("close", () => {
+  const cleanup = () => {
     clearInterval(ping);
     clients.delete(res);
-  });
+  };
+  const ping = setInterval(() => {
+    try {
+      if (res.writableEnded || res.destroyed || res.writableLength > MAX_SSE_BACKLOG_BYTES) throw new Error("closed");
+      res.write(": ping\n\n");
+    } catch {
+      cleanup();
+      dropClient(res);
+    }
+  }, 25000);
+  req.on("close", cleanup);
+  res.on("close", cleanup);
 });
 
 // ---- commands ----
@@ -275,28 +324,28 @@ app.post("/api/tasks/:id/decision", route(async (req, res) => {
 }));
 app.post("/api/tasks/:id/retry", route(async (req, res) => ok(res, await company.retryTask(req.params.id))));
 app.post("/api/tasks/:id/move", route(async (req, res) => {
-  await company.moveTask(req.params.id, String(req.body?.toSlot), req.body?.position === "top" ? "top" : "bottom");
+  await company.moveTask(req.params.id, str(req.body?.toSlot) ?? "", req.body?.position === "top" ? "top" : "bottom");
   ok(res);
 }));
-app.post("/api/approve-all", route(async (_req, res) => ok(res, { approved: await company.approveAllWaiting() })));
+app.post("/api/approve-all", route(async (req, res) => ok(res, { approved: await company.approveAllWaiting(Array.isArray(req.body?.excludeIds) ? req.body.excludeIds.filter((x: unknown): x is string => typeof x === "string") : []) })));
 
 app.post("/api/steer", route(async (req, res) => {
-  const directive = await company.steer(str(req.body?.slotId) ?? null, String(req.body?.text ?? ""), Boolean(req.body?.redo));
+  const directive = await company.steer(str(req.body?.slotId) ?? null, str(req.body?.text) ?? "", Boolean(req.body?.redo));
   ok(res, { directive });
 }));
 app.post("/api/steer/:id/remove", route(async (req, res) => ok(res, await company.removeDirective(req.params.id))));
 
 app.post("/api/artifacts/send", route(async (req, res) => {
   const result = await company.sendArtifact(
-    { taskId: String(req.body?.taskId), kind: req.body?.kind, path: str(req.body?.path) },
-    String(req.body?.toSlot),
+    { taskId: str(req.body?.taskId) ?? "", kind: req.body?.kind, path: str(req.body?.path) },
+    str(req.body?.toSlot) ?? "",
     str(req.body?.note),
   );
   ok(res, result);
 }));
 
 app.post("/api/engines/:engine/promote", route(async (req, res) => {
-  await company.promote(req.params.engine as any, String(req.body?.id ?? ""));
+  await company.promote(req.params.engine as any, str(req.body?.id) ?? "");
   ok(res);
 }));
 app.post("/api/roles/:id/lessons", route(async (req, res) => ok(res, { lesson: await company.addRoleLesson(req.params.id, str(req.body?.text) ?? "") })));
@@ -307,13 +356,14 @@ app.post("/api/lessons/:id/:decision", route(async (req, res) => {
 }));
 app.post("/api/rebalance", route(async (_req, res) => ok(res, { proposal: await company.proposeRebalance() })));
 app.post("/api/rebalance/:id/apply", route(async (req, res) => {
-  const indexes = Array.isArray(req.body?.indexes) ? req.body.indexes.map(Number) : undefined;
+  // Whole, non-negative numbers only, each once: NaN or a repeat from a hand-made request must not reach the proposal.
+  const indexes = Array.isArray(req.body?.indexes) ? [...new Set<number>(req.body.indexes.map(Number).filter((n: number) => Number.isInteger(n) && n >= 0))] : undefined;
   ok(res, await company.applyRebalance(req.params.id, indexes));
 }));
 app.post("/api/rebalance/dismiss", route(async (_req, res) => ok(res, company.dismissRebalance())));
 
 app.get("/api/agy-quota", (_req, res) => res.json(company.agyQuotaSnapshot()));
-app.post("/api/agy-quota/decision", route(async (req, res) => ok(res, await company.decideAgyQuota(String(req.body?.choice ?? "")))));
+app.post("/api/agy-quota/decision", route(async (req, res) => ok(res, await company.decideAgyQuota(str(req.body?.choice) ?? ""))));
 app.post("/api/control/pause", route(async (_req, res) => ok(res, await company.pause())));
 app.post("/api/control/resume", route(async (_req, res) => ok(res, await company.resume())));
 app.post("/api/control/stop", route(async (_req, res) => ok(res, await company.stop())));
@@ -332,6 +382,7 @@ app.post("/api/run-all", route(async (req, res) => {
 function planProject(body: any): {
   dir?: string;
   verifyCommands?: string[];
+  taskCommands?: Record<string, string[]>;
   handoffOn?: "done" | "checkpoint_final";
   autoApprove?: boolean;
   skipClaudeReviewWhenGreen?: boolean;
@@ -344,12 +395,20 @@ function planProject(body: any): {
     : typeof raw === "string"
       ? raw.split("\n")
       : undefined;
+  let taskCommands: Record<string, string[]> | undefined;
+  if (body?.taskCommands && typeof body.taskCommands === "object") {
+    taskCommands = {};
+    for (const [id, v] of Object.entries(body.taskCommands as Record<string, unknown>)) {
+      if (typeof v === "string") taskCommands[id] = v.split("\n");
+      else if (Array.isArray(v)) taskCommands[id] = v.filter((c): c is string => typeof c === "string");
+    }
+  }
   const handoff = str(body?.handoffOn);
   const handoffOn = handoff === "done" || handoff === "checkpoint_final" ? handoff : undefined;
   const autoApprove = typeof body?.autoApprove === "boolean" ? body.autoApprove : undefined;
   const skipClaudeReviewWhenGreen = typeof body?.skipClaudeReviewWhenGreen === "boolean" ? body.skipClaudeReviewWhenGreen : undefined;
   const githubRepo = typeof body?.githubRepo === "boolean" ? body.githubRepo : undefined;
-  return { dir, verifyCommands, handoffOn, autoApprove, skipClaudeReviewWhenGreen, githubRepo };
+  return { dir, verifyCommands, taskCommands, handoffOn, autoApprove, skipClaudeReviewWhenGreen, githubRepo };
 }
 app.post("/api/plan/:id/project", route(async (req, res) => ok(res, await company.updatePlanProject(req.params.id, planProject(req.body)))));
 app.post("/api/plan/:id/decision", route(async (req, res) =>
@@ -491,12 +550,23 @@ app.post("/api/video/jobs/:id/remove", route(async (req, res) => ok(res, await v
 app.post("/api/video/jobs/:id/stats", route(async (req, res) => ok(res, await video.refreshStats(req.params.id))));
 app.post("/api/video/stats", route(async (_req, res) => ok(res, await video.refreshAllStats())));
 
+// Manual housekeeping: temp files, shadow workspaces unused for N days (?days=), compressed old call logs.
+app.post("/api/maintenance/cleanup", route(async (req, res) => {
+  const days = req.body?.shadowDays === undefined ? undefined : Number(req.body.shadowDays);
+  if (days !== undefined && !(Number.isFinite(days) && days >= 0)) return res.status(400).json({ error: "shadowDays phải là số ngày không âm" });
+  ok(res, { report: await company.cleanup({ shadowDays: days }) });
+}));
+
 app.post("/api/reset", route(async (_req, res) => ok(res, await company.reset())));
 
-app.use((err: Error, _req: Request, res: Response, _next: NextFunction) => {
-  if (!isUserError(err)) console.error(err);
+app.use((err: Error & { status?: number; type?: string }, _req: Request, res: Response, _next: NextFunction) => {
   if (res.headersSent) return;
-  res.status(isUserError(err) ? 400 : 500).json({ error: err.message });
+  if (isUserError(err)) return void res.status(400).json({ error: err.message });
+  // Body-parser failures carry their own status: a bad JSON body is the caller's mistake, not a server fault.
+  if (err.type === "entity.too.large" || err.status === 413) return void res.status(413).json({ error: "Nội dung gửi lên quá lớn." });
+  if (err.type === "entity.parse.failed" || err.status === 400) return void res.status(400).json({ error: "JSON gửi lên không hợp lệ." });
+  console.error(err);
+  res.status(500).json({ error: "Lỗi nội bộ của máy chủ. Chi tiết nằm trong log." });
 });
 
 await company.init();
@@ -510,6 +580,7 @@ let shuttingDown = false;
 const shutdown = async () => {
   if (shuttingDown) return;
   shuttingDown = true;
+  await companyPhone?.flush?.().catch(() => {});
   await phone?.flush?.().catch(() => {});
   server.close();
   for (const c of clients.keys()) {
@@ -521,7 +592,8 @@ const shutdown = async () => {
   }
   clients.clear();
   contentSeo?.close();
-  await Promise.all([video.close(), company.close()]);
+  // A close that hangs must not keep the process alive for ever; the work still running is lost either way.
+  await Promise.race([Promise.allSettled([video.close(), company.close()]), new Promise((r) => setTimeout(r, 10_000))]);
   process.exit(0);
 };
 process.on("SIGINT", shutdown);

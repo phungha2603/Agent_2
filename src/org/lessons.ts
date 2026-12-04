@@ -25,6 +25,12 @@ export interface Lesson {
 /** Lessons per role carried into prompts (most recent first), so guidance stays short. */
 export const MAX_LESSONS_IN_PROMPT = 12;
 const MAX_CANDIDATE_CHARS = 1200;
+/** What one lesson may add to a prompt, and all of a role's lessons together. */
+const MAX_LESSON_PROMPT_CHARS = 500;
+const MAX_LESSONS_PROMPT_BUDGET = 3000;
+const MAX_LESSON_STORED_CHARS = 2000;
+/** Dismissed lessons only exist so a proposal is not made twice; they are dropped after this long. */
+const DISMISSED_KEEP_MS = 30 * 24 * 3600 * 1000;
 
 const file = () => path.resolve(process.cwd(), "data/lessons.json");
 
@@ -54,21 +60,31 @@ async function update(fn: (lessons: Lesson[]) => Lesson | undefined): Promise<Le
   return locked(async () => {
     const lessons = await loadLessons();
     const changed = fn(lessons);
-    await save(lessons);
+    const cutoff = Date.now() - DISMISSED_KEEP_MS;
+    const kept = lessons.filter((l) => l.status !== "dismissed" || Date.parse(l.decidedAt ?? l.createdAt) > cutoff);
+    await save(kept);
     return changed;
   });
 }
 
 export async function acceptedLessons(slotId: string): Promise<string[]> {
-  return (await loadLessons())
+  const out: string[] = [];
+  let budget = MAX_LESSONS_PROMPT_BUDGET;
+  const recent = (await loadLessons())
     .filter((l) => l.slotId === slotId && l.status === "accepted")
     .sort((a, b) => (b.decidedAt ?? b.createdAt).localeCompare(a.decidedAt ?? a.createdAt))
-    .slice(0, MAX_LESSONS_IN_PROMPT)
-    .map((l) => l.text);
+    .slice(0, MAX_LESSONS_IN_PROMPT);
+  for (const l of recent) {
+    const text = l.text.length > MAX_LESSON_PROMPT_CHARS ? `${l.text.slice(0, MAX_LESSON_PROMPT_CHARS)}…` : l.text;
+    if (text.length > budget) break; // newest first: older ones are the ones to drop
+    budget -= text.length;
+    out.push(text);
+  }
+  return out;
 }
 
 export function addLesson(slotId: string, text: string, status: Lesson["status"] = "accepted", source?: Lesson["source"]): Promise<Lesson | undefined> {
-  const clean = text.trim();
+  const clean = text.trim().slice(0, MAX_LESSON_STORED_CHARS);
   if (!clean) throw new Error("Bài học trống.");
   const now = new Date().toISOString();
   return update((lessons) => {
@@ -85,7 +101,7 @@ export function decideLesson(id: string, decision: "accept" | "dismiss" | "remov
     if (decision === "remove") return lessons.splice(i, 1)[0];
     const l = lessons[i];
     l.status = decision === "accept" ? "accepted" : "dismissed";
-    if (decision === "accept" && text?.trim()) l.text = text.trim();
+    if (decision === "accept" && text?.trim()) l.text = text.trim().slice(0, MAX_LESSON_STORED_CHARS);
     l.decidedAt = new Date().toISOString();
     return l;
   });
@@ -99,10 +115,16 @@ export function decideLesson(id: string, decision: "accept" | "dismiss" | "remov
 export async function proposeLessonFrom(task: TaskRecord): Promise<Lesson | undefined> {
   const log = task.feedbackLog ?? [];
   if (!task.slotId || !log.length) return undefined;
-  const existing = await loadLessons();
-  if (existing.some((l) => l.source?.taskId === task.id && l.status === "pending")) return undefined;
   const rounds = log.length;
   const lines = log.slice(-3).map((f) => `- [${f.by}] ${f.text.replace(/\s+/g, " ").slice(0, 360)}`);
   const text = `Task «${task.context.title}» phải sửa ${rounds} lần trước khi được duyệt. Phản hồi chính:\n${lines.join("\n")}`.slice(0, MAX_CANDIDATE_CHARS);
-  return addLesson(task.slotId, text, "pending", { taskId: task.id, title: task.context.title });
+  const slotId = task.slotId;
+  const now = new Date().toISOString();
+  // The duplicate check lives inside the locked update: two shipments of one task at once would both pass it outside.
+  return update((lessons) => {
+    if (lessons.some((l) => l.source?.taskId === task.id && l.status === "pending")) return undefined;
+    const lesson: Lesson = { id: randomUUID(), slotId, text, status: "pending", createdAt: now, source: { taskId: task.id, title: task.context.title } };
+    lessons.push(lesson);
+    return lesson;
+  });
 }

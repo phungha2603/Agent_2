@@ -36,6 +36,8 @@ function abortError(): Error {
   return err;
 }
 
+const MAX_CAPTURE_CHARS = 4 * 1024 * 1024;
+
 export function runCli(
   bin: string,
   args: string[],
@@ -51,16 +53,30 @@ export function runCli(
 ): Promise<ProcessResult> {
   return new Promise((resolve, reject) => {
     if (signal?.aborted) return reject(abortError());
-    const child = spawn(bin, args, { cwd, stdio: ["pipe", "pipe", "pipe"], env });
+    // detached: the CLI leads its own process group, so Stop/timeout also reaches the tools and subprocesses it started.
+    const child = spawn(bin, args, { cwd, stdio: ["pipe", "pipe", "pipe"], env, detached: process.platform !== "win32" });
     let stdout = "";
     let stderr = "";
     let timedOut = false;
     let aborted = false;
     let killTimer: ReturnType<typeof setTimeout> | undefined;
+    const signalGroup = (sig: NodeJS.Signals) => {
+      try {
+        if (child.pid && process.platform !== "win32") process.kill(-child.pid, sig);
+        else child.kill(sig);
+      } catch {
+        // already gone
+      }
+    };
     const kill = () => {
-      child.kill("SIGTERM");
-      killTimer ??= setTimeout(() => child.kill("SIGKILL"), 5000);
+      signalGroup("SIGTERM");
+      killTimer ??= setTimeout(() => signalGroup("SIGKILL"), 5000);
       killTimer.unref();
+    };
+    // A streaming call handles each line as it arrives; keeping every byte of a long session as well only grows memory.
+    const append = (cur: string, chunk: string) => {
+      cur += chunk;
+      return cur.length > 2 * MAX_CAPTURE_CHARS ? cur.slice(-MAX_CAPTURE_CHARS) : cur;
     };
     const timer = setTimeout(() => {
       timedOut = true;
@@ -79,11 +95,11 @@ export function runCli(
     child.stdout.setEncoding("utf8");
     child.stderr.setEncoding("utf8");
     child.stdout.on("data", (chunk: string) => {
-      stdout += chunk;
+      stdout = append(stdout, chunk);
       onStdout?.(chunk);
     });
     child.stderr.on("data", (chunk: string) => {
-      stderr += chunk;
+      stderr = append(stderr, chunk);
       onStderr?.(chunk);
     });
     child.on("error", (err) => {
@@ -296,7 +312,8 @@ export function createClaudeCliAgent(
       } catch (err) {
         if (!(err instanceof LeanFlagsUnsupported)) throw err;
         if (/(--tools|--strict-mcp-config|--mcp-config|--disable-slash-commands)/i.test(err.message)) lean = false;
-        useSettingSources = false;
+        // Only the flag the CLI complained about is turned off: a bad --tools must not also drop the setting sources.
+        if (/--setting-sources/i.test(err.message)) useSettingSources = false;
         out = await attempt();
       }
       const verdict = verdictFor(prompt, out.text);

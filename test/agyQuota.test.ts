@@ -145,4 +145,77 @@ describe("AgyQuotaGate", () => {
   it("refuses a decision when the quota is not out", async () => {
     await expect(makeGate().decide("claude")).rejects.toThrow(/không hết/);
   });
+
+  it("asks the CEO again for a later exhaustion once agy has answered after a re-check", async () => {
+    const gate = new AgyQuotaGate({ file: path.join(dir, "agy-quota.json"), now: () => now, recheckMs: 1000 });
+    gates.push(gate);
+    let agyDown = true;
+    const gemini: Agent = {
+      role: "gemini",
+      async send(_p, _c, opts) {
+        if (opts?.tier !== "strong") return { role: "gemini", content: "light" };
+        if (agyDown) throw new AntigravityQuotaExhausted("quota, no reset time"); // no reset time named
+        return { role: "gemini", content: "agy" };
+      },
+    };
+    const claude: Agent = { role: "claude", async send() { return { role: "claude", content: "claude" }; } };
+    const asked: AgyQuotaState[] = [];
+    gate.on("exhausted", (st) => asked.push(st));
+    const agent = gate.wrap(gemini, claude);
+
+    const first = agent.send("REVIEW: a", {} as never, { tier: "strong" });
+    await flush();
+    await gate.decide("light");
+    expect((await first).content).toBe("light");
+    expect(asked).toHaveLength(1);
+
+    now += 1500; // re-check time passes; agy works again
+    agyDown = false;
+    expect((await agent.send("REVIEW: b", {} as never, { tier: "strong" })).content).toBe("agy");
+
+    now += 24 * 3_600_000; // days later, exhausted again
+    agyDown = true;
+    const again = agent.send("REVIEW: c", {} as never, { tier: "strong" });
+    await flush();
+    expect(asked).toHaveLength(2); // the old "light" choice was not silently reused
+    await gate.decide("claude");
+    expect((await again).content).toBe("claude");
+  });
+
+  it("does not spin when the reset time is already in the past", async () => {
+    const gate = makeGate();
+    let calls = 0;
+    const gemini: Agent = {
+      role: "gemini",
+      async send() {
+        calls++;
+        throw new AntigravityQuotaExhausted("quota", -1000);
+      },
+    };
+    const claude: Agent = { role: "claude", async send() { return { role: "claude", content: "claude" }; } };
+    const asked: AgyQuotaState[] = [];
+    gate.on("exhausted", (st) => asked.push(st));
+    const p = gate.wrap(gemini, claude).send("REVIEW: a", {} as never, { tier: "strong" });
+    await new Promise((r) => setTimeout(r, 30));
+    expect(calls).toBe(1);
+    expect(asked).toHaveLength(1);
+    await gate.decide("claude");
+    expect((await p).content).toBe("claude");
+  });
+});
+
+import { servedModel } from "../src/agents/antigravity.js";
+
+describe("agy output checks", () => {
+  it("does not read a quota failure out of an unrelated 429", () => {
+    expect(agyQuotaFailure("listening on port 4290, id 1429, 429 lines written")).toBeUndefined();
+    expect(agyQuotaFailure("HTTP status 429 Too Many Requests")).toEqual({});
+  });
+
+  it("confirms a model only when the log resolved exactly that name", () => {
+    const log = "Resolving model gemini-3-pro\nPropagating selected model override to backend\n";
+    expect(servedModel(log, "gemini-3-pro")).toBe(true);
+    expect(servedModel(log, "gemini-3")).toBe(false);
+    expect(servedModel("Resolving model gemini-3.1\nPropagating selected model override to backend", "gemini-3")).toBe(false);
+  });
 });

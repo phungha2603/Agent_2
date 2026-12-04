@@ -10,7 +10,7 @@ Trạng thái: `Chờ chốt` (cần mày quyết định) · `Chờ yêu cầu`
 
 | # | Việc | Trạng thái | Đang chờ gì | Chi tiết |
 |---|---|---|---|---|
-| 1 | Trend Radar: thu tin nóng/xu hướng từ báo, Google, YouTube, Threads… về tab "Xu hướng" | Chờ chốt | Mày trả lời D1–D8 ở file chi tiết; nói "chốt" thì mới viết code (Giai đoạn 1) | [docs/plan-trend-radar.md](docs/plan-trend-radar.md) |
+| 1 | Trend Radar: thu tin nóng/xu hướng từ báo, Google, YouTube, Threads… về tab "Xu hướng" | Chờ yêu cầu | D1–D8 đã chốt 2026-12-04; chờ mày nói "chốt" thì mới viết code (Giai đoạn 1) | [docs/plan-trend-radar.md](docs/plan-trend-radar.md) |
 
 ## Đã xong gần đây
 

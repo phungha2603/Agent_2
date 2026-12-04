@@ -99,7 +99,10 @@ export class AgyQuotaGate extends EventEmitter {
       const s = this.active();
       if (!s) {
         try {
-          return await gemini.send(prompt, context, { ...opts, strongQuota: "throw" });
+          const res = await gemini.send(prompt, context, { ...opts, strongQuota: "throw" });
+          // agy answered: the quota is back, so the next exhaustion is a new event the CEO must be asked about.
+          this.carryChoice = undefined;
+          return res;
         } catch (err) {
           if ((err as Error).name !== "AntigravityQuotaExhausted" || opts.signal?.aborted) throw err;
           await this.exhausted(err as Error & { resetInMs?: number });
@@ -129,7 +132,7 @@ export class AgyQuotaGate extends EventEmitter {
     const now = this.now();
     this.state = {
       since: new Date(now).toISOString(),
-      resetAt: err.resetInMs ? new Date(now + err.resetInMs).toISOString() : undefined,
+      resetAt: err.resetInMs && err.resetInMs > 0 ? new Date(now + err.resetInMs).toISOString() : undefined,
       message: err.message,
     };
     const carried = this.carryChoice;
@@ -168,7 +171,10 @@ export class AgyQuotaGate extends EventEmitter {
     clearTimeout(this.expiryTimer);
     const end = this.state && this.endOf(this.state);
     if (end === undefined) return;
-    this.expiryTimer = setTimeout(() => this.active(), Math.min(MAX_TIMER_MS, Math.max(0, end - this.now())));
+    this.expiryTimer = setTimeout(() => {
+      // A wait longer than the timer limit was cut short: arm the rest, or a "wait" choice would never be woken.
+      if (this.active()) this.armExpiry();
+    }, Math.min(MAX_TIMER_MS, Math.max(0, end - this.now())));
     this.expiryTimer.unref?.();
   }
 

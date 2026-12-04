@@ -8,6 +8,7 @@ const DEFAULT_MODEL = "claude-sonnet-5";
 // Architecture guides are meant to be step-by-step and exhaustive; 2048
 // tokens used to cut them off mid-guide.
 const MAX_TOKENS = 8192;
+const HTTP_TIMEOUT_MS = Number(process.env.CLAUDE_HTTP_TIMEOUT_MS) || 10 * 60_000;
 
 /**
  * Calls the Claude API. Used for the architecture role (writes specs, not
@@ -25,7 +26,7 @@ export function createClaudeAgent(opts: { apiKey: string; model?: string }): Age
         if (attempt++ > 0) onChunk?.("\n…(retrying)…\n");
         const res = await fetch("https://api.anthropic.com/v1/messages", {
           method: "POST",
-          signal: sendOpts?.signal,
+          signal: sendOpts?.signal ? AbortSignal.any([sendOpts.signal, AbortSignal.timeout(HTTP_TIMEOUT_MS)]) : AbortSignal.timeout(HTTP_TIMEOUT_MS),
           headers: {
             "Content-Type": "application/json",
             "x-api-key": opts.apiKey,
@@ -57,8 +58,16 @@ export function createClaudeAgent(opts: { apiKey: string; model?: string }): Age
             }
           }
         }
+        // The last event may arrive without its blank-line terminator, and a multi-byte character may be split across chunks.
+        for (const payload of [...decoder.push(utf8.decode()), ...decoder.flush()]) {
+          const piece = anthropicChunkText(payload);
+          if (piece) {
+            full += piece;
+            onChunk(piece);
+          }
+        }
         return { text: full };
-      });
+      }, { signal: sendOpts?.signal });
       const verdict = verdictFor(prompt, text);
       return { role: "claude", content: text, verdict };
     },

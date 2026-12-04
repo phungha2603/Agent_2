@@ -172,3 +172,52 @@ describe("isTransientApiError", () => {
     expect(isTransientApiError(new HttpStatusError(401, "unauthorized"))).toBe(false);
   });
 });
+
+describe("retry hardening", () => {
+  it("treats 500/502/504 as transient", () => {
+    for (const status of [500, 502, 504]) expect(isTransientApiError(new HttpStatusError(status, "x"))).toBe(true);
+    expect(isTransientApiError(new HttpStatusError(400, "x"))).toBe(false);
+  });
+
+  it("ends the backoff wait the moment the signal aborts", async () => {
+    const ac = new AbortController();
+    const started = Date.now();
+    const p = withRetry(async () => { throw new HttpStatusError(503, "overloaded"); }, { baseDelayMs: 60_000, signal: ac.signal });
+    setTimeout(() => ac.abort(), 20);
+    await expect(p).rejects.toMatchObject({ name: "AbortError" });
+    expect(Date.now() - started).toBeLessThan(2000);
+  });
+
+  it("drops the key that was rejected, not whichever key the shared pointer sits on after a concurrent rotation", async () => {
+    const pool = createKeyPool(["bad", "good", "other"]);
+    let release!: () => void;
+    const gate = new Promise<void>((r) => (release = r));
+    // Call A starts on "bad" and is still in flight when call B rotates the pointer to "good".
+    const a = withKeyRotation(pool, async (key) => {
+      if (key === "bad") {
+        await gate;
+        throw new HttpStatusError(401, "invalid key");
+      }
+      return key;
+    });
+    pool.rotate(); // a concurrent call moved the pointer on
+    expect(pool.current()).toBe("good");
+    release();
+    expect(await a).toBe("good");
+    // "bad" is gone; "good" was never dropped.
+    const seen = new Set<string>();
+    for (let i = 0; i < 4; i++) {
+      seen.add(pool.current());
+      pool.rotate();
+    }
+    expect(seen).toEqual(new Set(["good", "other"]));
+  });
+
+  it("rotates away from a rate-limited key only if it is still the current one", () => {
+    const pool = createKeyPool(["a", "b", "c"]);
+    pool.rotate("a");
+    expect(pool.current()).toBe("b");
+    pool.rotate("a"); // stale: someone already moved on from "a"
+    expect(pool.current()).toBe("b");
+  });
+});

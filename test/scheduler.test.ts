@@ -222,6 +222,25 @@ describe("Company scheduler", () => {
   });
 });
 
+describe("recovery after a crash", () => {
+  it("queues the tasks of an approved plan that were saved but never reached the slots", async () => {
+    const { company: c, dir } = await setup();
+    const plan = await c.startPlan("goal", path.join(dir, "recover-project"));
+    await waitFor(async () => (await c.planSnapshot())?.status === "awaiting_approval");
+    await c.decidePlan(plan.id, true, undefined, { verifyCommands: ["true"] });
+    const before = (await allTasks(c)).length;
+    expect(before).toBeGreaterThan(0);
+    // The process died after the tasks were written and before the slots were updated.
+    await c.stop();
+    await (c as any).mutateState((st: any) => {
+      for (const id of Object.keys(st.slots)) st.slots[id] = [];
+    });
+    expect((await allTasks(c)).length).toBe(0);
+    await (c as any).recoverAfterCrash();
+    expect((await allTasks(c)).length).toBe(before);
+  });
+});
+
 describe("plan project settings", () => {
   it("runs every task of the plan in the plan's own directory with its own commands, and won't approve without commands", async () => {
     const { company: c, dir } = await setup();
@@ -240,6 +259,20 @@ describe("plan project settings", () => {
     const tasks = await allTasks(c);
     const detail = await c.taskDetail(tasks[0].id);
     expect(detail.task.projectConfig).toMatchObject({ verifyCwd: projectDir, verifyCommands: ["ls notes/*.md", "true"], handoffOn: "checkpoint_final" });
+  });
+
+  it("refuses dangerous project directories and lets the CEO edit or drop commands the planner gave a task", async () => {
+    const { company: c, dir } = await setup();
+    const os = await import("node:os");
+    for (const bad of ["/", os.homedir(), "/usr/local", process.cwd()]) {
+      await expect(c.startPlan("goal", bad)).rejects.toThrow(/không được dùng/);
+    }
+    const plan = await c.startPlan("goal", path.join(dir, "safe-project"));
+    await waitFor(async () => (await c.planSnapshot())?.status === "awaiting_approval");
+    await expect(c.updatePlanProject(plan.id, { dir: "/" })).rejects.toThrow(/không được dùng/);
+    const withOwn = await c.updatePlanProject(plan.id, { taskCommands: { "E1.S1": ["echo mine", " "], E1: [] } });
+    expect(withOwn.epics?.[0].subtasks[0].verifyCommands).toEqual(["echo mine"]);
+    expect(withOwn.epics?.[0].verifyCommands).toEqual([]);
   });
 
   it("warns when the project directory already holds other files", async () => {
@@ -269,6 +302,19 @@ describe("auto-approve and notifications", () => {
     const t = (await allTasks(c))[0];
     expect((await c.taskDetail(t.id)).task.trace?.some((e: any) => /Auto-approved/.test(e.text))).toBe(true);
     await waitFor(() => notes.includes("Kế hoạch hoàn tất"));
+  }, 30_000);
+
+  it("never auto-approves a task from a slot behind an approval gate", async () => {
+    const { company: c, dir } = await setup();
+    await c.setGate("AG-08", false); // AG-10 stays gated (default)
+    const plan = await c.startPlan("Ship it", path.join(dir, "gated"));
+    await waitFor(async () => (await c.planSnapshot())?.status === "awaiting_approval");
+    await c.decidePlan(plan.id, true, undefined, { autoApprove: true, handoffOn: "checkpoint_final" });
+    await waitFor(async () => (await allTasks(c)).some((x: any) => x.title.startsWith("E3.S3") && x.queueState === "waiting_you"), 20000);
+    const gated = (await allTasks(c)).find((x: any) => x.title.startsWith("E3.S3"));
+    expect(gated.gated).toBe(true);
+    expect(gated.queueState).toBe("waiting_you");
+    expect(gated.stage).toBe("checkpoint_final");
   }, 30_000);
 
   it("still waits for the CEO when a result has a red warning", async () => {

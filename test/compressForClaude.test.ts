@@ -111,4 +111,12 @@ describe("compressForClaude", () => {
     expect(out).toContain("noise line 199");
     expect(out).not.toContain("noise line 5 ");
   });
+
+  it("keeps a FAILED syntax/role check block even after a long passing command", () => {
+    const noise = Array.from({ length: 200 }, (_, i) => `noise line ${i} ${"x".repeat(20)}`);
+    const checks = ["== Syntax check of the files written this attempt: 1 FAILED ==", "- a.py: SyntaxError: invalid syntax (line 3)"];
+    const out = condenseVerificationLog(["$ python3 -m pytest", ...noise, "OK", "", ...checks].join("\n"), []);
+    expect(out).toContain(checks.join("\n"));
+    expect(out).not.toContain("noise line 5 ");
+  });
 });

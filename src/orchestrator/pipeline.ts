@@ -18,6 +18,7 @@ import { newTaskId } from "../store/taskStore.js";
 import { parseFileBlocks, writeFiles } from "../apply/applyFiles.js";
 import { readFile } from "node:fs/promises";
 import path from "node:path";
+import { isAbortError } from "../agents/abort.js";
 import { checkFiles, checkWrittenFiles, formatFileProblems } from "../verify/fileChecks.js";
 import { prepareShadow, type IsolationConfig } from "../verify/workspace.js";
 import { failureDigest } from "../verify/failureDigest.js";
@@ -219,6 +220,7 @@ const PROMPTS = {
     "followed by the FULL contents of that file (not a diff) inside ONE fenced code block: a line of three backticks (plus the language) before it and a line of three backticks after it. " +
     "If the file itself contains a line of three backticks (e.g. a Markdown file with code samples), fence it with four or more backticks instead. " +
     "Only what is inside each file's code block is written to disk — put any explanation, notes or logs outside the code blocks, never inside them. " +
+    "To remove a file that must no longer exist (only one on the guide's `FILES:` line), write a line `DELETE: relative/path/to/file.ext` with no code block. " +
     "Do not skip writing a file's contents, and do not just describe what a file would contain. " +
     "Write only the files on the guide's `FILES:` line — a reply that writes any other file is rejected as a whole. " +
     "The orchestrator builds and tests the files on the user's machine itself after you reply; whatever you ran in your own environment is not taken as proof that anything works.",
@@ -303,6 +305,9 @@ export function specProblem(spec: string, opts: { requireLength: boolean }): str
   if (opts.requireLength && len < MIN_SPEC_CHARS) {
     return `it is only ${len} characters — a note about the guide, not the guide`;
   }
+  if (opts.requireLength && /^(---|\*\*\*|Index:|diff )/.test(spec.trim())) {
+    return "it is a diff, not the complete guide";
+  }
   if (opts.requireLength && !allowedFilesFrom(spec)) {
     return "it has no closing `FILES: ...` line listing the files the engineer may write";
   }
@@ -311,24 +316,31 @@ export function specProblem(spec: string, opts: { requireLength: boolean }): str
 
 /** The file patterns on the guide's last `FILES:` line, or undefined if it has none (older guides: no limit). */
 export function allowedFilesFrom(spec: string | undefined): string[] | undefined {
-  const lines = [...(spec ?? "").matchAll(/^[ \t>*_`-]*FILES:[*_`]*[ \t]*(.+)$/gim)];
+  const lines = [...(spec ?? "").matchAll(/^([ \t>*_`-]*)FILES:([*_`]*)[ \t]*(.+)$/gim)];
   if (!lines.length) return undefined;
-  const list = lines[lines.length - 1][1]
+  const last = lines[lines.length - 1];
+  // A closing "**" belongs to the line only when the line opened bold ("**FILES:** a, b**"); otherwise "src/**" is a glob.
+  let body = last[3];
+  if (/\*\*/.test(last[1] + last[2]) && body.endsWith("**")) body = body.slice(0, -2);
+  const list = body
     .split(",")
-    .map((p) => p.replace(/[`*_]+$/g, "").replace(/^[`]+|[`]+$/g, "").trim())
+    .map((p) => p.trim().replace(/^`+|`+$/g, "").trim())
     .filter(Boolean);
   return list.length ? list : undefined;
 }
 
 /** Whether `file` is one of the allowed patterns (`*` = within one segment, `**` = across segments). */
 export function fileAllowed(file: string, patterns: string[]): boolean {
-  const norm = (p: string) => p.replace(/^\.\//, "");
+  const norm = (p: string) => path.posix.normalize(p.replace(/\\/g, "/")).replace(/^\.\//, "");
+  const target = norm(file);
+  // "src/../package.json" must not pass for "src/**": climbing out, or an absolute path, is never allowed.
+  if (target.startsWith("/") || target === ".." || target.startsWith("../") || target.includes("/../")) return false;
   return patterns.some((pat) => {
     const re = norm(pat)
       .split(/(\*\*|\*)/)
       .map((part) => (part === "**" ? ".*" : part === "*" ? "[^/]*" : part.replace(/[.+?^${}()|[\]\\]/g, "\\$&")))
       .join("");
-    return new RegExp(`^${re}$`).test(norm(file));
+    return new RegExp(`^${re}$`).test(target);
   });
 }
 
@@ -465,14 +477,14 @@ export function isTerminal(task: TaskRecord): boolean {
  * holding the shared workspace lock; only applyImplementation below, which
  * actually touches disk, needs it.
  */
-export async function draftImplementation(task: TaskRecord, agents: Agents, hooks: AdvanceHooks = {}, config?: Pick<PipelineConfig, "roles">): Promise<void> {
+export async function draftImplementation(task: TaskRecord, agents: Agents, hooks: AdvanceHooks = {}, config?: Pick<PipelineConfig, "roles" | "verify">): Promise<void> {
   const opts: SendOptions = { onChunk: hooks.onChunk, taskId: task.id, signal: hooks.signal };
   const feedback = task.context.reviewFeedback?.length
     ? `\n\nAddress this feedback from the previous attempt:\n${task.context.reviewFeedback.join("\n")}`
     : "";
   // The engineer can't read the project: give it the current contents of
   // the files it may write, instead of letting it rebuild them from memory.
-  task.context.projectFiles = await collectProjectFiles(task, task.projectConfig?.verifyCwd, allowedFilesFrom(task.context.architectureSpec) ?? []);
+  task.context.projectFiles = await collectProjectFiles(task, config ? resolveVerify(task, config as PipelineConfig).cwd : task.projectConfig?.verifyCwd, allowedFilesFrom(task.context.architectureSpec) ?? []);
   const role = await roleGuidance(task, config, "implementation");
   const res = await agents.muse.send(PROMPTS.implementation + (role ?? "") + feedback, pruneContext("implementation", task.context), opts);
   task.context.implementationDiff = res.content;
@@ -523,7 +535,7 @@ export async function applyImplementation(task: TaskRecord, config: PipelineConf
         .filter((f) => !fileAllowed(f.path, allowed))
         .map((f) => ({ path: f.path, problems: [`not on the guide's FILES: line (${allowed.join(", ")}) — only those files may be written`] }))
     : [];
-  const broken = await checkFiles(files.filter((f) => f.fenced));
+  const broken = await checkFiles(files.filter((f) => f.fenced && !f.deleted));
   const problems = [...outside, ...unfenced, ...broken];
   if (problems.length) {
     setAlert(
@@ -582,7 +594,7 @@ async function flagOverwrittenFiles(task: TaskRecord, config: PipelineConfig): P
   const changed: string[] = [];
   for (const f of attemptFiles(task)) {
     const onDisk = await readFile(path.join(root, f.path), "utf8").catch(() => undefined);
-    if (onDisk !== f.content) changed.push(f.path);
+    if (f.deleted ? onDisk !== undefined : onDisk !== f.content) changed.push(f.path);
   }
   if (changed.length) {
     setAlert(task, "files_overwritten", "warn", `File trên đĩa đã khác với bản task này viết (có thể bị task khác ghi đè): ${changed.join(", ")} — review có thể không khớp với dự án.`);
@@ -627,6 +639,8 @@ export async function advance(task: TaskRecord, agents: Agents, config: Pipeline
     case "ideation": {
       const res = await agents.gemini.send(withRole(PROMPTS.ideation, await roleGuidance(task, config, "ideation")), ctx("ideation"), { ...opts, tier: "strong" });
       task.context.ideaBrief = res.content;
+      // The feedback that sent the task back here is now in the brief; left in place it would put `architecture` in diff mode against a stale guide.
+      task.context.reviewFeedback = [];
       log(task, task.stage, "gemini", "Idea brief drafted.");
       await ensureReferenceImage(task, config);
       task.stage = "checkpoint_idea";
@@ -637,7 +651,7 @@ export async function advance(task: TaskRecord, agents: Agents, config: Pipeline
       const revising = Boolean(task.context.reviewFeedback?.length) && Boolean(task.context.architectureSpec);
       const claudeOpts = claudeReadOpts(task, config, opts);
       task.context.projectFiles = await collectProjectFiles(task, resolveVerify(task, config).cwd, allowedFilesFrom(task.context.architectureSpec) ?? []);
-      const archContext = await compressForClaude(agents.gemini, ctx("architecture"), opts.signal);
+      const archContext = await compressForClaude(agents.gemini, ctx("architecture"), opts.signal, opts.taskId);
       // Out of turns while reading files means no answer at all: ask once
       // more without tools, from the file contents already included.
       const sendArch = async (prompt: string): Promise<AgentResponse> => {
@@ -677,15 +691,23 @@ export async function advance(task: TaskRecord, agents: Agents, config: Pipeline
         task.context.architectureSpec = await askClaude(withRole(PROMPTS.architecture, archRole), true);
         log(task, task.stage, "claude", "Architecture spec written.");
       } else {
-        const reply = await askClaude(withRole(PROMPTS.architectureRevision, archRole), false);
-        const { spec, patched } = applyArchitectureRevision(task.context.architectureSpec!, reply);
-        task.context.architectureSpec = spec;
-        log(
-          task,
-          task.stage,
-          "claude",
-          patched ? "Architecture spec revised (applied as a diff)." : "Architecture spec revised (Claude sent the full updated guide instead of a diff).",
-        );
+        const current = task.context.architectureSpec!;
+        const revisionPrompt = withRole(PROMPTS.architectureRevision, archRole);
+        const reply = await askClaude(revisionPrompt, false);
+        const result = applyArchitectureRevision(current, reply);
+        // Whatever the revision produced must still be a whole guide: the FILES: line limits what Muse may write.
+        const problem = result.status === "patch_failed" ? result.reason : specProblem(result.spec, { requireLength: true });
+        if (result.status !== "patch_failed" && !problem) {
+          task.context.architectureSpec = result.spec;
+          log(task, task.stage, "claude", result.status === "patched" ? "Architecture spec revised (applied as a diff)." : "Architecture spec revised (Claude sent the full updated guide instead of a diff).");
+        } else {
+          log(task, task.stage, "system", `Architecture revision was not usable (${problem}) — asking for the complete guide instead of a diff.`);
+          task.context.architectureSpec = await askClaude(
+            `${revisionPrompt}\n\nYour revision could not be applied (${problem}). Do NOT send a diff: reply with the COMPLETE updated guide, ending with the FILES: line.`,
+            true,
+          );
+          log(task, task.stage, "claude", "Architecture spec revised (complete guide, after the diff could not be used).");
+        }
       }
       // Also checked here, not just in ideation: a task can reach
       // architecture for the first time well after ideation (e.g. the
@@ -726,10 +748,12 @@ export async function advance(task: TaskRecord, agents: Agents, config: Pipeline
       const staged = config.isolation ? attemptFiles(task) : [];
       // Rebuilt on every run (not kept from the implementation step), so a
       // restart between the two stages can't verify a stale copy.
-      const runCwd = config.isolation ? await prepareShadow(verify.cwd, config.isolation, staged) : verify.cwd;
-      const result = await runVerification({ cwd: runCwd, commands: verify.commands });
+      const runCwd = config.isolation ? await prepareShadow(verify.cwd, config.isolation, staged, { copyGit: verify.commands.some((c) => /\bgit\b/.test(c)) }) : verify.cwd;
+      const result = await runVerification({ cwd: runCwd, commands: verify.commands, signal: hooks.signal });
       if (config.isolation) {
-        result.log = `(Run in an isolated copy of the project, ${runCwd} — the project itself is only updated if verification passes.)\n${result.log}`;
+        // Files a generator command (xcodegen, protoc…) produced live in the copy only; only the engineer's own files are promoted.
+        const generates = verify.commands.some((c) => /\b(xcodegen|protoc|prisma generate|openapi-generator|swift package generate)\b/.test(c));
+        result.log = `(Run in an isolated copy of the project, ${runCwd} — the project itself is only updated if verification passes.${generates ? " Files that a generator command in the checks created or changed stay in the copy and are NOT written to the project." : ""})\n${result.log}`;
       }
       if (!verify.commands.length) {
         setAlert(task, "verify_unconfigured", "warn", "Task này không có lệnh kiểm tra nào — không thể chứng minh code chạy được.");
@@ -738,7 +762,8 @@ export async function advance(task: TaskRecord, agents: Agents, config: Pipeline
       }
       // Always, whatever the project's own commands cover: every file this
       // attempt wrote must still parse as its language.
-      const broken = await checkWrittenFiles(runCwd, files);
+      const deletedNow = new Set(attemptFiles(task).filter((f) => f.deleted).map((f) => f.path));
+      const broken = await checkWrittenFiles(runCwd, files.filter((f) => !deletedNow.has(f)));
       if (broken.length) {
         result.passed = false;
         result.log += `\n\n== Syntax check of the files written this attempt: ${broken.length} FAILED ==\n${formatFileProblems(broken)}`;
@@ -789,6 +814,7 @@ export async function advance(task: TaskRecord, agents: Agents, config: Pipeline
         log(task, task.stage, "system", "Nothing from this attempt was written to the project (verification failed in the isolated copy).");
       }
       if (result.passed) {
+        task.context.reviewFeedback = [];
         const visual = resolveVisual(task, config);
         if (visual) {
           try {
@@ -829,8 +855,14 @@ export async function advance(task: TaskRecord, agents: Agents, config: Pipeline
         // The strong route is text only: a review that carries the reference image or screenshot stays on the model that can see them.
         const hasImages = Boolean(reviewCtx.referenceImagePath || reviewCtx.implementationScreenshotPath);
         const res = await sendReview(agents.gemini, withRole(PROMPTS.reviewGemini, await roleGuidance(task, config, "review")), reviewCtx, hasImages ? opts : { ...opts, tier: "strong" });
-        log(task, task.stage, "gemini", `Verdict: ${res.verdict}.`);
-        clearAlert(task, "gemini_down");
+        if (res.role === "claude") {
+          // agy ran out of quota and the CEO chose Claude: this is not an independent second opinion, and must not be shown or counted as one.
+          log(task, task.stage, "claude", `Verdict: ${res.verdict} (standing in for Gemini — agy quota).`);
+          setAlert(task, "gemini_down", "warn", "Gemini (agy) hết hạn mức — review này do Claude làm thay, không có ý kiến độc lập thứ hai.");
+        } else {
+          log(task, task.stage, "gemini", `Verdict: ${res.verdict}.`);
+          clearAlert(task, "gemini_down");
+        }
         // Whatever this independent review's verdict, it goes to Claude next —
         // nothing here loops back to implementation directly. Claude (the
         // mentor who wrote the architecture guide) decides for itself whether
@@ -846,6 +878,7 @@ export async function advance(task: TaskRecord, agents: Agents, config: Pipeline
         task.stage = "review_claude";
         return task;
       } catch (err) {
+        if (isAbortError(err, opts.signal)) throw err;
         log(
           task,
           task.stage,
@@ -872,7 +905,7 @@ export async function advance(task: TaskRecord, agents: Agents, config: Pipeline
       const res = await sendReview(
         agents.claude,
         withRole(PROMPTS.reviewClaude, await roleGuidance(task, config, "review")),
-        await compressForClaude(agents.gemini, ctx("review_claude"), opts.signal),
+        await compressForClaude(agents.gemini, ctx("review_claude"), opts.signal, opts.taskId),
         claudeReviewOpts(task, config, opts),
       );
       log(task, task.stage, "claude", `Verdict: ${res.verdict}.`);
@@ -915,6 +948,7 @@ export function resolveCheckpoint(task: TaskRecord, approved: boolean, feedback?
       // re-approves it at checkpoint_idea before architecture/implementation
       // continue from a consistent set of documents.
       task.stage = "ideation";
+      task.context.architectureSpec = undefined; // the old guide belongs to the old direction
       task.implementationAttempts = 0;
       task.reviewRejections = 0;
       task.architectureRounds = 0;
@@ -1009,6 +1043,7 @@ export function amendShippedTask(task: TaskRecord, change: string): TaskRecord {
   task.context.ceoRequests = [change];
   task.stage = "architecture";
   task.alerts = [];
+  recordFeedback(task, "ceo", "ceo", change); // the role's lessons are learnt from this, like any other CEO send-back
   log(task, task.stage, "ceo", `Amending shipped task: ${change}`);
   return task;
 }

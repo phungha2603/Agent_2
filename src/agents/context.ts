@@ -36,7 +36,13 @@ export function formatContext(context: TaskContext): string {
   if (context.projectFiles?.length) {
     parts.push(
       `--- Current contents of the project files this task is about (read from disk just now) ---\n${context.projectFiles
-        .map((f) => `FILE ON DISK: ${f.path}${f.truncated ? " (truncated)" : ""}\n\`\`\`\`\n${f.content}\n\`\`\`\``)
+        .map((f) => {
+          // A fence longer than any run of backticks inside the file, so a file holding ```` cannot close it early.
+          let longest = 0;
+          for (const m of f.content.matchAll(/`+/g)) if (m[0].length > longest) longest = m[0].length;
+          const fence = "`".repeat(Math.max(4, longest + 1));
+          return `FILE ON DISK: ${f.path}${f.truncated ? " (truncated)" : ""}\n${fence}\n${f.content}\n${fence}`;
+        })
         .join("\n\n")}`,
     );
   }

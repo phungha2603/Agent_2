@@ -54,3 +54,27 @@ describe("checkWrittenFiles", () => {
     expect(res.map((r) => r.path).sort()).toEqual(["bad.py", "gone.py"]);
   });
 });
+
+describe("fileChecks edge cases", () => {
+  it("handles a one-line shebang script with no newline", async () => {
+    expect(await checkFileContent("run", "#!/bin/bash")).toEqual([]);
+  });
+
+  it("accepts block scalars with the indentation indicator first and flow collections over several lines", async () => {
+    const yaml = ["name: ci", "on:", "  push:", "    branches: [main,", "      dev]", "jobs:", "  t:", "    steps:", "      - run: |2-", "          echo hi", "      - uses: x"].join("\n");
+    expect(await checkFileContent("w.yml", yaml)).toEqual([]);
+  });
+
+  it("checks a file where it lies on disk, with the project's own package.json", async () => {
+    const { mkdtempSync, writeFileSync } = await import("node:fs");
+    const { tmpdir } = await import("node:os");
+    const path = await import("node:path");
+    const { checkWrittenFiles } = await import("../src/verify/fileChecks.js");
+    const dir = mkdtempSync(path.join(tmpdir(), "esm-"));
+    writeFileSync(path.join(dir, "package.json"), '{"type":"module"}');
+    writeFileSync(path.join(dir, "a.js"), "import fs from 'node:fs';\nexport const x = fs;\n");
+    writeFileSync(path.join(dir, "b.js"), "const = ;\n");
+    const problems = await checkWrittenFiles(dir, ["a.js", "b.js"]);
+    expect(problems.map((p) => p.path)).toEqual(["b.js"]);
+  });
+});

@@ -39,4 +39,13 @@ describe("run guide", () => {
     expect(guide).toContain("không còn tồn tại trên máy này");
     expect(guide).toContain("Dự án chưa có README");
   });
+
+  it("does not add a second .git to a clone URL, and survives an unreadable README", () => {
+    const dir = mkdtempSync(path.join(tmpdir(), "guide-"));
+    mkdirSync(path.join(dir, "README.md")); // a directory where the README should be
+    const guide = buildRunGuide({ ...base, dir, githubUrl: "https://github.com/u/footpredict.git" });
+    expect(guide).toContain("git clone https://github.com/u/footpredict.git\n");
+    expect(guide).not.toContain(".git.git");
+    expect(guide).toContain("cd footpredict\n");
+  });
 });

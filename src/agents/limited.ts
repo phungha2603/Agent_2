@@ -37,7 +37,13 @@ export function limitAgent(agent: Agent, sem: Semaphore, engine: EngineName, hoo
       const id = opts?.taskId ?? "unknown";
       const waitStart = Date.now();
       hooks.onWait?.(id, engine);
-      const release = await sem.acquire(id);
+      let release: () => void;
+      try {
+        release = await sem.acquire(id, opts?.signal);
+      } catch (err) {
+        hooks.onEnd?.(id, engine); // left the queue on Stop: it was never started
+        throw err;
+      }
       if (opts?.signal?.aborted) {
         // Stopped while queued for this engine (or before the call began) — never start it.
         release();
@@ -47,7 +53,8 @@ export function limitAgent(agent: Agent, sem: Semaphore, engine: EngineName, hoo
       const startedAt = new Date().toISOString();
       const waitMs = Date.now() - waitStart;
       hooks.onStart?.(id, engine);
-      const rendered = `${prompt}\n\n${formatContext(context)}`;
+      // Only rendered for the call log: the agent formats the context itself, and a big project context is costly to build twice for nothing.
+      const rendered = hooks.onCall ? `${prompt}\n\n${formatContext(context)}` : "";
       let res: AgentResponse | undefined;
       let error: string | undefined;
       try {

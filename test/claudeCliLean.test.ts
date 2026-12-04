@@ -69,6 +69,45 @@ describe("Claude CLI lean mode", () => {
   });
 });
 
+describe("Claude CLI fallbacks", () => {
+  it("keeps --setting-sources user when only --tools was rejected", async () => {
+    const agent = createClaudeCliAgent({ command: fakeClaude(true), userSettingsOnly: true });
+    const args = await argsOf(agent);
+    expect(args).not.toContain("--tools");
+    expect(args[args.indexOf("--setting-sources") + 1]).toBe("user");
+  });
+
+  it("kills the CLI's whole process group on Stop", async () => {
+    const dir = mkdtempSync(path.join(tmpdir(), "fake-claude-kill-"));
+    const pidFile = path.join(dir, "child.pid");
+    const file = path.join(dir, "claude");
+    writeFileSync(
+      file,
+      `#!/bin/sh
+sleep 30 &
+echo $! > ${pidFile}
+wait
+`,
+    );
+    chmodSync(file, 0o755);
+    const ac = new AbortController();
+    const agent = createClaudeCliAgent({ command: file });
+    const p = agent.send("x", { title: "t" }, { signal: ac.signal });
+    await new Promise((r) => setTimeout(r, 400));
+    ac.abort();
+    await expect(p).rejects.toMatchObject({ name: "AbortError" });
+    await new Promise((r) => setTimeout(r, 200));
+    const { readFileSync } = await import("node:fs");
+    let alive = true;
+    try {
+      process.kill(Number(readFileSync(pidFile, "utf8")), 0);
+    } catch {
+      alive = false;
+    }
+    expect(alive).toBe(false);
+  });
+});
+
 describe("Claude CLI turn budget", () => {
   it("passes --max-turns only to a call that has tools, and reports running out as MaxTurnsReached", async () => {
     const { MaxTurnsReached } = await import("../src/agents/claude-cli.js");

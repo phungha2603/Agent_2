@@ -37,4 +37,48 @@ describe("Telegram phone notifications", () => {
     expect(calls.map((c) => c.body.text)).toEqual(["<b>Lỗi</b>\na", "<b>Lỗi</b>\nb"]);
     expect(calls[0].body.reply_markup).toBeUndefined();
   });
+
+  it("keeps a message under Telegram's limit even when escaping makes the text longer", async () => {
+    const { calls, fetchFn } = recorder();
+    const send = createTelegramNotifier({ env: { TELEGRAM_BOT_TOKEN: "t", TELEGRAM_CHAT_ID: "1" }, fetch: fetchFn })!;
+    send("<".repeat(3000), "&".repeat(600));
+    await settle();
+    expect(calls[0].body.text.length).toBeLessThanOrEqual(4000);
+    expect(calls[0].body.text).not.toMatch(/&[a-z]*$/);
+  });
+
+  it("drops new messages once too many are waiting (Telegram unreachable)", async () => {
+    const calls: number[] = [];
+    const fetchFn = (() => new Promise(() => calls.push(1))) as unknown as typeof fetch; // never answers
+    const send = createTelegramNotifier({ env: { TELEGRAM_BOT_TOKEN: "t", TELEGRAM_CHAT_ID: "1" }, fetch: fetchFn })!;
+    const warn = console.warn;
+    console.warn = () => {};
+    try {
+      for (let i = 0; i < 80; i++) send(`m${i}`, "");
+    } finally {
+      console.warn = warn;
+    }
+    await settle();
+    expect(calls.length).toBe(1); // one in flight, the queue behind it is capped rather than growing for ever
+  });
+});
+
+describe("batchPhone", () => {
+  it("sends a lone message as it is and a burst as one message linking to the inbox", async () => {
+    const { batchPhone } = await import("../src/dashboard/telegram.js");
+    const sent: unknown[][] = [];
+    const base = Object.assign((...a: unknown[]) => void sent.push(a), { flush: async () => {} }) as any;
+    const b = batchPhone(base, 20)!;
+    b("Chờ bạn duyệt", "AG-03 x", "/?task=t1");
+    await new Promise((r) => setTimeout(r, 40));
+    expect(sent).toEqual([["Chờ bạn duyệt", "AG-03 x", "/?task=t1"]]);
+    sent.length = 0;
+    b("A", "1", "/?task=a");
+    b("B", "2", "/?task=b");
+    await new Promise((r) => setTimeout(r, 40));
+    expect(sent).toHaveLength(1);
+    expect(sent[0][0]).toBe("Công ty AI · 2 cập nhật");
+    expect(sent[0][2]).toBe("/?inbox=waiting");
+    expect(batchPhone(undefined)).toBeUndefined();
+  });
 });

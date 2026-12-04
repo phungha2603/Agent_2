@@ -26,3 +26,21 @@ describe("writeFileAtomic", () => {
     expect(readdirSync(dir)).toEqual(["state.json"]);
   });
 });
+
+describe("writeFileAtomic ordering", () => {
+  it("applies concurrent writes to one file in call order and leaves no temp files", async () => {
+    const dir = mkdtempSync(path.join(tmpdir(), "atomic-order-"));
+    const target = path.join(dir, "state.json");
+    await Promise.all(Array.from({ length: 20 }, (_, i) => writeFileAtomic(target, JSON.stringify({ n: i }))));
+    expect(JSON.parse(readFileSync(target, "utf8"))).toEqual({ n: 19 });
+    expect(readdirSync(dir)).toEqual(["state.json"]);
+  });
+
+  it("removes its temp file when the rename fails (target is a directory)", async () => {
+    const dir = mkdtempSync(path.join(tmpdir(), "atomic-fail-"));
+    const { mkdirSync } = await import("node:fs");
+    mkdirSync(path.join(dir, "target"));
+    await expect(writeFileAtomic(path.join(dir, "target"), "x")).rejects.toThrow();
+    expect(readdirSync(dir)).toEqual(["target"]);
+  });
+});

@@ -59,6 +59,7 @@
   <section id="agy-banner" class="agy-banner" hidden aria-live="polite"></section>
 
   <section class="telemetry" id="telemetry" aria-label="Tóm tắt luồng chạy"></section>
+  <details class="models-panel" id="models-panel"><summary>Model đang dùng</summary><div id="models-body" class="models-body"></div></details>
 
   <section class="steer-bar">
     <span class="bar-label">Chỉ thị cả đội</span>
@@ -72,7 +73,7 @@
     <div class="tabs" role="tablist">
       <button class="tab active" data-action="view" data-view="org">Sơ đồ tổ chức</button>
       <button class="tab" data-action="view" data-view="flow">Dòng chảy</button>
-      <button class="tab" data-action="view" data-view="timeline">Timeline</button>
+      <button class="tab" data-action="view" data-view="timeline">Tiến độ</button>
       <button class="tab" data-action="view" data-view="roles">Năng lực vị trí <span id="lessons-tab-badge" class="side-badge" hidden></span></button>
       <button class="tab" data-action="view" data-view="artifacts">Sản phẩm</button>
       <button class="tab" data-action="view" data-view="talk">Hội thoại AI</button>
@@ -84,6 +85,7 @@
       <button class="filter" data-action="filter" data-filter="attention">Cần duyệt / Lỗi</button>
       <button class="filter" data-action="filter" data-filter="done">Đã xong</button>
       <span class="filter-sep"></span>
+      <input id="org-search" class="org-search" type="search" placeholder="Tìm nhân sự hoặc task…" aria-label="Tìm nhân sự hoặc task" />
       <button class="filter toggle" id="edges-toggle" data-action="toggle-edges" aria-pressed="false" title="Hiện mọi đường giao việc/bàn giao giữa các nhân sự"><span data-ico="arrows"></span>Đường nối: <b>Tắt</b></button>
       <span id="focus-chip" class="focus-chip" hidden></span>
     </div>
@@ -138,20 +140,20 @@
   </main>
 
   <div id="drawer-backdrop" class="backdrop" hidden></div>
-  <aside id="drawer" class="drawer" hidden aria-label="Chi tiết task"></aside>
+  <aside id="drawer" class="drawer" hidden role="dialog" aria-modal="true" aria-label="Chi tiết task" tabindex="-1"></aside>
 
   <div id="role-backdrop" class="backdrop" hidden></div>
-  <aside id="role-drawer" class="drawer role-drawer" hidden aria-label="Playbook và bài học của vị trí"></aside>
+  <aside id="role-drawer" class="drawer role-drawer" hidden role="dialog" aria-modal="true" aria-label="Playbook và bài học của vị trí" tabindex="-1"></aside>
 
   <div id="inbox-backdrop" class="backdrop" hidden></div>
-  <aside id="inbox" class="drawer inbox" hidden aria-label="Hộp duyệt"></aside>
+  <aside id="inbox" class="drawer inbox" hidden role="dialog" aria-modal="true" aria-label="Hộp duyệt" tabindex="-1"></aside>
 
   <div id="g-tip" class="g-tip" hidden></div>
 
   <div id="modal-backdrop" class="backdrop" hidden></div>
-  <div id="modal" class="modal" hidden role="dialog"></div>
+  <div id="modal" class="modal" hidden role="dialog" aria-modal="true" aria-labelledby="modal-title-live" tabindex="-1"></div>
 
-  <div id="toast" class="toast" hidden></div>
+  <div id="toast" class="toast" hidden role="status" aria-live="polite"></div>
 
   <script src="common.js"></script>
   <script src="app.js"></script>

@@ -446,3 +446,36 @@ describe("artifacts, traces and telemetry", () => {
     expect(ins.alerts.some((a: any) => /chờ duyệt/.test(a.text))).toBe(true);
   });
 });
+
+describe("serialized decisions and gated auto-approve", () => {
+  it("a double click on approve decides once: the second call is refused instead of repeating the work", async () => {
+    const { c } = await setup();
+    const id = await taskAtFinal(c);
+    const results = await Promise.allSettled([c.decide(id, "approve", undefined, { confirmWarnings: true }), c.decide(id, "approve", undefined, { confirmWarnings: true })]);
+    expect(results.map((r) => (r.status === "rejected" ? String(r.reason) : "ok"))).toEqual(["ok", expect.stringMatching(/không ở điểm chờ duyệt/)]);
+    expect(results.filter((r) => r.status === "fulfilled")).toHaveLength(1);
+    expect(results.filter((r) => r.status === "rejected")).toHaveLength(1);
+    expect(String((results.find((r) => r.status === "rejected") as PromiseRejectedResult).reason)).toMatch(/không ở điểm chờ duyệt/);
+  });
+
+  it("keeps the folder the CEO set while Claude was still drafting", async () => {
+    let release!: () => void;
+    const hold = new Promise<void>((r) => (release = r));
+    const { createMockAgent } = await import("../src/agents/mock.js");
+    const base = createMockAgent("claude");
+    const slowClaude: Agent = {
+      role: "claude",
+      async send(prompt: string, ctx: TaskContext, opts?: SendOptions) {
+        if (prompt.startsWith("PLAN:")) await hold;
+        return base.send(prompt, ctx, opts);
+      },
+    };
+    const { c } = await setup({ claude: slowClaude });
+    const plan = await c.startPlan("goal");
+    const dir = path.join(mkdtempSync(path.join(tmpdir(), "ceo-dir-")), "mine");
+    await c.updatePlanProject(plan.id, { dir });
+    release();
+    await waitFor(async () => (await c.planSnapshot())?.status === "awaiting_approval");
+    expect((await c.planSnapshot())?.project?.dir).toBe(dir);
+  });
+});

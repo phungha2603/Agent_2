@@ -3,7 +3,7 @@
 > Chi tiết của một hạng mục trong [PLAN.md](../PLAN.md) (danh sách việc đang chờ). Chỉ mở file này khi làm hạng mục Trend Radar.
 > Dòng trạng thái của hạng mục này ở `PLAN.md` phải khớp với file này.
 
-- Trạng thái chung: **Giai đoạn 0 — Đang soạn kế hoạch, chưa chốt, chưa viết code**
+- Trạng thái chung: **Giai đoạn 0 — D1–D8 đã chốt (2026-12-04); chờ mày nói "chốt" để bắt đầu viết code (Giai đoạn 1)**
 - Người chốt: chủ repo. AI chỉ đề xuất, chỉ bắt đầu viết code sau khi mục "Quyết định cần chốt" bên dưới được đánh dấu xong.
 
 ---
@@ -30,14 +30,48 @@ Tự động thu thập các thông tin **mới, hot, đang trending** từ nhi�
 
 | # | Câu hỏi | Gợi ý của AI | Trạng thái |
 |---|---|---|---|
-| D1 | Làm thành tab trong repo này hay dự án riêng? | Tab trong repo này (dùng lại Telegram, Gemini, store, dashboard) | [ ] |
-| D2 | Phạm vi địa lý/ngôn ngữ | Việt Nam, tiếng Việt trước; mở rộng sau | [ ] |
-| D3 | Tần suất thu | 30 phút/lần cho báo + Trends; 2 giờ/lần cho YouTube (tiết kiệm hạn mức) | [ ] |
-| D4 | Facebook | Không cào trong Giai đoạn 1–2; xem lại ở Giai đoạn 3 | [ ] |
-| D5 | Có cho phép trả phí dịch vụ ngoài (Apify…) không? | Chưa; chỉ cân nhắc ở Giai đoạn 3 | [ ] |
-| D6 | Danh sách báo ban đầu | VnExpress, Tuổi Trẻ, Thanh Niên, Dân trí, Zing, VietnamNet, Tiền Phong | [ ] |
-| D7 | Chủ đề quan tâm | Chưa rõ: toàn bộ, hay lọc theo lĩnh vực của mày? | [ ] |
-| D8 | Thời gian lưu dữ liệu | 30 ngày, sau đó chỉ giữ chủ đề + điểm | [ ] |
+| D1 | Làm thành tab trong repo này hay dự án riêng? | Tab trong repo này (dùng lại Telegram, Gemini, store, dashboard) | [x] 2026-12-04: tab trong repo này, đặt cạnh tab "luồng nghiệp vụ" |
+| D2 | Phạm vi địa lý/ngôn ngữ | Việt Nam, tiếng Việt trước; mở rộng sau | [x] 2026-12-04: Việt Nam, tiếng Việt |
+| D3 | Tần suất thu | 30 phút/lần cho báo + Trends; 2 giờ/lần cho YouTube (tiết kiệm hạn mức) | [x] 2026-12-04: **6 giờ/lần** cho mọi nguồn (thay gợi ý 30 phút/2 giờ) |
+| D4 | Facebook | Không cào trong Giai đoạn 1–2; xem lại ở Giai đoạn 3 | [x] 2026-12-04: theo gợi ý (không cào Facebook ở Giai đoạn 1–2) |
+| D5 | Có cho phép trả phí dịch vụ ngoài (Apify…) không? | Chưa; chỉ cân nhắc ở Giai đoạn 3 | [x] 2026-12-04: không trả phí dịch vụ ngoài |
+| D6 | Danh sách báo ban đầu | VnExpress, Tuổi Trẻ, Thanh Niên, Dân trí, Zing, VietnamNet, Tiền Phong | [x] 2026-12-04: đồng ý danh sách báo |
+| D7 | Chủ đề quan tâm | Chưa rõ: toàn bộ, hay lọc theo lĩnh vực của mày? | [x] 2026-12-04: lấy toàn bộ chủ đề, ưu tiên (cộng điểm) chủ đề trending, mới, phù hợp độ tuổi 18–40; **Gemini phân loại bằng model `gemini-4-hydrogen`** (chạy qua `agy`, mức medium/high chưa chọn) |
+| D8 | Thời gian lưu dữ liệu | 30 ngày, sau đó chỉ giữ chủ đề + điểm | [x] 2026-12-04: theo gợi ý (30 ngày, sau đó chỉ giữ chủ đề + điểm) |
+
+## 3b. Nguồn, URL đã kiểm tra và hạn mức
+
+Kiểm tra bằng `curl` ngày 2026-12-04. Tần suất chung: **6 giờ/lần (4 lần/ngày)** cho mọi nguồn.
+
+| Nguồn | URL | Ghi chú |
+|---|---|---|
+| VnExpress | `https://vnexpress.net/rss/tin-moi-nhat.rss`, `https://vnexpress.net/rss/tin-xem-nhieu.rss` | 200; ~52 và ~60 tin |
+| Tuổi Trẻ | `https://tuoitre.vn/home.rss` | `/rss/tin-moi-nhat.rss` chuyển hướng về đây |
+| Thanh Niên | `https://thanhnien.vn/rss/home.rss` | 200 |
+| Dân trí | `https://dantri.com.vn/rss/home.rss`, `https://dantri.com.vn/rss/su-kien.rss` | 200 |
+| Tiền Phong | `https://tienphong.vn/rss/home.rss` | 200; gửi kèm gzip |
+| VietnamNet | `https://vietnamnet.vn/tin-nong.rss`, `https://vietnamnet.vn/thoi-su.rss` | 200; ~1.1MB mỗi file; `/rss/tin-moi-nhat.rss` và `/rss/home.rss` là 404 |
+| Zing/Znews | `https://znews.vn/rss/xa-hoi.rss` (theo chuyên mục) | `/rss` và `zingnews.vn/rss` trả 403; chưa có danh sách chuyên mục đầy đủ |
+| Google News | `https://news.google.com/rss?hl=vi&gl=VN&ceid=VN:vi`; tìm: `.../rss/search?q=<từ khoá>&hl=vi&gl=VN&ceid=VN:vi`; chủ đề: `.../rss/headlines/section/topic/TECHNOLOGY?hl=vi&gl=VN&ceid=VN:vi` | 200 |
+| Google Trends VN | `https://trends.google.com/trending/rss?geo=VN` | 200; 10 mục, có `ht:approx_traffic` và tin kèm; URL cũ `/trends/trendingsearches/daily/rss` là 404 |
+| YouTube | `GET https://www.googleapis.com/youtube/v3/videos?part=snippet,statistics&chart=mostPopular&regionCode=VN&maxResults=50&key=<KEY>` | **Chưa gọi thử** (cần key) |
+| Threads | `keyword_search` ở `graph.threads.net`, quyền `threads_keyword_search` | **Chưa xác minh** tham số và hạn mức |
+| TikTok Creative Center | Không có API chính thức | Chỉ có endpoint nội bộ không tài liệu; chưa ghi URL |
+| Reddit | API OAuth | Chưa dùng |
+
+Hạn mức (ngày/tuần/tháng là số nhân ra từ 4 lần/ngày):
+
+| Nguồn | Hạn mức công bố | Mức dùng ở 6 giờ/lần |
+|---|---|---|
+| RSS báo, Google News, Google Trends | Không công bố; chỉ cần lịch sự (User-Agent rõ ràng, giãn cách giữa các lần gọi) | 4 lần/ngày/feed |
+| YouTube Data API | 10.000 đơn vị/ngày, reset nửa đêm giờ Thái Bình Dương; `videos.list` = 1 đơn vị/lần | ~4 đơn vị/ngày, ~28/tuần, ~120/tháng (<0,05% hạn mức) |
+| Threads keyword search | **Chưa xác minh**: nguồn bên thứ ba nói 500 truy vấn/7 ngày hoặc 2.200/24 giờ; Meta changelog 06/2025 nói giới hạn đã đổi | Xem trang Keyword Search của Meta khi tạo app |
+| TikTok Creative Center | Không chính thức; bên thứ ba báo tối đa 100 hashtag/truy vấn (có nơi nói 3), có thể chặn IP datacenter | Chưa xác minh |
+| Reddit | 100 truy vấn/phút/OAuth client (phi thương mại); dùng thương mại phải có thoả thuận, không có bảng giá | Chưa dùng |
+
+Nguồn tham khảo: [YouTube quota cost](https://developers.google.com/youtube/v3/determine_quota_cost), [Threads keyword search](https://developers.facebook.com/documentation/threads/keyword-search), [Reddit API limits](https://data365.co/blog/reddit-api-limits).
+
+---
 
 ## 4. Kiến trúc đề xuất
 
@@ -81,7 +115,7 @@ Trạng thái mỗi giai đoạn: `Chưa bắt đầu` / `Đang làm` / `Chờ d
 ### Giai đoạn 0 — Chốt kế hoạch  · **Đang làm**
 - [x] Khảo sát hiện trạng repo (chưa có phần thu tin/xu hướng)
 - [x] Viết PLAN.md
-- [ ] Chốt các quyết định D1–D8
+- [x] Chốt các quyết định D1–D8 (2026-12-04)
 - [ ] Mày nói "chốt" thì mới sang Giai đoạn 1
 
 ### Giai đoạn 1 — Nguồn rủi ro thấp  · **Chưa bắt đầu**
@@ -137,10 +171,13 @@ Chỉ làm nếu Giai đoạn 1–2 chưa đủ. Chọn một: dịch vụ ngoà
 
 ## 11. Nhật ký thay đổi
 
+- 2026-12-04 — Chốt cách ưu tiên chủ đề: Gemini phân loại độ tuổi 18–40 bằng `gemini-4-hydrogen` qua `agy`. Vì sao: mày chọn. Lưu ý đã đo ở repo: khoá API free gọi Hydrogen chỉ 20 lượt/ngày mỗi khoá, nên đi qua `agy` (gói Google AI Pro), 24–54 giây mỗi lượt; phải gom lô.
+- 2026-12-04 — Chốt D1–D8: tab cạnh "luồng nghiệp vụ"; Việt Nam-tiếng Việt; thu 6 giờ/lần (thay 30 phút/2 giờ); Facebook theo gợi ý; không trả phí ngoài; giữ danh sách báo; lấy mọi chủ đề, ưu tiên giới trẻ và người trưởng thành; lưu 30 ngày. Thêm mục 3b (URL đã kiểm tra, hạn mức). Vì sao: mày chốt; URL kiểm tra bằng curl cùng ngày.
 - 2026-12-04 — Tạo PLAN.md. Đề xuất 4 giai đoạn; Facebook để cuối và hoãn; thu tin chạy nền riêng, công ty AI chỉ viết công cụ. Lý do: Facebook không có API đọc công khai hợp lệ, phần còn lại rẻ và ổn định.
 
 ## 12. Câu hỏi mở
 
-- Chủ đề quan tâm có giới hạn theo lĩnh vực không (D7)?
+- ~~Cách nhận biết "giới trẻ và người trưởng thành"~~ — đã chốt 2026-12-04: Gemini phân loại độ tuổi 18–40 bằng `gemini-4-hydrogen`.
+- Hydrogen mức nào: `gemini-4-hydrogen-medium` (nhanh, repo đang dùng cho kiểm tra) hay `gemini-4-hydrogen-high`?
 - Telegram: gửi tổng hợp theo giờ cố định, hay chỉ báo khi có chủ đề vượt ngưỡng điểm?
 - Có cần xem lịch sử xu hướng (biểu đồ theo ngày) hay chỉ danh sách hiện tại?

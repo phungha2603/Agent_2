@@ -27,6 +27,9 @@ export const ENGINE_NAME: Record<string, string> = { claude: "Claude", gemini: "
 
 export interface ConversationCall extends CallRecord {
   stage: string;
+  /** Set when the text was left out of a list view: how long it is. */
+  promptChars?: number;
+  outputChars?: number;
 }
 
 export interface ConversationSegment {
@@ -80,7 +83,9 @@ export function threadOf(id: string, title: string, calls: CallRecord[], task?: 
 
 /** A code fence longer than any run of backticks in the text, so prompts that contain code never break it. */
 function fence(text: string): string {
-  const longest = Math.max(0, ...[...text.matchAll(/`+/g)].map((m) => m[0].length));
+  // A loop, not Math.max(...spread): a very large text has too many matches to pass as arguments.
+  let longest = 0;
+  for (const m of text.matchAll(/`+/g)) if (m[0].length > longest) longest = m[0].length;
   return "`".repeat(Math.max(3, longest + 1));
 }
 

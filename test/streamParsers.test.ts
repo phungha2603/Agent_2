@@ -79,3 +79,18 @@ describe("geminiChunkText errors", () => {
     expect(isTransientApiError(caught)).toBe(true);
   });
 });
+
+describe("SseDecoder CR handling and Claude stream errors", () => {
+  it("does not split an event when a chunk ends between \\r and \\n", () => {
+    const d = new SseDecoder();
+    const out = [...d.push('data: {"a":1}\r'), ...d.push("\n\r"), ...d.push("\ndata: {\"b\":2}\r\n\r\n")];
+    expect(out).toEqual(['{"a":1}', '{"b":2}']);
+  });
+
+  it("types an overloaded or rate-limited Claude stream like an HTTP status so it is retried", () => {
+    const overloaded = JSON.stringify({ type: "error", error: { type: "overloaded_error", message: "Overloaded" } });
+    const limited = JSON.stringify({ type: "error", error: { type: "rate_limit_error", message: "slow down" } });
+    expect(() => anthropicChunkText(overloaded)).toThrow(expect.objectContaining({ status: 529 }));
+    expect(() => anthropicChunkText(limited)).toThrow(expect.objectContaining({ status: 429 }));
+  });
+});

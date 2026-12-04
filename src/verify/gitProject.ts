@@ -1,24 +1,40 @@
 import { execFile } from "node:child_process";
-import { access, mkdir, rm, writeFile } from "node:fs/promises";
+import { access, mkdir, realpath, rm, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { promisify } from "node:util";
+import { normalizeRelPath } from "../apply/applyFiles.js";
 
 const execFileAsync = promisify(execFile);
 
 /** Used only when the repository has no user.name/user.email of its own (none of the CEO's personal details). */
 const FALLBACK_IDENTITY = ["-c", "user.name=AI Company Dashboard", "-c", "user.email=ai-company@localhost"];
 
+// A push or fetch must fail, not wait for a password nobody can type.
+const GIT_ENV = { ...process.env, GIT_TERMINAL_PROMPT: "0" };
+const GIT_TIMEOUT_MS = 120_000;
+
 async function git(dir: string, args: string[]): Promise<string> {
-  const { stdout } = await execFileAsync("git", ["-C", dir, ...args], { maxBuffer: 10 * 1024 * 1024 });
+  const { stdout } = await execFileAsync("git", ["-C", dir, ...args], { maxBuffer: 10 * 1024 * 1024, timeout: GIT_TIMEOUT_MS, env: GIT_ENV });
   return stdout.trim();
 }
 
+/** True only when `dir` is itself a repository's root — being inside a parent repo doesn't count, or commits would land there. */
 export async function isGitRepo(dir: string): Promise<boolean> {
   try {
-    return (await git(dir, ["rev-parse", "--is-inside-work-tree"])) === "true";
+    const top = await git(dir, ["rev-parse", "--show-toplevel"]);
+    return (await realpath(top)) === (await realpath(dir));
   } catch {
     return false;
   }
+}
+
+/** Project-relative paths, cleaned ("./a" -> "a"); throws on anything that would leave the project. */
+function cleanFiles(files: string[]): string[] {
+  return files.map((f) => {
+    const rel = normalizeRelPath(f);
+    if (!rel) throw new Error(`Refusing a path outside the project: ${f}`);
+    return rel;
+  });
 }
 
 async function identityArgs(dir: string): Promise<string[]> {
@@ -38,12 +54,23 @@ async function identityArgs(dir: string): Promise<string[]> {
  */
 export async function commitTaskFiles(dir: string, files: string[], message: string): Promise<string | undefined> {
   if (!files.length) return undefined;
-  await git(dir, ["add", "--", ...files]);
-  const staged = await git(dir, ["diff", "--cached", "--name-only", "--", ...files]);
-  if (!staged) return undefined;
-  const id = await identityArgs(dir);
-  await execFileAsync("git", ["-C", dir, ...id, "commit", "--quiet", "-m", message, "--", ...files]);
-  return git(dir, ["rev-parse", "--short", "HEAD"]);
+  files = cleanFiles(files);
+  // Ignored paths can't be added (git add would fail the whole call).
+  const ignored = new Set((await git(dir, ["check-ignore", "--", ...files]).catch(() => "")).split("\n").filter(Boolean));
+  files = files.filter((f) => !ignored.has(f));
+  if (!files.length) return undefined;
+  try {
+    await git(dir, ["add", "--", ...files]);
+    const staged = await git(dir, ["diff", "--cached", "--name-only", "--", ...files]);
+    if (!staged) return undefined;
+    const id = await identityArgs(dir);
+    await execFileAsync("git", ["-C", dir, ...id, "commit", "--quiet", "-m", message, "--", ...files], { timeout: GIT_TIMEOUT_MS, env: GIT_ENV });
+    return await git(dir, ["rev-parse", "--short", "HEAD"]);
+  } catch (err) {
+    // Don't leave this task's files stuck in the index for the next commit to sweep up.
+    await git(dir, ["reset", "--quiet", "--", ...files]).catch(() => "");
+    throw err;
+  }
 }
 
 /**
@@ -53,7 +80,7 @@ export async function commitTaskFiles(dir: string, files: string[], message: str
 export async function discardTaskFiles(dir: string, files: string[]): Promise<{ restored: string[]; removed: string[] }> {
   const restored: string[] = [];
   const removed: string[] = [];
-  for (const f of files) {
+  for (const f of cleanFiles(files)) {
     let tracked = true;
     try {
       await git(dir, ["cat-file", "-e", `HEAD:${f}`]);
@@ -65,7 +92,8 @@ export async function discardTaskFiles(dir: string, files: string[]): Promise<{ 
       restored.push(f);
     } else {
       await git(dir, ["rm", "--cached", "--quiet", "--ignore-unmatch", "--", f]).catch(() => "");
-      await rm(path.join(dir, f), { force: true });
+      const abs = path.resolve(dir, f);
+      if (abs.startsWith(path.resolve(dir) + path.sep)) await rm(abs, { force: true });
       removed.push(f);
     }
   }
@@ -114,16 +142,20 @@ export async function ensureProjectRepo(dir: string): Promise<{ created: boolean
   }
   await git(dir, ["add", "-A"]);
   const id = await identityArgs(dir);
-  await execFileAsync("git", [
-    "-C",
-    dir,
-    ...id,
-    "commit",
-    "--quiet",
-    "--allow-empty",
-    "-m",
-    existed ? "Baseline: project as it was before the AI Company started on it" : "Start of the project (created by the AI Company dashboard)",
-  ]);
+  await execFileAsync(
+    "git",
+    [
+      "-C",
+      dir,
+      ...id,
+      "commit",
+      "--quiet",
+      "--allow-empty",
+      "-m",
+      existed ? "Baseline: project as it was before the AI Company started on it" : "Start of the project (created by the AI Company dashboard)",
+    ],
+    { timeout: GIT_TIMEOUT_MS, env: GIT_ENV },
+  );
   return { created: !existed, commit: await git(dir, ["rev-parse", "--short", "HEAD"]) };
 }
 
@@ -140,7 +172,7 @@ export interface GithubOps {
 }
 
 async function gh(args: string[], cwd?: string): Promise<string> {
-  const { stdout } = await execFileAsync("gh", args, { cwd, maxBuffer: 4 * 1024 * 1024, timeout: 120_000 });
+  const { stdout } = await execFileAsync("gh", args, { cwd, maxBuffer: 4 * 1024 * 1024, timeout: 120_000, env: GIT_ENV });
   return stdout.trim();
 }
 
@@ -168,7 +200,7 @@ export function createGithubOps(opts: { visibility?: "private" | "public" } = {}
       const me = await owner();
       const base = path.basename(path.resolve(dir)).replace(/[^A-Za-z0-9._-]/g, "-") || "project";
       let name = base;
-      for (let n = 2; ; n++) {
+      for (let n = 2; n < 50; n++) {
         try {
           await gh(["repo", "view", `${me}/${name}`, "--json", "name"]);
           name = `${base}-${n}`; // taken: try the next

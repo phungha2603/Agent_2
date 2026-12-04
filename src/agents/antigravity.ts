@@ -1,7 +1,8 @@
 import { randomUUID } from "node:crypto";
-import { copyFile, mkdir, readFile, rm } from "node:fs/promises";
+import { copyFile, mkdir, readFile, readdir, rm, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { writeFileAtomic } from "../store/atomicWrite.js";
+import { childEnv } from "../integrations/video/env.js";
 import { runCli } from "./claude-cli.js";
 
 /** A one-shot turn on another model of the plan, and files (e.g. frames) the agent opens from its folder. */
@@ -47,7 +48,8 @@ const UNIT_MS: Record<string, number> = { d: 86_400_000, h: 3_600_000, m: 60_000
  * ("resets in 2h14m", "reset sau 3h 5m"). Nothing else about the quota is read.
  */
 export function agyQuotaFailure(text: string): { resetInMs?: number } | undefined {
-  if (!/RESOURCE_EXHAUSTED|quota|rate.?limit|\b429\b|out of credits|resets?\s+(?:in|sau)\b/i.test(text)) return undefined;
+  // A bare "429" is not enough: it shows up in ports, ids and file contents the agent quotes.
+  if (!/RESOURCE_EXHAUSTED|quota|rate.?limit|(?:status|code|http|error)\D{0,20}\b429\b|\b429\b\D{0,20}(?:too many|exhaust)|out of credits|resets?\s+(?:in|sau)\b/i.test(text)) return undefined;
   const m = text.match(/resets?\s+(?:in|sau)\s+((?:\d+\s*[dhms][a-z]*[\s,]*)+)/i);
   if (!m) return {};
   let ms = 0;
@@ -61,7 +63,9 @@ const SIGNED_OUT = /^\s*Authentication required\. Please visit/m;
 /** After a sign-out is seen, calls fail at once for this long instead of each starting an OAuth prompt that nobody answers. */
 const SIGNED_OUT_HOLD_MS = 60_000;
 /** agy renews its token when under ~5 minutes are left (seen: kept at 7.5, renewed at 3.9); calls go one at a time from here on. */
-const RENEW_MARGIN_MS = 10 * 60_000;
+const RENEW_MARGIN_MS = 6 * 60_000;
+/** A prompt this long goes in a file the agent reads: one argv entry that big hits E2BIG (and shows in `ps`). */
+const ARGV_PROMPT_LIMIT = 100_000;
 
 /** The latest token expiry agy's log tells of (the one loaded, or the new one after a renewal), in ms. */
 export function tokenExpiry(log: string): number | undefined {
@@ -137,6 +141,11 @@ export function createAntigravityRunner(opts: {
   const log = opts.log ?? ((t: string) => console.warn(t));
   const sessionsFile = path.join(opts.workDir, "sessions.json");
 
+  // A crash mid-call leaves its log, prompt file or files folder behind; nothing else ever removes them.
+  void readdir(opts.workDir)
+    .then((names) => Promise.all(names.filter((n) => /^(?:agy-.+\.log|prompt-.+\.md|files-.+)$/.test(n)).map((n) => rm(path.join(opts.workDir, n), { recursive: true, force: true }))))
+    .catch(() => undefined);
+
   let running = 0;
   const waiting: { resolve: () => void }[] = [];
   const acquire = (signal?: AbortSignal) =>
@@ -171,7 +180,15 @@ export function createAntigravityRunner(opts: {
   const chains = new Map<string, Promise<unknown>>();
   const serial = <T>(key: string, fn: () => Promise<T>): Promise<T> => {
     const run = (chains.get(key) ?? Promise.resolve()).then(fn, fn);
-    chains.set(key, run.catch(() => undefined));
+    const tail = run.then(
+      () => undefined,
+      () => undefined,
+    );
+    chains.set(key, tail);
+    // Without this, every session key ever used stays in the map for the life of the server.
+    void tail.then(() => {
+      if (chains.get(key) === tail) chains.delete(key);
+    });
     return run;
   };
 
@@ -243,7 +260,7 @@ export function createAntigravityRunner(opts: {
       };
     };
     try {
-      const proc = await runCli(opts.bin, args, "", cwd, timeoutSec * 1000, makeWatch(), stop.signal, "agy", " — set ANTIGRAVITY_CLI to the absolute path of agy", makeWatch());
+      const proc = await runCli(opts.bin, args, "", cwd, timeoutSec * 1000, makeWatch(), stop.signal, "agy", " — set ANTIGRAVITY_CLI to the absolute path of agy", makeWatch(), childEnv());
       if (SIGNED_OUT.test(proc.stdout) || SIGNED_OUT.test(proc.stderr)) signedOut = true;
       if (!signedOut) return proc;
     } catch (err) {
@@ -316,10 +333,17 @@ export function createAntigravityRunner(opts: {
   async function call(prompt: string, conversationId: string | undefined, signal?: AbortSignal, command = false, model = opts.model, cwd = opts.workDir): Promise<PrintResult & { response: string }> {
     await mkdir(opts.workDir, { recursive: true });
     const logFile = path.join(opts.workDir, `agy-${randomUUID()}.log`);
+    let promptFile: string | undefined;
     try {
+      let promptArg = prompt;
+      if (!command && Buffer.byteLength(prompt) > ARGV_PROMPT_LIMIT) {
+        promptFile = path.join(cwd, `prompt-${randomUUID()}.md`);
+        await writeFile(promptFile, prompt, "utf8");
+        promptArg = `Your full instructions are in the file ${path.basename(promptFile)} in the current folder. Read that file completely and carry out exactly what it says; reply with the answer only.`;
+      }
       const args = [
         "-p",
-        prompt,
+        promptArg,
         "--model",
         model,
         // Prompts are data: a line starting with "/" must not run a slash command. Only `/compact` itself may.
@@ -348,6 +372,7 @@ export function createAntigravityRunner(opts: {
       return result as PrintResult & { response: string };
     } finally {
       await rm(logFile, { force: true });
+      if (promptFile) await rm(promptFile, { force: true });
     }
   }
 
@@ -393,7 +418,8 @@ export function createAntigravityRunner(opts: {
   async function pruneIdle(except: string) {
     const all = await load();
     const stale = Object.keys(all).filter((k) => k !== except && Date.now() - all[k].lastUsedAt > idleMs);
-    for (const k of stale) await forget(k);
+    // Through the session's own line: a call may be using that conversation right now.
+    for (const k of stale) await serial(k, () => forget(k));
   }
 
   async function inSession(key: string, prompt: string, signal?: AbortSignal) {
@@ -402,8 +428,12 @@ export function createAntigravityRunner(opts: {
     if (s && s.contextTokens > compactTokens) {
       try {
         const c = await call("/compact", s.conversationId, signal, true);
+        const before = s.contextTokens;
         s = { ...s, ...totalsOf(c), compactions: s.compactions + 1 };
-        log(`Antigravity: compacted ${key} (${s.contextTokens} tokens of context).`);
+        // Saved now: if the turn below fails, the next call must not compact again from the old numbers.
+        all[key] = s;
+        await save();
+        log(`Antigravity: compacted ${key} (${before} tokens of context).`);
       } catch (err) {
         if (signal?.aborted || err instanceof AntigravitySignedOut || err instanceof AntigravityQuotaExhausted) throw err;
         log(`Antigravity: /compact failed for ${key} (${(err as Error).message.slice(0, 160)}); continuing.`);
@@ -477,5 +507,7 @@ export function parsePrintResult(stdout: string): PrintResult | undefined {
 
 /** True when agy's log shows `model` resolved and sent to the backend. */
 export function servedModel(log: string, model: string): boolean {
-  return log.includes(`Resolving model ${model}`) && log.includes("Propagating selected model override to backend");
+  // Followed by a non-name character, so asking for "gemini-3" is not confirmed by a log that resolved "gemini-3-pro".
+  const resolved = new RegExp(`Resolving model ${model.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}(?![\\w.-])`);
+  return resolved.test(log) && log.includes("Propagating selected model override to backend");
 }
