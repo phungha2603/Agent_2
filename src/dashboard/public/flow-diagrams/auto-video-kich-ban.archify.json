@@ -1,0 +1,353 @@
+{
+  "schema_version": 2,
+  "diagram_type": "workflow",
+  "meta": {
+    "title": "AI phối hợp (1/3): từ chủ đề đến kịch bản được duyệt",
+    "locale": "vi",
+    "quality_profile": "showcase",
+    "feedback_links": false,
+    "output": ".archify/workflow-auto-video-kich-ban-20261201-150056/auto-video-kich-ban.html",
+    "repository": {
+      "url": "https://github.com/phungha2603/Agent_2.git",
+      "provider": "github",
+      "link_mode": "local-only",
+      "revision": "68cc640d33b45b0dd93c95e24b9e8129892ba5c8"
+    },
+    "translations": {
+      "page.title": "{title}",
+      "legend.title": "Chú thích",
+      "viewer.outline.title": "Danh sách bước",
+      "viewer.motion.live": "Chạy",
+      "viewer.motion.still": "Dừng",
+      "viewer.motion.pause": "Dừng chuyển động",
+      "viewer.motion.resume": "Chạy chuyển động",
+      "viewer.export.button": "Xuất",
+      "viewer.export.menu": "Xuất",
+      "viewer.export.diagram": "Xuất sơ đồ",
+      "viewer.preset.classic": "Cổ điển",
+      "viewer.preset.classic.short": "Cổ điển",
+      "viewer.nav.zoomIn": "Phóng to",
+      "viewer.nav.zoomOut": "Thu nhỏ",
+      "viewer.theme.dark": "Tối",
+      "viewer.theme.light": "Sáng",
+      "diagram.description.workflow": "Sơ đồ luồng nghiệp vụ."
+    },
+    "legend": {
+      "entries": {
+        "external": {
+          "label": "CEO (bạn duyệt)"
+        },
+        "backend": {
+          "label": "Claude"
+        },
+        "cloud": {
+          "label": "Gemini"
+        },
+        "messagebus": {
+          "label": "Muse"
+        },
+        "security": {
+          "label": "Kiểm tra tự động"
+        },
+        "database": {
+          "label": "Chạy trên máy"
+        }
+      }
+    }
+  },
+  "lanes": [
+    {
+      "id": "ceo",
+      "label": "CEO"
+    },
+    {
+      "id": "web",
+      "label": "Gemini (Hydrogen high, tìm web)"
+    },
+    {
+      "id": "claude",
+      "label": "Claude (Opus)"
+    },
+    {
+      "id": "gemini",
+      "label": "Gemini (Neon, 1 hội thoại/video)"
+    },
+    {
+      "id": "muse",
+      "label": "Muse"
+    }
+  ],
+  "phases": [
+    {
+      "id": "start",
+      "label": "Tạo",
+      "fromCol": 0,
+      "toCol": 0
+    },
+    {
+      "id": "research",
+      "label": "Nghiên cứu / dàn ý",
+      "fromCol": 1,
+      "toCol": 2,
+      "variant": "emphasis"
+    },
+    {
+      "id": "script",
+      "label": "Kịch bản",
+      "fromCol": 3,
+      "toCol": 5
+    }
+  ],
+  "mainPath": [
+    "create",
+    "field",
+    "research",
+    "critique",
+    "script",
+    "museCrit",
+    "review",
+    "polish",
+    "scriptOk"
+  ],
+  "nodes": [
+    {
+      "id": "create",
+      "lane": "ceo",
+      "col": 0,
+      "type": "external",
+      "label": "Tạo video",
+      "sublabel": "chủ đề hoặc tập phim"
+    },
+    {
+      "id": "field",
+      "lane": "web",
+      "col": 1,
+      "type": "cloud",
+      "label": "Tra cứu web",
+      "sublabel": "2 lượt cùng lúc: dữ kiện · ngoài đời",
+      "sources": [
+        {
+          "path": "src/integrations/video/script.ts",
+          "line": 284,
+          "label": "fieldResearchPrompt"
+        }
+      ]
+    },
+    {
+      "id": "research",
+      "lane": "claude",
+      "col": 1,
+      "type": "backend",
+      "label": "Viết bản nghiên cứu",
+      "sublabel": "từ bản tra cứu; xét lại mục ngoài đời",
+      "sources": [
+        {
+          "path": "src/integrations/video/collab.ts",
+          "line": 282,
+          "label": "researchDebate"
+        }
+      ]
+    },
+    {
+      "id": "outline",
+      "lane": "gemini",
+      "col": 1,
+      "type": "cloud",
+      "label": "Viết dàn ý tập",
+      "sublabel": "phim dài tập: bộ khung + tập trước",
+      "sources": [
+        {
+          "path": "src/integrations/video/service.ts",
+          "line": 1520,
+          "label": "research"
+        }
+      ]
+    },
+    {
+      "id": "critique",
+      "lane": "gemini",
+      "col": 2,
+      "type": "cloud",
+      "label": "Góp ý nghiên cứu",
+      "sublabel": "cả mục ngoài đời; tối đa 5 vòng"
+    },
+    {
+      "id": "script",
+      "lane": "gemini",
+      "col": 3,
+      "type": "cloud",
+      "label": "Viết kịch bản",
+      "sublabel": "lời đọc + cách làm từng cảnh",
+      "sources": [
+        {
+          "path": "src/integrations/video/collab.ts",
+          "line": 453,
+          "label": "scriptDebate"
+        },
+        {
+          "path": "src/integrations/video/script.ts",
+          "line": 504,
+          "label": "parseScript"
+        }
+      ]
+    },
+    {
+      "id": "museCrit",
+      "lane": "muse",
+      "col": 3,
+      "type": "messagebus",
+      "label": "Góp ý kịch bản",
+      "sublabel": "không được đòi làm ngược Claude"
+    },
+    {
+      "id": "review",
+      "lane": "claude",
+      "col": 4,
+      "type": "backend",
+      "label": "Duyệt kịch bản",
+      "sublabel": "tối đa 3 lần trả về"
+    },
+    {
+      "id": "polish",
+      "lane": "claude",
+      "col": 5,
+      "type": "backend",
+      "label": "Đánh bóng kịch bản",
+      "sublabel": "đọc như người xem lướt",
+      "sources": [
+        {
+          "path": "src/integrations/video/service.ts",
+          "line": 1633,
+          "label": "polishScript"
+        }
+      ]
+    },
+    {
+      "id": "scriptOk",
+      "lane": "ceo",
+      "col": 5,
+      "type": "external",
+      "label": "Duyệt kịch bản",
+      "sublabel": "duyệt · sửa · bỏ",
+      "sources": [
+        {
+          "path": "src/integrations/video/service.ts",
+          "line": 1173,
+          "label": "decideScript"
+        }
+      ]
+    }
+  ],
+  "edges": [
+    {
+      "from": "create",
+      "to": "field",
+      "label": "giải thích",
+      "variant": "emphasis"
+    },
+    {
+      "from": "field",
+      "to": "research",
+      "label": "bản tra cứu",
+      "variant": "emphasis"
+    },
+    {
+      "from": "create",
+      "to": "outline",
+      "label": "tập phim",
+      "variant": "default",
+      "role": "branch"
+    },
+    {
+      "from": "research",
+      "to": "critique",
+      "variant": "emphasis"
+    },
+    {
+      "from": "critique",
+      "to": "research",
+      "label": "chưa đồng ý",
+      "variant": "security",
+      "role": "return"
+    },
+    {
+      "from": "critique",
+      "to": "script",
+      "label": "đồng ý",
+      "variant": "emphasis"
+    },
+    {
+      "from": "outline",
+      "to": "script",
+      "label": "dàn ý",
+      "variant": "default"
+    },
+    {
+      "from": "script",
+      "to": "museCrit",
+      "variant": "emphasis"
+    },
+    {
+      "from": "museCrit",
+      "to": "review",
+      "label": "đồng ý",
+      "variant": "emphasis"
+    },
+    {
+      "from": "review",
+      "to": "script",
+      "label": "trả về",
+      "variant": "security",
+      "role": "return"
+    },
+    {
+      "from": "review",
+      "to": "polish",
+      "label": "giải thích",
+      "variant": "emphasis"
+    },
+    {
+      "from": "review",
+      "to": "scriptOk",
+      "label": "tập phim",
+      "variant": "default",
+      "role": "branch"
+    },
+    {
+      "from": "polish",
+      "to": "scriptOk",
+      "variant": "emphasis"
+    }
+  ],
+  "cards": [
+    {
+      "dot": "amber",
+      "title": "Bạn quyết định",
+      "items": [
+        "Duyệt kịch bản thì sang phần 2 (giọng, hình, dựng)",
+        "Yêu cầu sửa: Gemini viết lại, giữ ghi chú cuối của Claude",
+        "Bỏ: video dừng"
+      ]
+    },
+    {
+      "dot": "emerald",
+      "title": "Mỗi cảnh trong kịch bản ghi",
+      "items": [
+        "Cách làm: clip AI, ảnh tĩnh có chú thích, hoặc sơ đồ",
+        "Từ khớp hình: cụm từ trong lời đọc mà hình phải hiện đúng lúc",
+        "Vật thật: trông ra sao, ở đâu (lấy từ mục ngoài đời)",
+        "Chú thích của cảnh ảnh tĩnh: khoanh, mũi tên hoặc kính lúp"
+      ]
+    },
+    {
+      "dot": "cyan",
+      "title": "Kiểu dựng khác",
+      "items": [
+        "LumReels: Gemini Neon nghiên cứu một lượt, Claude viết kịch bản rồi đánh bóng",
+        "Phim phong cách (Lemo-Opuscar): có sơ đồ riêng — cùng cách nghiên cứu và bàn kịch bản, thêm bước chọn phong cách",
+        "Phim dài tập: lời thoại theo nhân vật, không đánh bóng",
+        "Không tra cứu được web: Claude viết từ kiến thức sẵn có"
+      ]
+    }
+  ]
+}

@@ -1,0 +1,102 @@
+# AI Agent Company — hướng dẫn cho mọi AI làm việc trong repo này
+
+Node 22 + TypeScript (ESM, chạy bằng `tsx`), Express + SSE, giao diện thuần JS (không framework). Trả lời và viết chữ giao diện bằng **tiếng Việt**; mã, tên biến, commit bằng **tiếng Anh**.
+
+Repo là một dashboard điều khiển hai thứ: (1) "công ty AI" gồm 16 vị trí chạy một pipeline viết phần mềm, (2) tab Auto Video làm video từ ý tưởng tới đăng bài.
+
+## Luồng công ty AI
+
+Gemini (ý tưởng, thẩm định; thẩm định kế hoạch + architecture bằng model mạnh qua Antigravity `agy`) → Claude (architecture, chốt cuối) → Muse (viết code, qua MCP) → build/test thật + kiểm tra theo vai trò → CEO duyệt. `done` chỉ đạt ở `resolveCheckpoint`.
+
+Công ty có 16 vị trí / 5 khối, định nghĩa ở `src/org/roles.ts`: AG-01 Sếp; trưởng nhóm AG-05 Kỹ thuật, AG-11 Dữ liệu & AI, AG-08 Chất lượng & Phát hành, AG-12 Sản phẩm & Tăng trưởng. Mã AG-01…10 giữ nguyên (không đổi), AG-11…16 mới. Mỗi vị trí có `playbooks/AG-xx.md` được chèn vào prompt của task thuộc vị trí đó.
+
+## Cây thư mục
+
+```
+src/
+  cli.ts, config.ts, types.ts   CLI, cấu hình từ .env, kiểu dùng chung
+  orchestrator/   lõi: pipeline.ts (máy trạng thái 1 task), scheduler.ts (class Company: hàng đợi,
+                  khoá, bàn giao, duyệt, git), planner.ts (Goal → Epic → Subtask), quota, handoff…
+  org/            roles.ts (vị trí), playbooks.ts, lessons.ts (bài học), runtime.ts
+  agents/         lớp gọi AI: claude-cli.ts, gemini.ts, antigravity.ts (agy), muse.ts, mock.ts, verdict.ts
+  verify/         kiểm tra thật: runner, workspace, roleChecks, fileChecks, survey, gitProject
+  apply/          ghi file vào dự án
+  store/          ghi JSON nguyên tử vào data/ (taskStore, planStore, callLogStore)
+  dashboard/      server.ts (API + SSE), slots.ts, notify.ts, telegram.ts, auth.ts
+    public/       giao diện: index.html + app.js (công ty), seo.*, video.*, flows.*, github.*, common.js, style.css
+      flow-diagrams/   6 sơ đồ luồng Archify (.archify.json + .html)
+  integrations/
+    contentSeo.ts      tab Auto Content SEO
+    video/             tab Auto Video (service.ts là máy trạng thái; ~35 file theo chủ đề)
+  scripts/        đăng nhập Muse / Gemini web / YouTube, thiết lập Telegram
+playbooks/        AG-01.md … AG-16.md, nhúng vào prompt theo vị trí
+test/             vitest, ~430 test
+data/             dữ liệu chạy (KHÔNG commit)
+deploy/, DEPLOY.md   triển khai
+docs/             tài liệu chi tiết (xem bên dưới)
+```
+
+## Đọc gì trước
+
+0. `PLAN.md` — việc đang chờ (ngắn). Đọc đầu phiên; chỉ mở file chi tiết nó trỏ tới khi việc liên quan. Khi có việc mới được nhắc tới mà chưa làm, hoặc một việc đổi trạng thái, cập nhật `PLAN.md` (cách làm ghi trong file).
+1. `src/types.ts` — kiểu dùng chung.
+2. `src/org/roles.ts` — 16 vị trí và cổng duyệt.
+3. `src/orchestrator/pipeline.ts` — một task đi qua các bước nào, prompt ở `PROMPTS`.
+4. `src/orchestrator/scheduler.ts` — hàng đợi và vòng đời (rất dài: Grep rồi Read có `offset`/`limit`).
+5. `src/dashboard/server.ts` — API và SSE.
+6. Với Auto Video: `src/integrations/video/service.ts`, rồi [docs/auto-video.md](docs/auto-video.md).
+
+## Muốn sửa X thì xem Y
+
+| Việc | Nơi |
+|---|---|
+| Đổi prompt/các bước của một task | `orchestrator/pipeline.ts` (`PROMPTS`) |
+| Thêm hoặc đổi vị trí | `org/roles.ts` (`ROLES`; chọn `team` trong 5 khối, mã mới là số kế tiếp, không đánh lại mã cũ) + `playbooks/AG-xx.md` với đúng 6 tiêu đề `## Năng lực / Khi thiết kế / Khi viết code / Khi review / Không làm / Bài học`. `test/roles.test.ts` kiểm tra và đang cứng số 16 vị trí — đổi số đó khi thêm; `SLOTS` tự sinh từ `ROLES`; viết cả `summary` (tiếng Anh) lẫn `description` (tiếng Việt) |
+| Hàng đợi, thử lại, bàn giao, cổng duyệt | `orchestrator/scheduler.ts` |
+| Kế hoạch Goal → Epic → Subtask | `orchestrator/planner.ts` |
+| Kiểm tra theo vai trò, build/test thật | `verify/roleChecks.ts`, `verify/workspace.ts` |
+| Gọi một AI (Claude/Gemini/Muse) | `agents/` |
+| Chữ trạng thái hiển thị trên giao diện | `dashboard/slots.ts` (`deriveStatus`) |
+| Trang công ty AI | `dashboard/public/app.js`, `index.html` |
+| Auto Video: luồng, kịch bản, hình, âm thanh | `integrations/video/` — xem [docs/auto-video.md](docs/auto-video.md) |
+| Auto Video: vẽ ảnh bằng iPhone, lỗi thiết bị (`DrawerUnavailable`) | `integrations/video/iphoneGemini.ts`, gọi từ `service.ts`; video dừng ở "Lỗi", bấm Chạy lại thì chỉ vẽ ảnh còn thiếu — [docs/auto-video.md](docs/auto-video.md), [docs/operations.md](docs/operations.md) |
+| Sơ đồ luồng ở trang /flows | [docs/flow-diagrams.md](docs/flow-diagrams.md) |
+| Trang /github (Nguồn GitHub): repo đang dùng, mục đích, tiến trình | `dashboard/public/github-sources.json` + `github.html`/`github.js`; thêm hoặc bỏ repo thì sửa cả file này lẫn [docs/external-repos.md](docs/external-repos.md) (`test/githubSources.test.ts` kiểm file mã và việc docs có nhắc repo) |
+
+## Lệnh
+
+- `npx tsc -p . --noEmit` — kiểm tra kiểu (phải sạch).
+- `npx vitest run test/<file>.test.ts` — chạy file liên quan. Cả bộ (`npx vitest run`, ~430 test; 5 test mở cổng 127.0.0.1 — `auth.test.ts`, 2 test ACE-Step/VieNeu trong `video.test.ts` — chỉ chạy được ngoài sandbox) chỉ chạy trước khi commit, và chỉ commit khi nó qua.
+- `node --check src/dashboard/public/app.js` — cú pháp giao diện (tương tự cho `video.js`…).
+- Test Auto Video: `test/video.test.ts`, `videoEnglish.test.ts`, `videoTools.test.ts`, `videoHardening.test.ts`, `styledUsage.test.ts`. Agent giả không chạy được tab Auto Video, nên luồng thật cần Claude/Gemini/Muse thật.
+- `MOCK_DELAY_MS=1200 npm run dashboard` — chạy thử bằng agent giả (provider = mock). Tab Auto Video không còn kiểu dựng chạy được bằng agent giả.
+- `npm run muse:accounts` — tình trạng các tài khoản Muse. `npm run gemini-web:login` — đăng nhập gemini.google.com (Chrome thường, thoát bằng ⌘Q).
+
+## Quy ước cốt lõi
+
+- Target ES2022 (không có `findLast`). Lỗi do người dùng ném `UserError` (HTTP 400). Ghi JSON dữ liệu qua `writeFileAtomic`.
+- Comment chỉ để giải thích lý do khó thấy. Không thêm tính năng ngoài yêu cầu.
+- Playbook/vai trò luôn **nối vào cuối** prompt (`withRole`), trước dòng `VERDICT_INSTRUCTION`: agent giả, `verdict.ts` và test nhận diện loại lời gọi bằng chữ đầu prompt (`REVIEW:`, `PLAN:`, `REBALANCE:`).
+- Bước Claude review không có công cụ; architecture chỉ có `Read,Grep,Glob` + `--max-turns`. Đừng bật lại công cụ ở chỗ khác (mỗi file mở là một lượt gửi lại toàn bộ ngữ cảnh).
+- Đừng đổi mã vị trí cũ: hàng đợi, task, cổng duyệt lưu theo mã.
+- Store lấy `data/` từ `process.cwd()` lúc import: test dùng `process.chdir(tmp)` + `vi.resetModules()` + `import()` động (xem `test/scheduler.test.ts`).
+- Không đếm token, chi phí hay đọc hạn mức của Claude/Gemini (đã gỡ 03/12/2026). Ngoại lệ duy nhất: token Claude của phim phong cách (xem [docs/architecture.md](docs/architecture.md)).
+- Giao diện: không emoji làm icon, không glow/gradient màu; chữ ≥ 12px; chi tiết ở [docs/dashboard-ui.md](docs/dashboard-ui.md).
+- Chỉ commit/push khi được yêu cầu. Nhánh làm việc: `claude/eager-ramanujan-ek5fpm`, PR vào `main`. Commit viết tiếng Anh.
+
+## Tài liệu chi tiết
+
+- [docs/architecture.md](docs/architecture.md) — bản đồ mã từng module và các quy ước của lõi công ty AI.
+- [docs/auto-video.md](docs/auto-video.md) — tab Auto Video: luồng, kiểu dựng, kịch bản, hình, âm thanh, xuất bản.
+- [docs/auto-video-history.md](docs/auto-video-history.md) — số đo và lý do lịch sử của Auto Video (chỉ đọc khi định đổi một lựa chọn đã đo).
+- [docs/external-repos.md](docs/external-repos.md) — repo/model bên ngoài, giấy phép, phiên bản, dự phòng.
+- [docs/operations.md](docs/operations.md) — bẫy vận hành: Muse, `agy`, iPhone, proxy, Telegram/Tailscale.
+- [docs/dashboard-ui.md](docs/dashboard-ui.md) — quy ước giao diện và cách kiểm tra.
+- [docs/flow-diagrams.md](docs/flow-diagrams.md) — cập nhật sơ đồ Archify.
+- [README.md](README.md) — cài đặt, cấu hình, hướng dẫn dùng dashboard (dành cho người).
+
+## Làm việc tiết kiệm
+
+- `scheduler.ts`, `app.js`, `pipeline.ts` dài: Grep rồi Read có `offset`/`limit`; sửa bằng Edit nhỏ; không đọc lại file vừa sửa.
+- Xem giao diện: tối đa 1–2 ảnh chụp, phần còn lại kiểm bằng số liệu.
+- Khám phá rộng thì giao cho subagent. Không ghi nhật ký phiên vào các file tài liệu: lịch sử nằm ở commit message.

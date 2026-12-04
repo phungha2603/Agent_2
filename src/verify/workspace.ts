@@ -1,6 +1,6 @@
 import { execFile } from "node:child_process";
 import { createHash } from "node:crypto";
-import { mkdir } from "node:fs/promises";
+import { mkdir, stat, utimes } from "node:fs/promises";
 import path from "node:path";
 import { promisify } from "node:util";
 import { writeFiles, type ParsedFile } from "../apply/applyFiles.js";
@@ -40,14 +40,22 @@ export function shadowDirFor(projectDir: string, iso: IsolationConfig): string {
  * which are left as they are in the shadow), then writes this attempt's
  * files into it. Returns the shadow's path.
  */
-export async function prepareShadow(projectDir: string, iso: IsolationConfig, files: ParsedFile[]): Promise<string> {
+export async function prepareShadow(projectDir: string, iso: IsolationConfig, files: ParsedFile[], opts: { copyGit?: boolean } = {}): Promise<string> {
   const src = path.resolve(projectDir);
   const dst = shadowDirFor(src, iso);
-  await mkdir(src, { recursive: true });
-  await mkdir(dst, { recursive: true });
-  const excludes = iso.exclude.flatMap((e) => ["--exclude", e]);
+  // Creating it here would turn a mistyped VERIFY_CWD into a new empty project that then "passes" nothing: say so instead.
   try {
-    await execFileAsync("rsync", ["-a", "--delete", ...excludes, `${src}/`, `${dst}/`], { maxBuffer: 10 * 1024 * 1024 });
+    if (!(await stat(src)).isDirectory()) throw new Error("not a directory");
+  } catch {
+    throw new Error(`Project directory ${src} does not exist — set the plan's project folder (or VERIFY_CWD) to an existing folder before verification can run.`);
+  }
+  await mkdir(dst, { recursive: true });
+  const used = new Date();
+  await utimes(dst, used, used); // "last used": shadows untouched for weeks are pruned (see store/maintenance.ts)
+  // The repository history is not needed to build or test (and can be large); copied only for commands that use git.
+  const excludes = [...iso.exclude, ...(opts.copyGit ? [] : [".git"])].flatMap((e) => ["--exclude", e]);
+  try {
+    await execFileAsync("rsync", ["-a", "--delete", "--safe-links", ...excludes, `${src}/`, `${dst}/`], { maxBuffer: 10 * 1024 * 1024, timeout: 10 * 60 * 1000 });
   } catch (err: any) {
     throw new Error(`Could not copy the project into its verification workspace (${dst}): ${String(err.stderr || err.message).trim().slice(0, 500)}`);
   }

@@ -1,5 +1,6 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { createGeminiAgent, parseGoogleRetryDelayMs } from "../src/agents/gemini.js";
+import type { StrongGemini } from "../src/agents/antigravity.js";
 import type { TaskContext } from "../src/types.js";
 
 describe("parseGoogleRetryDelayMs", () => {
@@ -63,5 +64,60 @@ describe("createGeminiAgent key dispatch", () => {
 
     expect(res.content).toBe("ok");
     expect(seenKeys).toEqual(["k2", "k3"]); // dispatched to k2 first (round-robin), 429'd, failed over to k3
+  });
+});
+
+describe("createGeminiAgent strong model", () => {
+  const originalFetch = global.fetch;
+  afterEach(() => {
+    global.fetch = originalFetch;
+  });
+
+  function recordLight() {
+    const models: string[] = [];
+    global.fetch = vi.fn(async (url: string) => {
+      const model = /models\/([^:]+):/.exec(url)![1];
+      models.push(model);
+      return { ok: true, json: async () => ({ candidates: [{ content: { parts: [{ text: model }] } }] }) } as any;
+    }) as unknown as typeof fetch;
+    return models;
+  }
+  function make(answer: () => Promise<string>) {
+    const prompts: string[] = [];
+    const strong: StrongGemini = {
+      model: "neon",
+      ask: async (prompt) => {
+        prompts.push(prompt);
+        return { text: await answer() };
+      },
+    };
+    return { prompts, gemini: createGeminiAgent({ apiKeys: ["l1", "l2"], model: "lite", strong }) };
+  }
+
+  it("keeps ordinary calls on the light model", async () => {
+    const light = recordLight();
+    const { prompts, gemini } = make(async () => "neon");
+    expect((await gemini.send("hello", {} as TaskContext)).content).toBe("lite");
+    expect(light).toEqual(["lite"]);
+    expect(prompts).toHaveLength(0);
+  });
+
+  it("sends tier: strong, or the strong model by name, to Antigravity with the context", async () => {
+    const light = recordLight();
+    const { prompts, gemini } = make(async () => "neon\nVERDICT: APPROVE");
+    const res = await gemini.send("REVIEW: check", { title: "Plan A" } as TaskContext, { tier: "strong" });
+    expect(res).toMatchObject({ content: "neon\nVERDICT: APPROVE", verdict: "approve" });
+    expect((await gemini.send("hello", {} as TaskContext, { model: "neon" })).content).toBe("neon\nVERDICT: APPROVE");
+    expect(light).toEqual([]);
+    expect(prompts[0]).toContain("Plan A");
+  });
+
+  it("answers with the light model when Antigravity fails", async () => {
+    const light = recordLight();
+    const { gemini } = make(async () => {
+      throw new Error("agy did not confirm it ran on neon");
+    });
+    expect((await gemini.send("hello", {} as TaskContext, { model: "neon" })).content).toBe("lite");
+    expect(light).toEqual(["lite"]);
   });
 });

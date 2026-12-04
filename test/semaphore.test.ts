@@ -65,3 +65,19 @@ describe("Semaphore", () => {
     expect(() => new Semaphore(0)).toThrow();
   });
 });
+
+describe("Semaphore with an abort signal", () => {
+  it("a waiter leaves the queue the moment it aborts, and never takes a slot", async () => {
+    const sem = new Semaphore(1);
+    const release = await sem.acquire("a");
+    const ac = new AbortController();
+    const waiting = sem.acquire("b", ac.signal);
+    expect(sem.waitingKeys()).toEqual(["b"]);
+    ac.abort();
+    await expect(waiting).rejects.toMatchObject({ name: "AbortError" });
+    expect(sem.waitingKeys()).toEqual([]);
+    release();
+    expect(sem.running).toBe(0);
+    await expect(sem.acquire("c", ac.signal)).rejects.toMatchObject({ name: "AbortError" });
+  });
+});

@@ -1,4 +1,4 @@
-import { readFile, stat } from "node:fs/promises";
+import { readFile, realpath, stat } from "node:fs/promises";
 import path from "node:path";
 import type { TaskRecord } from "../types.js";
 
@@ -13,6 +13,7 @@ const PATH_RE = /(?:^|[\s`'"(\[,])((?:[\w.-]+\/)*[\w.-]+\.(?:swift|py|sh|bash|ya
 const PER_FILE_CHARS = 20_000;
 const TOTAL_CHARS = 80_000;
 const MAX_FILES = 25;
+const MAX_FILE_BYTES = PER_FILE_CHARS * 4;
 
 /** File paths the task's own text mentions, in order of first mention. */
 export function mentionedPaths(text: string): string[] {
@@ -47,6 +48,7 @@ export async function collectProjectFiles(task: TaskRecord, projectDir: string |
     .join("\n");
   const candidates = [...extra, ...mentionedPaths(text)];
   const root = path.resolve(projectDir);
+  const realRoot = await realpath(root).catch(() => root);
   const out: ProjectFile[] = [];
   let total = 0;
   for (const rel of [...new Set(candidates)]) {
@@ -55,8 +57,11 @@ export async function collectProjectFiles(task: TaskRecord, projectDir: string |
     const abs = path.resolve(root, rel);
     if (!abs.startsWith(root + path.sep)) continue;
     try {
-      if (!(await stat(abs)).isFile()) continue;
-      let content = await readFile(abs, "utf8");
+      const real = await realpath(abs);
+      if (real !== realRoot && !real.startsWith(realRoot + path.sep)) continue; // symlink out of the project
+      const info = await stat(real);
+      if (!info.isFile() || info.size > MAX_FILE_BYTES) continue;
+      let content = await readFile(real, "utf8");
       if (content.includes("\u0000")) continue; // binary
       const budget = Math.min(PER_FILE_CHARS, TOTAL_CHARS - total);
       const truncated = content.length > budget;

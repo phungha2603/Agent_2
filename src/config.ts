@@ -1,3 +1,4 @@
+import { existsSync, mkdirSync } from "node:fs";
 import "dotenv/config";
 import { createRoleSupport } from "./org/runtime.js";
 import os from "node:os";
@@ -7,20 +8,32 @@ import type { ProjectConfig } from "./types.js";
 import type { Agents } from "./orchestrator/pipeline.js";
 import type { PipelineConfig, VisualConfig } from "./orchestrator/pipeline.js";
 import { createMockAgent } from "./agents/mock.js";
+import { createAntigravityRunner, type StrongGemini } from "./agents/antigravity.js";
 import { createGeminiAgent } from "./agents/gemini.js";
+import { createGeminiWebImages, type GeminiWebImages } from "./integrations/video/geminiWeb.js";
+import { createIphoneGeminiImages } from "./integrations/video/iphoneGemini.js";
+import { createSfxLibrary } from "./integrations/video/sfx.js";
+import { videoModelMap } from "./integrations/video/modelMap.js";
 import { createGeminiImageGenerator } from "./agents/geminiImage.js";
 import { createClaudeAgent } from "./agents/claude.js";
 import { createClaudeCliAgent } from "./agents/claude-cli.js";
-import { createMuseAgent, createMusePoolAgent } from "./agents/muse.js";
+import { createMuseAgent, createMusePoolAgent, type MuseAgent } from "./agents/muse.js";
 import { screenshotBuildOutput } from "./verify/screenshot.js";
 import { DEFAULT_SYNC_EXCLUDE, type IsolationConfig } from "./verify/workspace.js";
 import type { SchedulerSettings } from "./orchestrator/scheduler.js";
-import type { Price } from "./agents/limited.js";
 import type { Agent } from "./types.js";
 import type { VideoDeps } from "./integrations/video/service.js";
-import { createGeminiImages, createMfluxImages, createMockImages, createMockTts, createOpenverseImages, createVieneuTts } from "./integrations/video/providers.js";
+import { createMockTts, createVieneuTts } from "./integrations/video/providers.js";
+import { createBilingualTts, createEnglishTts } from "./integrations/video/englishTts.js";
 import { createPublisher } from "./integrations/video/publish.js";
 import { createRemotionRenderer } from "./integrations/video/render.js";
+import { createGeminiTextCheck } from "./integrations/video/textCheck.js";
+import { createGeminiLocate } from "./integrations/video/locate.js";
+import { createAgyClipWatch } from "./integrations/video/clipWatch.js";
+import { createImageFix } from "./integrations/video/imageFix.js";
+import { createHeavyLock, heavy } from "./integrations/video/heavy.js";
+import { createReaVideo } from "./integrations/video/aiLook.js";
+import { createAcestepMusic, createOpenverseMusic } from "./integrations/video/music.js";
 import { createLumreels } from "./integrations/video/lumreels.js";
 
 function provider(name: string): "real" | "mock" {
@@ -33,13 +46,71 @@ function claudeProvider(): "api" | "cli" | "mock" {
   return v === "api" || v === "cli" ? v : "mock";
 }
 
-/** GEMINI_API_KEYS="k1,k2,k3" for a key pool that auto-rotates on 429; falls back to a single GEMINI_API_KEY. */
+/** GEMINI_API_KEYS="k1,k2,k3" for a key pool that auto-rotates on 429; falls back to a single GEMINI_API_KEY. These keys serve the light model (GEMINI_MODEL). */
 function geminiApiKeys(): string[] {
   const pool = (process.env.GEMINI_API_KEYS ?? "")
     .split(",")
     .map((s) => s.trim())
     .filter(Boolean);
   return pool.length ? pool : [requireEnv("GEMINI_API_KEY")];
+}
+
+/**
+ * Who draws the AI-collab pictures in GEMINI_WEB_MODEL (mode + thinking level):
+ * VIDEO_COLLAB_IMAGES=iphone — the Gemini app on a USB iPhone (WebDriverAgent);
+ * =gemini-web — gemini.google.com in the profile signed in with `npm run gemini-web:login`.
+ * Unset (or what it needs missing) = Muse draws.
+ */
+function geminiWebImages(): GeminiWebImages | undefined {
+  // Pictures may run a different thinking level than the text turns (measured: high draws more believable pictures).
+  const model = (process.env.GEMINI_WEB_MODEL || process.env.GEMINI_MODEL_STRONG)?.trim();
+  if (process.env.VIDEO_COLLAB_IMAGES === "iphone" && model) {
+    const home = process.env.HOME ?? "";
+    const wdaDir = process.env.IPHONE_WDA_DIR || path.join(home, "WebDriverAgent");
+    if (!existsSync(path.join(wdaDir, "WebDriverAgent.xcodeproj"))) return undefined;
+    const localPmd = path.join(home, ".local/bin/pymobiledevice3");
+    return createIphoneGeminiImages({
+      model,
+      timeoutSec: num("IPHONE_TIMEOUT_SEC", 300),
+      wdaDir,
+      wdaBundleId: process.env.IPHONE_WDA_BUNDLE_ID || "com.agent2.wda.runner",
+      teamId: process.env.IPHONE_TEAM_ID || undefined,
+      udid: process.env.IPHONE_UDID || undefined,
+      port: num("IPHONE_WDA_PORT", 8100),
+      pmd: process.env.PYMOBILEDEVICE3 || (existsSync(localPmd) ? localPmd : "pymobiledevice3"),
+    });
+  }
+  const profileDir = path.resolve(process.env.GEMINI_WEB_PROFILE_DIR || "data/gemini-web/profile");
+  if (process.env.VIDEO_COLLAB_IMAGES !== "gemini-web" || !model || !existsSync(path.join(profileDir, "Default"))) return undefined;
+  return createGeminiWebImages({
+    chrome: process.env.GEMINI_WEB_CHROME || "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome",
+    profileDir,
+    model,
+    timeoutSec: num("GEMINI_WEB_TIMEOUT_SEC", 360),
+  });
+}
+
+let strongGemini: StrongGemini | undefined;
+/**
+ * GEMINI_MODEL_STRONG (e.g. gemini-4-neon-medium) runs through the
+ * Antigravity CLI the CEO is signed into, not the API keys. One runner for
+ * the whole process, so ANTIGRAVITY_CONCURRENCY caps company and video together.
+ * Unset, or agy not installed = every call runs on GEMINI_MODEL.
+ */
+function geminiStrong(): StrongGemini | undefined {
+  const model = process.env.GEMINI_MODEL_STRONG?.trim();
+  const bin = process.env.ANTIGRAVITY_CLI || path.join(os.homedir(), ".local/bin/agy");
+  if (!model || !existsSync(bin)) return undefined;
+  strongGemini ??= createAntigravityRunner({
+    bin,
+    model,
+    workDir: path.resolve(process.cwd(), "data/antigravity"),
+    timeoutSec: num("ANTIGRAVITY_TIMEOUT_SEC", 600),
+    concurrency: Math.max(1, num("ANTIGRAVITY_CONCURRENCY", 1)),
+    compactTokens: num("ANTIGRAVITY_COMPACT_TOKENS", 40_000),
+    sessionIdleHours: num("ANTIGRAVITY_SESSION_IDLE_HOURS", 48),
+  });
+  return strongGemini;
 }
 
 /**
@@ -54,6 +125,19 @@ export function museProfileDirs(): (string | undefined)[] {
     .map((s) => s.trim())
     .filter(Boolean);
   return pool.length ? pool : [process.env.MUSE_PROFILE_DIR];
+}
+
+/**
+ * MUSE_NO_VIDEO_PROFILES=".muse-profile-3" — profiles (full path or folder
+ * name, comma-separated) whose Muse account is refused video generation:
+ * never asked for a clip, still used for chat and pictures.
+ */
+export function museNoVideoIndexes(dirs: (string | undefined)[]): number[] {
+  const listed = (process.env.MUSE_NO_VIDEO_PROFILES ?? "")
+    .split(",")
+    .map((s) => s.trim().replace(/\/+$/, ""))
+    .filter(Boolean);
+  return dirs.flatMap((d, i) => (d && listed.some((l) => l === d.replace(/\/+$/, "") || l === d.replace(/\/+$/, "").split("/").pop()) ? [i] : []));
 }
 
 function verifyCwd(): string {
@@ -93,7 +177,7 @@ export function buildProjectConfigSnapshot(): ProjectConfig {
 export function buildAgents(): Agents {
   const gemini =
     provider("GEMINI_PROVIDER") === "real"
-      ? createGeminiAgent({ apiKeys: geminiApiKeys(), model: process.env.GEMINI_MODEL })
+      ? createGeminiAgent({ apiKeys: geminiApiKeys(), model: process.env.GEMINI_MODEL, strong: geminiStrong() })
       : createMockAgent("gemini");
 
   const claudeMode = claudeProvider();
@@ -122,6 +206,7 @@ export function buildAgents(): Agents {
               timeoutSec: process.env.MUSE_TIMEOUT_SEC ? Number(process.env.MUSE_TIMEOUT_SEC) : undefined,
             }),
           ),
+          { noVideo: museNoVideoIndexes(museProfileDirs()) },
         )
       : createMockAgent("muse");
 
@@ -191,17 +276,9 @@ export function buildSchedulerSettings(): SchedulerSettings {
     handoffOn,
     planMaxRounds: Math.max(1, num("PLAN_MAX_REVIEW_ROUNDS", 3)),
     planModel: process.env.CLAUDE_MODEL_PLAN || undefined,
+    planReviewModel: process.env.GEMINI_MODEL_PLAN_REVIEW?.trim() || undefined,
     planLimits: { maxEpics: Math.max(1, num("PLAN_MAX_EPICS", 3)), maxSubtasks: Math.max(1, num("PLAN_MAX_SUBTASKS", 8)) },
-    prices: { claude: price("CLAUDE"), gemini: price("GEMINI") },
   };
-}
-
-/** USD per million tokens from <NAME>_PRICE_IN_PER_MTOK / <NAME>_PRICE_OUT_PER_MTOK — only when both are set. */
-function price(name: string): Price | undefined {
-  const inP = process.env[`${name}_PRICE_IN_PER_MTOK`];
-  const outP = process.env[`${name}_PRICE_OUT_PER_MTOK`];
-  if (!inP || !outP || !Number.isFinite(Number(inP)) || !Number.isFinite(Number(outP))) return undefined;
-  return { inPerM: Number(inP), outPerM: Number(outP) };
 }
 
 /**
@@ -244,20 +321,31 @@ function requireEnv(name: string): string {
  * never takes a slot in the agents' queues. Every provider falls back to a
  * mock, so the tab runs end to end before any key is set.
  */
-export function buildVideoDeps(): VideoDeps {
+/** `muse`: the company's Muse pool, shared so a Muse profile never has two browsers. */
+const clipWatchModel = () => process.env.VIDEO_CLIP_WATCH_MODEL || "gemini-4-hydrogen-medium";
+
+export function buildVideoDeps(muse?: MuseAgent): VideoDeps {
   const writer = (process.env.VIDEO_WRITER ?? (provider("GEMINI_PROVIDER") === "real" && claudeProvider() !== "mock" ? "real" : "mock")).toLowerCase();
   const dataDir = path.resolve(process.cwd(), "data/video");
+  // The render, rea-video, the picture fixes and the composer take turns: each fills the machine on its own.
+  const lock = createHeavyLock();
+  const rea = reaVideo();
   let gemini: Agent | null = null;
   let claude: Agent | null = null;
   if (writer === "real") {
-    gemini = createGeminiAgent({ apiKeys: geminiApiKeys(), model: process.env.VIDEO_GEMINI_MODEL || process.env.GEMINI_MODEL });
+    // Outside the repo: a turn run inside it is sent this project's CLAUDE.md with every prompt.
+    const claudeDir = path.join(os.homedir(), ".cache", "agent2-claude");
+    if (claudeProvider() !== "api") mkdirSync(claudeDir, { recursive: true });
+    gemini = createGeminiAgent({ apiKeys: geminiApiKeys(), model: process.env.VIDEO_GEMINI_MODEL || process.env.GEMINI_MODEL, strong: geminiStrong(), stopWhenSignedOut: true });
     claude =
       claudeProvider() === "api"
         ? createClaudeAgent({ apiKey: requireEnv("ANTHROPIC_API_KEY"), model: process.env.VIDEO_CLAUDE_MODEL || process.env.CLAUDE_MODEL })
         : createClaudeCliAgent({
             command: process.env.CLAUDE_CLI_COMMAND,
             model: process.env.VIDEO_CLAUDE_MODEL || process.env.CLAUDE_MODEL,
-            cwd: dataDir,
+            cwd: claudeDir,
+            // Turns that must run in a video's folder (frames, HyperFrames, styled film) are still inside the repo.
+            userSettingsOnly: true,
             stream: false,
             timeoutSec: num("CLAUDE_CLI_TIMEOUT_SEC", 900),
             tools: "", // the prompt carries everything; no file access needed
@@ -265,7 +353,7 @@ export function buildVideoDeps(): VideoDeps {
   }
 
   const ttsKind = (process.env.VIDEO_TTS ?? (process.env.VIENEU_DIR || process.env.VIENEU_URL ? "vieneu" : "mock")).toLowerCase();
-  const tts =
+  const viTts =
     ttsKind === "vieneu"
       ? createVieneuTts({
           baseUrl: process.env.VIENEU_URL || undefined,
@@ -274,23 +362,8 @@ export function buildVideoDeps(): VideoDeps {
           voicesDir: path.join(dataDir, "voices"),
         })
       : createMockTts();
-
-  const aiKind = (process.env.VIDEO_IMAGES ?? "mock").toLowerCase();
-  const ai =
-    aiKind === "mflux"
-      ? createMfluxImages({
-          python: process.env.MFLUX_PYTHON || path.join(os.homedir(), ".local/share/uv/tools/mflux/bin/python"),
-          script: fileURLToPath(new URL("./integrations/video/mflux_worker.py", import.meta.url)),
-          quantize: num("MFLUX_QUANTIZE", 8),
-          steps: num("MFLUX_STEPS", 4),
-        })
-      : aiKind === "gemini"
-        ? createGeminiImages({ apiKeys: geminiApiKeys(), model: process.env.GEMINI_IMAGE_MODEL })
-        : aiKind === "none"
-          ? undefined
-          : createMockImages();
-  // Openverse needs no key; VIDEO_STOCK=none turns real photos off.
-  const stock = process.env.VIDEO_STOCK === "none" ? undefined : createOpenverseImages();
+  // English voices (Kokoro presets, Chatterbox clones) next to the Vietnamese one; a voice's name decides who reads.
+  const tts = (process.env.VIDEO_TTS_EN ?? "").toLowerCase() === "mlx" ? createBilingualTts(viTts, createEnglishTts({ voicesDir: path.join(dataDir, "voices-en"), heavy: lock })) : viTts;
 
   const ytId = process.env.YOUTUBE_CLIENT_ID;
   const ytSecret = process.env.YOUTUBE_CLIENT_SECRET;
@@ -298,19 +371,29 @@ export function buildVideoDeps(): VideoDeps {
   const fbToken = process.env.FACEBOOK_PAGE_TOKEN;
   const privacy = process.env.VIDEO_DEFAULT_PRIVACY;
 
-  return {
+  const deps: VideoDeps = {
     dataDir,
     gemini,
+    endGeminiSession: gemini && geminiStrong() ? (session) => geminiStrong()!.end(session) : undefined,
+    strong: gemini ? geminiStrong() : undefined,
+    // AI-look fix: a light model looks at the frames, the strongest plans the fixes (both on the Antigravity plan).
+    aiFixModels: { review: process.env.VIDEO_AIFIX_REVIEW_MODEL || "gemini-4-hydrogen-medium", propose: process.env.VIDEO_AIFIX_MODEL || "gemini-4-neon-high" },
+    geminiWeb: geminiWebImages(),
+    geminiWebAttempts: num("GEMINI_WEB_ATTEMPTS", 5),
     claude,
     tts,
-    images: { ai, stock },
-    renderer: createRemotionRenderer(),
+    renderer: heavy(lock, createRemotionRenderer({ concurrency: Number(process.env.VIDEO_RENDER_CONCURRENCY) || undefined }), "render", "thumbnail"),
     publisher: createPublisher({
-      youtube: ytId && ytSecret ? { clientId: ytId, clientSecret: ytSecret, tokenFile: youtubeTokenFile() } : undefined,
+      youtube: ytId && ytSecret ? { clientId: ytId, clientSecret: ytSecret, tokenFile: youtubeTokenFile(), requireTokenFile: true } : undefined,
       facebook: fbPage && fbToken ? { pageId: fbPage, pageToken: fbToken, graphVersion: process.env.FACEBOOK_GRAPH_VERSION || undefined } : undefined,
     }),
+    // English videos have their own channel and page: never the Vietnamese ones.
+    publisherEn: createPublisher({
+      youtube: ytId && ytSecret ? { clientId: ytId, clientSecret: ytSecret, tokenFile: youtubeTokenFile("en"), requireTokenFile: true } : undefined,
+      facebook: process.env.FACEBOOK_PAGE_ID_EN && process.env.FACEBOOK_PAGE_TOKEN_EN ? { pageId: process.env.FACEBOOK_PAGE_ID_EN, pageToken: process.env.FACEBOOK_PAGE_TOKEN_EN, graphVersion: process.env.FACEBOOK_GRAPH_VERSION || undefined } : undefined,
+    }),
+    defaultVoiceEn: process.env.VIDEO_VOICE_EN || undefined,
     defaultVoice: process.env.VIDEO_VOICE || (ttsKind === "vieneu" ? "Hải Đăng" : "mock-female"),
-    explainerStyle: process.env.VIDEO_EXPLAINER_STYLE || undefined,
     defaultPrivacy: privacy === "public" || privacy === "unlisted" ? privacy : "private",
     lumreels:
       process.env.LUMREELS_DIR || process.env.LUMREELS_URL
@@ -322,9 +405,157 @@ export function buildVideoDeps(): VideoDeps {
           })
         : undefined,
     lumreelsModel: process.env.LUMREELS_MODEL || "auto",
+    musicDir: process.env.VIDEO_MUSIC_DIR || undefined,
+    music: {
+      // ACE-Step composes per video (local, MIT); Openverse CC0 is the fallback, no key.
+      ai: process.env.ACESTEP_DIR || process.env.ACESTEP_URL ? heavy(lock, createAcestepMusic({ baseUrl: process.env.ACESTEP_URL || undefined, dir: process.env.ACESTEP_DIR || undefined }), "make") : undefined,
+      stock: process.env.VIDEO_MUSIC_STOCK === "none" ? undefined : createOpenverseMusic(),
+    },
+    muse: muse?.media ? muse : undefined,
+    // Gemini reads every AI picture for stray text before the render; VIDEO_IMAGE_CHECK=off skips it.
+    textCheck:
+      writer === "real" && provider("GEMINI_PROVIDER") === "real" && process.env.VIDEO_IMAGE_CHECK !== "off"
+        ? createGeminiTextCheck({ apiKeys: geminiApiKeys(), model: process.env.VIDEO_IMAGE_CHECK_MODEL || process.env.GEMINI_MODEL || "gemini-3.5-flash-lite" })
+        : undefined,
+    // The cut's pointers are drawn where Gemini finds the named thing in the picture (same keys as the text check).
+    locate: writer === "real" && provider("GEMINI_PROVIDER") === "real" ? createGeminiLocate({ apiKeys: geminiApiKeys(), model: process.env.VIDEO_LOCATE_MODEL || process.env.VIDEO_IMAGE_CHECK_MODEL || process.env.GEMINI_MODEL || "gemini-3.5-flash-lite" }) : undefined,
+    // Each Muse clip is watched as video for motion no real footage has, by Hydrogen through Antigravity. Measured
+    // 03/12/2026: flash-lite flagged whole clips for a moving camera and contradicted itself between runs; Hydrogen named
+    // one thing and its seconds (24–54 s a clip through agy, the same findings as through the API).
+    clipWatch:
+      writer === "real" && geminiStrong() && process.env.VIDEO_CLIP_WATCH !== "off"
+        ? createAgyClipWatch({ ask: async (prompt, files, signal) => (await geminiStrong()!.ask(prompt, signal, undefined, { model: clipWatchModel(), files })).text })
+        : undefined,
+    // LaMa paints out the text the check found; Real-ESRGAN sharpens small pictures (uv runs both). Always on: every
+    // Gemini picture carries the drawer's logo, and a second-camera picture that keeps it is thrown away after two minutes of drawing.
+    imageFix: heavy(lock, createImageFix(), "inpaint", "upscale", "upscaleMany"),
+    // Ambience and spot sounds under the voice: data/video/sfx first, then Openverse CC0. VIDEO_SFX=off for none, =local to never search online.
+    sfx: process.env.VIDEO_SFX === "off" ? undefined : createSfxLibrary({ dir: path.join(dataDir, "sfx"), online: process.env.VIDEO_SFX !== "local", log: (t) => console.warn(t) }),
+    // rea-video: the AI-look check of each render and reference-video breakdowns. VIDEO_REA=off skips;
+    // VIDEO_REA_VLM=on lets Gemini watch the shots too (uploads them to Google).
+    reaVideo: rea ? heavy(lock, rea, "decompose") : undefined,
+    // Compare/process scenes as HyperFrames motion graphics, written by Claude with tools (CLI only).
+    hyperframes: hyperframesDeps(),
+    // awesome-opus5-5-videos: prompts Claude can draw on when it writes a scene or a film as code.
+    // Lemo-Opuscar: films in code-made styles, built by Claude with tools (CLI only); its core must be installed (setup.sh deps).
+    styledFilm:
+      process.env.VIDEO_STYLED === "off" || claudeProvider() !== "cli"
+        ? undefined
+        : (() => {
+            const lib = firstDir(process.env.LEMO_OPUSCAR_DIR, path.join(os.homedir(), "lemo-opuscar"), "node_modules");
+            return lib && existsSync(path.join(lib, ".venv")) ? { lib, model: process.env.VIDEO_STYLED_MODEL || "claude-opus-5-5" } : undefined;
+          })(),
+    promptLibraryDir: firstDir(process.env.AWESOME_OPUS_DIR, path.join(os.homedir(), "awesome-opus5-5-videos"), "data/videos.json"),
+    collab: {
+      claudeModel: process.env.VIDEO_COLLAB_CLAUDE_MODEL || "claude-opus-5-5",
+      geminiModel: process.env.VIDEO_COLLAB_GEMINI_MODEL || geminiStrong()?.model || process.env.GEMINI_MODEL || "gemini-3.5-flash-lite",
+      rounds: Math.max(1, num("VIDEO_COLLAB_ROUNDS", 5)),
+      // Claude opens the frames with the Read tool, which only the CLI has.
+      reviewRounds: Math.max(0, num("VIDEO_EDIT_REVIEW_ROUNDS", 2)),
+      claudeSeesImages: claudeProvider() === "cli",
+      // Field research on the web and the picture requests of explainers: one-shot turns through agy (its models search the web). VIDEO_RESEARCH_WEB=off for neither.
+      visualModel: writer === "real" && geminiStrong() && process.env.VIDEO_RESEARCH_WEB !== "off" ? process.env.VIDEO_VISUAL_MODEL || "gemini-4-hydrogen-high" : undefined,
+    },
   };
+  const geminiWebModel = deps.geminiWeb ? (process.env.GEMINI_WEB_MODEL || process.env.GEMINI_MODEL_STRONG)?.trim() : undefined;
+  const collabReady = Boolean(gemini && claude && deps.muse?.media && deps.collab);
+  deps.models = videoModelMap({
+    geminiLight: gemini ? process.env.VIDEO_GEMINI_MODEL || process.env.GEMINI_MODEL || "gemini-2.5-pro" : undefined,
+    geminiStrong: gemini ? geminiStrong()?.model : undefined,
+    geminiWeb: geminiWebModel,
+    imageDrawer: deps.geminiWeb?.name,
+    geminiWebAttempts: deps.geminiWebAttempts,
+    collab: collabReady ? { claude: deps.collab!.claudeModel, gemini: deps.collab!.geminiModel } : undefined,
+    claude: claude ? process.env.VIDEO_CLAUDE_MODEL || process.env.CLAUDE_MODEL || "" : undefined,
+    claudeVia: claudeProvider() === "api" ? "api" : "cli",
+    claudeFrameReview: Boolean(deps.collab?.claudeSeesImages && (deps.collab?.reviewRounds ?? 0) > 0),
+    muse: Boolean(deps.muse),
+    ttsEn: Boolean(tts.langs?.().includes("en")),
+    textCheck: deps.textCheck ? process.env.VIDEO_IMAGE_CHECK_MODEL || process.env.GEMINI_MODEL || "gemini-3.5-flash-lite" : undefined,
+    locate: deps.locate ? process.env.VIDEO_LOCATE_MODEL || process.env.VIDEO_IMAGE_CHECK_MODEL || process.env.GEMINI_MODEL || "gemini-3.5-flash-lite" : undefined,
+    clipWatch: deps.clipWatch ? clipWatchModel() : undefined,
+    visual: deps.strong ? deps.collab?.visualModel : undefined,
+    tts: ttsKind,
+    music: { ai: Boolean(deps.music?.ai), stock: Boolean(deps.music?.stock) },
+    imageFix: Boolean(deps.imageFix),
+    rea: deps.reaVideo ? { vlm: process.env.VIDEO_REA_VLM === "on", model: process.env.VIDEO_REA_MODEL || process.env.VIDEO_IMAGE_CHECK_MODEL || undefined } : undefined,
+    hyperframes: collabReady ? deps.hyperframes?.model : undefined,
+    styled: collabReady ? deps.styledFilm?.model : undefined,
+    styledReview: collabReady && deps.styledFilm && deps.strong && (deps.collab?.reviewRounds ?? 0) > 0 ? deps.aiFixModels?.review : undefined,
+    lumreels: deps.lumreels ? deps.lumreelsModel : undefined,
+    aiFix: collabReady && deps.strong ? deps.aiFixModels : undefined,
+  });
+  return deps;
 }
 
-export function youtubeTokenFile(): string {
-  return path.resolve(process.cwd(), "data/video/youtube-token.json");
+/** The first of these folders that has `marker` inside. */
+function firstDir(...args: (string | undefined)[]): string | undefined {
+  const marker = args.pop()!;
+  return args.find((d) => d && existsSync(path.join(d, marker)));
+}
+
+function hyperframesDeps() {
+  if (process.env.VIDEO_HYPERFRAMES === "off" || claudeProvider() !== "cli") return undefined;
+  const repo = firstDir(process.env.HYPERFRAMES_DIR, path.join(os.homedir(), "hyperframes"), "registry/blocks");
+  const bins = [process.env.HYPERFRAMES_BIN, process.env.LUMREELS_DIR && path.join(process.env.LUMREELS_DIR, "node_modules/.bin/hyperframes"), path.join(os.homedir(), "lumreels/node_modules/.bin/hyperframes")];
+  const bin = bins.find((b) => b && existsSync(b));
+  return repo && bin ? { repo, bin, model: process.env.VIDEO_HYPERFRAMES_MODEL || "claude-sonnet-5-5" } : undefined;
+}
+
+function reaVideo() {
+  if (process.env.VIDEO_REA === "off") return undefined;
+  const bin = process.env.REA_VIDEO_BIN || path.join(os.homedir(), ".local/bin/rea-video");
+  if (!existsSync(bin)) return undefined;
+  const wantVlm = process.env.VIDEO_REA_VLM === "on";
+  let geminiKey: string | undefined;
+  if (wantVlm) {
+    try {
+      geminiKey = geminiApiKeys()[0];
+    } catch {
+      console.warn("[video] VIDEO_REA_VLM=on nhưng thiếu GEMINI_API_KEY/GEMINI_API_KEYS — chạy rea-video chỉ phân tích hình ảnh.");
+    }
+  }
+  return createReaVideo({
+    bin,
+    vlm: Boolean(wantVlm && geminiKey),
+    // Only when Gemini is to watch too: without keys (mock mode) the check runs on pixels alone.
+    geminiKey,
+    geminiModel: process.env.VIDEO_REA_MODEL || process.env.VIDEO_IMAGE_CHECK_MODEL || undefined,
+  });
+}
+
+/** `en` = the separate channel English videos go to. */
+export function youtubeTokenFile(lang?: "en"): string {
+  return path.resolve(process.cwd(), lang === "en" ? "data/video/youtube-token-en.json" : "data/video/youtube-token.json");
+}
+
+export interface ModelRow {
+  step: string;
+  model: string;
+  /** Where the call goes: "API", "Claude CLI", "agy" (Antigravity), "Muse"… */
+  via: string;
+}
+
+/** Which model each step of the company's pipeline runs on right now, as the dashboard's "Model đang dùng" panel shows it. */
+export function companyModelMap(): ModelRow[] {
+  const env = (k: string) => process.env[k]?.trim() || undefined;
+  const strong = geminiStrong();
+  const geminiReal = provider("GEMINI_PROVIDER") === "real";
+  const claudeVia = claudeProvider() === "api" ? "API" : "Claude CLI";
+  const claudeReal = claudeProvider() !== "mock";
+  const claude = (...keys: string[]): string => (claudeReal ? keys.map(env).find(Boolean) ?? env("CLAUDE_MODEL") ?? "mặc định của CLI/API" : "agent giả");
+  const light = env("GEMINI_MODEL") ?? "gemini (mặc định)";
+  const gemini = (model: string | undefined, via?: string): { model: string; via: string } =>
+    geminiReal ? { model: model ?? light, via: via ?? "API" } : { model: "agent giả", via: "mock" };
+  const strongOrLight = strong ? gemini(strong.model, "agy") : gemini(undefined);
+  const museCount = museProfileDirs().length;
+  return [
+    { step: "Lập kế hoạch (Sếp)", model: claude("CLAUDE_MODEL_PLAN"), via: claudeVia },
+    { step: "Thẩm định kế hoạch", ...(env("GEMINI_MODEL_PLAN_REVIEW") ? gemini(env("GEMINI_MODEL_PLAN_REVIEW")) : strongOrLight) },
+    { step: "Ý tưởng · thẩm định thiết kế · review code", ...strongOrLight },
+    { step: "Thiết kế (architecture)", model: claude("CLAUDE_MODEL_ARCHITECTURE"), via: claudeVia },
+    { step: "Claude chốt (review cuối)", model: claude("CLAUDE_MODEL_REVIEW"), via: claudeVia },
+    { step: "Vị trí tier mạnh / tier nhẹ", model: `${env("CLAUDE_MODEL_STRONG") ?? "như mặc định"} / ${env("CLAUDE_MODEL_LIGHT") ?? "như mặc định"}`, via: claudeVia },
+    { step: "Viết code (Muse)", model: provider("MUSE_PROVIDER") === "real" ? `${museCount} tài khoản` : "agent giả", via: "Muse" },
+  ];
 }

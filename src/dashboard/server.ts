@@ -1,13 +1,20 @@
+import { createHash, randomBytes } from "node:crypto";
+import { createWriteStream } from "node:fs";
+import { readFile, unlink } from "node:fs/promises";
+import os from "node:os";
 import path from "node:path";
+import { Transform } from "node:stream";
+import { pipeline } from "node:stream/promises";
 import { fileURLToPath } from "node:url";
 import express, { type NextFunction, type Request, type Response } from "express";
 import { Company, isUserError, UserError } from "../orchestrator/scheduler.js";
-import { buildAgents, buildPipelineConfig, buildProjectConfigSnapshot, buildSchedulerSettings, buildVideoDeps } from "../config.js";
+import { buildAgents, buildPipelineConfig, buildProjectConfigSnapshot, buildSchedulerSettings, buildVideoDeps, companyModelMap } from "../config.js";
 import { createMacNotifier } from "./notify.js";
+import { batchPhone, createTelegramNotifier } from "./telegram.js";
 import { createGithubOps } from "../verify/gitProject.js";
 import { ContentSeoService } from "../integrations/contentSeo.js";
 import { VideoService } from "../integrations/video/service.js";
-import { basicAuth, isLoopback } from "./auth.js";
+import { allowedHostnames, basicAuth, csrfGuard, hostGuard, isLoopback } from "./auth.js";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const PORT = Number(process.env.DASHBOARD_PORT ?? 4000);
@@ -17,41 +24,78 @@ const PORT = Number(process.env.DASHBOARD_PORT ?? 4000);
 const HOST = process.env.DASHBOARD_HOST || "127.0.0.1";
 const AUTH_USER = process.env.DASHBOARD_USER;
 const AUTH_PASSWORD = process.env.DASHBOARD_PASSWORD;
+const AUTH_ENABLED = Boolean(AUTH_USER && AUTH_PASSWORD);
 const SLOT_DEBOUNCE_MS = 120;
+const MAX_REF_UPLOAD_BYTES = 400 * 1024 * 1024;
+const ALLOWED_REF_EXTS = new Set(["mp4", "mov", "webm", "m4v", "mkv"]);
 
-if (!isLoopback(HOST) && !(AUTH_USER && AUTH_PASSWORD)) {
+if (!isLoopback(HOST) && !AUTH_ENABLED) {
   console.error(
     `Refusing to listen on ${HOST} without a login: anyone who reaches the dashboard can make the agents write and run code. ` +
       "Set DASHBOARD_USER and DASHBOARD_PASSWORD, or keep DASHBOARD_HOST=127.0.0.1 behind a tunnel/proxy.",
   );
   process.exit(1);
 }
+if (process.env.DASHBOARD_REQUIRE_AUTH === "1" && !AUTH_ENABLED) {
+  console.error(
+    "Refusing to start: DASHBOARD_REQUIRE_AUTH=1 is set without DASHBOARD_USER and DASHBOARD_PASSWORD.",
+  );
+  process.exit(1);
+}
+if (process.env.DASHBOARD_PUBLIC_URL?.trim() && !AUTH_ENABLED) {
+  console.warn(
+    "[CẢNH BÁO BẢO MẬT] DASHBOARD_PUBLIC_URL đang được đặt nhưng chưa có DASHBOARD_USER/DASHBOARD_PASSWORD. " +
+      "Hãy đặt DASHBOARD_USER và DASHBOARD_PASSWORD (và DASHBOARD_REQUIRE_AUTH=1) để bảo vệ dashboard.",
+  );
+}
 const SUMMARY_DEBOUNCE_MS = 400;
 
 const notifier = createMacNotifier();
+const phone = createTelegramNotifier();
+// The company's own milestones are batched for the phone; the desktop notifier batches by itself.
+const companyPhone = batchPhone(phone, 4000);
 
 // One set of agents for the whole process: in particular one Muse MCP
 // server, so there's only ever one Chrome on the Muse profile.
+const agents = buildAgents();
 const company = new Company({
-  agents: buildAgents(),
+  agents,
   pipeline: buildPipelineConfig(),
   settings: buildSchedulerSettings(),
   projectConfig: buildProjectConfigSnapshot,
-  notify: notifier,
+  notify: (title, body, path) => {
+    notifier?.(title, body);
+    companyPhone?.(`Công ty AI · ${title}`, body, path);
+  },
   projectsRoot: process.env.PROJECTS_ROOT?.trim() || undefined,
   github: process.env.GITHUB_PROJECTS === "0" ? undefined : createGithubOps({ visibility: process.env.GITHUB_PROJECTS_VISIBILITY === "public" ? "public" : "private" }),
 });
 
 const contentSeo = process.env.CONTENTSEO_DIR?.trim() ? new ContentSeoService(process.env.CONTENTSEO_DIR.trim()) : undefined;
-const video = new VideoService(buildVideoDeps());
+const video = new VideoService(buildVideoDeps(agents.muse));
+
+function publicOrigins(): string[] {
+  try {
+    return process.env.DASHBOARD_PUBLIC_URL?.trim() ? [new URL(process.env.DASHBOARD_PUBLIC_URL.trim()).origin] : [];
+  } catch {
+    return [];
+  }
+}
 
 const app = express();
 app.disable("x-powered-by");
 // For uptime checks; says nothing about the company.
 app.get("/healthz", (_req, res) => res.json({ ok: true }));
-if (AUTH_USER && AUTH_PASSWORD) app.use(basicAuth(AUTH_USER, AUTH_PASSWORD));
+if (AUTH_ENABLED) app.use(basicAuth(AUTH_USER!, AUTH_PASSWORD!));
+if (!AUTH_ENABLED) app.use(hostGuard(allowedHostnames()));
+app.use("/api", csrfGuard(publicOrigins()));
 app.use(express.json({ limit: "1mb" }));
 app.use(express.static(path.join(__dirname, "public")));
+// Three separate pages in one process: the AI company at /, Content SEO and Auto Video on their own.
+app.get("/video", (_req, res) => res.sendFile(path.join(__dirname, "public", "video.html")));
+app.get("/seo", (_req, res) => res.sendFile(path.join(__dirname, "public", "seo.html")));
+app.get("/flows", (_req, res) => res.sendFile(path.join(__dirname, "public", "flows.html")));
+app.get("/github", (_req, res) => res.sendFile(path.join(__dirname, "public", "github.html")));
 
 /** Express 4 doesn't catch rejected promises — without this, one bad request crashes the server. */
 const route = (fn: (req: Request, res: Response) => Promise<unknown>) => (req: Request, res: Response, next: NextFunction) => {
@@ -59,6 +103,14 @@ const route = (fn: (req: Request, res: Response) => Promise<unknown>) => (req: R
 };
 const str = (v: unknown) => (typeof v === "string" ? v : undefined);
 
+/** A file download whose name may hold Vietnamese letters: Express writes the RFC 5987 form, a raw non-ASCII header value would be a 500. */
+function sendDownload(res: Response, filename: string, type: string, content: string) {
+  res.attachment(filename);
+  res.setHeader("X-Content-Type-Options", "nosniff");
+  res.type(type).send(content);
+}
+
+app.get("/api/models", (_req, res) => res.json(companyModelMap()));
 app.get("/api/status", route(async (_req, res) => res.json(await company.statusSnapshot())));
 app.get("/api/timeline", route(async (_req, res) => res.json(await company.timeline())));
 app.get("/api/scoreboard", route(async (_req, res) => res.json(await company.scoreboard())));
@@ -75,32 +127,94 @@ app.get("/api/projects/:id/guide", route(async (req, res) => {
     res.json(guide);
   }
 }));
+// The AI conversation of a plan, task by task and stage by stage; ?download=1 (with task/stage/round to narrow it) as Markdown.
+app.get("/api/conversation", route(async (req, res) => {
+  if (!req.query.download) {
+    // Full prompts and replies only for the thread being read; the others are read as sizes only.
+    return res.json(await company.conversation(str(req.query.plan), str(req.query.task) ?? ""));
+  }
+  const round = req.query.round === undefined ? undefined : Number(str(req.query.round));
+  if (round !== undefined && !Number.isInteger(round)) return res.status(400).json({ error: "round phải là số nguyên" });
+  const f = await company.conversationFile(str(req.query.plan) ?? "", { taskId: str(req.query.task), stage: str(req.query.stage), round });
+  sendDownload(res, f.filename, "text/markdown", f.content);
+}));
 app.get("/api/artifacts/content", route(async (req, res) => {
-  const art = await company.artifactContent(String(req.query.taskId), String(req.query.kind) as any, str(req.query.path));
+  const art = await company.artifactContent(str(req.query.taskId) ?? "", (str(req.query.kind) ?? "") as any, str(req.query.path));
   if (req.query.download) {
-    res.setHeader("Content-Disposition", `attachment; filename="${art.filename.replace(/"/g, "")}"`);
-    res.type("text/plain").send(art.content);
+    sendDownload(res, art.filename, "text/plain", art.content);
   } else {
     res.json(art);
   }
 }));
 
 // ---- Server-Sent Events: one card at a time, instead of polling the whole grid ----
-const clients = new Set<Response>();
-const broadcast = (event: string, data: unknown) => {
-  const frame = `event: ${event}\ndata: ${JSON.stringify(data)}\n\n`;
-  for (const c of clients) c.write(frame);
+/** Which page an event belongs to: each page subscribes to its own (`?topic=`), so Video is not flooded with the company's card updates. */
+type Topic = "company" | "video" | "seo";
+const topicOf = (event: string): Topic => (event === "video" ? "video" : event === "contentseo" ? "seo" : "company");
+const clients = new Map<Response, Topic | null>();
+const MAX_SSE_CLIENTS = 50;
+/** A client that has not read this much is stalled (lost network, sleeping laptop): dropped instead of buffering for it. */
+const MAX_SSE_BACKLOG_BYTES = 2 * 1024 * 1024;
+const dropClient = (c: Response) => {
+  clients.delete(c);
+  try {
+    c.end();
+  } catch {
+    // Ignore errors while tearing down a dead SSE stream.
+  }
 };
+const broadcast = (event: string, data: unknown) => {
+  const topic = topicOf(event);
+  let frame: string | undefined;
+  for (const [c, want] of [...clients]) {
+    if (want && want !== topic) continue;
+    try {
+      if (c.writableEnded || c.destroyed || c.writableLength > MAX_SSE_BACKLOG_BYTES) {
+        dropClient(c);
+        continue;
+      }
+      c.write((frame ??= `event: ${event}\ndata: ${JSON.stringify(data)}\n\n`));
+    } catch {
+      dropClient(c);
+    }
+  }
+};
+/** Whether anyone is watching this page: a snapshot nobody will receive is not worth computing. */
+const watching = (topic: Topic) => [...clients.values()].some((want) => want === null || want === topic);
 
-function debounced(ms: number, fn: () => Promise<void> | void): () => void {
+/**
+ * Runs `fn` at most once at a time: a trigger during a run is remembered and
+ * answered by one more run afterwards, so a slow earlier snapshot can never
+ * arrive after a newer one.
+ */
+function debounced(ms: number, fn: () => Promise<void> | void, topic: Topic = "company"): () => void {
   let timer: NodeJS.Timeout | null = null;
-  return () => {
+  let inFlight = false;
+  let dirty = false;
+  const run = async () => {
+    if (inFlight) {
+      dirty = true;
+      return;
+    }
+    inFlight = true;
+    try {
+      if (watching(topic)) await Promise.resolve(fn()).catch(() => {});
+    } finally {
+      inFlight = false;
+      if (dirty) {
+        dirty = false;
+        schedule();
+      }
+    }
+  };
+  const schedule = () => {
     if (timer) return;
-    timer = setTimeout(async () => {
+    timer = setTimeout(() => {
       timer = null;
-      if (clients.size) await Promise.resolve(fn()).catch(() => {});
+      void run();
     }, ms);
   };
+  return schedule;
 }
 
 // Telemetry and the bottleneck/handoff summary depend on every slot — recompute them at most a few times a second.
@@ -118,7 +232,7 @@ company.on("slot", (slotId: string) => {
     slotId,
     setTimeout(async () => {
       pendingSlots.delete(slotId);
-      if (clients.size) broadcast("slot", await company.slotSnapshot(slotId).catch(() => null));
+      if (watching("company")) broadcast("slot", await company.slotSnapshot(slotId).catch(() => null));
     }, SLOT_DEBOUNCE_MS),
   );
 });
@@ -126,13 +240,40 @@ company.on("plan", debounced(SLOT_DEBOUNCE_MS, async () => broadcast("plan", awa
 company.on("engines", debounced(SLOT_DEBOUNCE_MS, () => broadcast("engines", company.engineSnapshot())));
 company.on("control", pushSummary);
 company.on("rebalance", debounced(SLOT_DEBOUNCE_MS, () => broadcast("rebalance", company.rebalanceSnapshot())));
-company.on("live", (chunk) => broadcast("live", chunk));
+// Streamed text arrives token by token. Each chunk already carries the buffer so far, so only the latest per task is kept and sent about ten times a second.
+const liveBuffer = new Map<string, unknown>();
+let liveTimer: NodeJS.Timeout | null = null;
+company.on("live", (chunk: { id?: string }) => {
+  if (!watching("company")) return;
+  liveBuffer.set(String(chunk?.id ?? ""), chunk);
+  liveTimer ??= setTimeout(() => {
+    liveTimer = null;
+    const batch = [...liveBuffer.values()];
+    liveBuffer.clear();
+    for (const c of batch) broadcast("live", c);
+  }, 100);
+});
+company.on("call", (c) => broadcast("call", c));
 company.on("lessons", debounced(SLOT_DEBOUNCE_MS, async () => broadcast("lessons", await company.lessonsSummary())));
-contentSeo?.on("change", debounced(300, () => broadcast("contentseo", contentSeo.snapshot())));
-video.on("change", debounced(300, () => broadcast("video", video.snapshot())));
+company.on("agyQuota", (s) => broadcast("agyQuota", s));
+company.on("agyQuotaExhausted", (s: { resetAt?: string }) => {
+  const mins = s.resetAt ? Math.max(0, Math.ceil((Date.parse(s.resetAt) - Date.now()) / 60_000)) : undefined;
+  const when =
+    mins !== undefined
+      ? `Hạn mức reset sau ${Math.floor(mins / 60)}h${String(mins % 60).padStart(2, "0")}m (lúc ${new Date(s.resetAt!).toLocaleTimeString("vi-VN", { hour: "2-digit", minute: "2-digit" })}).`
+      : "agy không báo giờ reset.";
+  const ask = "Chọn trên dashboard: chuyển sang Claude Sonnet 5.5, dùng Gemini nhẹ, hoặc chờ reset. Các bước cần agy đang chờ bạn.";
+  notifier?.("Công ty AI · Gemini (agy) hết hạn mức", when);
+  phone?.("Công ty AI · Gemini (agy) hết hạn mức", `${when}\n${ask}`, "/");
+});
+contentSeo?.on("change", debounced(300, () => broadcast("contentseo", contentSeo.snapshot()), "seo"));
+video.on("change", debounced(300, () => broadcast("video", video.snapshot()), "video"));
 video.on("finished", (job) => {
-  const what: Record<string, string> = { script_review: "Kịch bản chờ duyệt", final_review: "Video chờ xem", published: "Đã đăng", failed: "Lỗi" };
-  if (what[job.stage]) notifier?.(`Auto Video · ${what[job.stage]}`, job.script?.title ?? job.topic ?? "");
+  const what: Record<string, string> = { script_review: "Kịch bản chờ duyệt", image_review: "Ảnh chờ duyệt", final_review: "Video chờ xem", published: "Đã đăng", failed: "Lỗi" };
+  const title = job.script?.title ?? job.topic ?? "";
+  if (!what[job.stage]) return;
+  notifier?.(`Auto Video · ${what[job.stage]}`, job.stage === "failed" && job.error ? `${title} — ${job.error.slice(0, 140)}` : title);
+  phone?.(`Auto Video · ${what[job.stage]}`, job.stage === "failed" && job.error ? `${title}\n${job.error}` : title, `/video?job=${encodeURIComponent(job.id)}`);
 });
 contentSeo?.on("finished", (run) => {
   const what = { done: "Xong", partial: "Xong một phần", quota: "Dừng vì hết quota Gemini", failed: "Lỗi", stopped: "Đã dừng", running: "" }[run.status as string] ?? run.status;
@@ -140,14 +281,31 @@ contentSeo?.on("finished", (run) => {
 });
 
 app.get("/api/events", (req, res) => {
-  res.writeHead(200, { "Content-Type": "text/event-stream", "Cache-Control": "no-cache", Connection: "keep-alive" });
+  if (clients.size >= MAX_SSE_CLIENTS) return void res.status(503).set("Retry-After", "10").send("Quá nhiều kết nối SSE.");
+  res.writeHead(200, {
+    "Content-Type": "text/event-stream",
+    "Cache-Control": "no-cache",
+    Connection: "keep-alive",
+    "X-Accel-Buffering": "no",
+  });
   res.write("retry: 3000\n\n");
-  clients.add(res);
-  const ping = setInterval(() => res.write(": ping\n\n"), 25000);
-  req.on("close", () => {
+  const t = String(req.query.topic ?? "");
+  clients.set(res, t === "company" || t === "video" || t === "seo" ? t : null);
+  const cleanup = () => {
     clearInterval(ping);
     clients.delete(res);
-  });
+  };
+  const ping = setInterval(() => {
+    try {
+      if (res.writableEnded || res.destroyed || res.writableLength > MAX_SSE_BACKLOG_BYTES) throw new Error("closed");
+      res.write(": ping\n\n");
+    } catch {
+      cleanup();
+      dropClient(res);
+    }
+  }, 25000);
+  req.on("close", cleanup);
+  res.on("close", cleanup);
 });
 
 // ---- commands ----
@@ -166,28 +324,28 @@ app.post("/api/tasks/:id/decision", route(async (req, res) => {
 }));
 app.post("/api/tasks/:id/retry", route(async (req, res) => ok(res, await company.retryTask(req.params.id))));
 app.post("/api/tasks/:id/move", route(async (req, res) => {
-  await company.moveTask(req.params.id, String(req.body?.toSlot), req.body?.position === "top" ? "top" : "bottom");
+  await company.moveTask(req.params.id, str(req.body?.toSlot) ?? "", req.body?.position === "top" ? "top" : "bottom");
   ok(res);
 }));
-app.post("/api/approve-all", route(async (_req, res) => ok(res, { approved: await company.approveAllWaiting() })));
+app.post("/api/approve-all", route(async (req, res) => ok(res, { approved: await company.approveAllWaiting(Array.isArray(req.body?.excludeIds) ? req.body.excludeIds.filter((x: unknown): x is string => typeof x === "string") : []) })));
 
 app.post("/api/steer", route(async (req, res) => {
-  const directive = await company.steer(str(req.body?.slotId) ?? null, String(req.body?.text ?? ""), Boolean(req.body?.redo));
+  const directive = await company.steer(str(req.body?.slotId) ?? null, str(req.body?.text) ?? "", Boolean(req.body?.redo));
   ok(res, { directive });
 }));
 app.post("/api/steer/:id/remove", route(async (req, res) => ok(res, await company.removeDirective(req.params.id))));
 
 app.post("/api/artifacts/send", route(async (req, res) => {
   const result = await company.sendArtifact(
-    { taskId: String(req.body?.taskId), kind: req.body?.kind, path: str(req.body?.path) },
-    String(req.body?.toSlot),
+    { taskId: str(req.body?.taskId) ?? "", kind: req.body?.kind, path: str(req.body?.path) },
+    str(req.body?.toSlot) ?? "",
     str(req.body?.note),
   );
   ok(res, result);
 }));
 
 app.post("/api/engines/:engine/promote", route(async (req, res) => {
-  await company.promote(req.params.engine as any, String(req.body?.id ?? ""));
+  await company.promote(req.params.engine as any, str(req.body?.id) ?? "");
   ok(res);
 }));
 app.post("/api/roles/:id/lessons", route(async (req, res) => ok(res, { lesson: await company.addRoleLesson(req.params.id, str(req.body?.text) ?? "") })));
@@ -198,11 +356,14 @@ app.post("/api/lessons/:id/:decision", route(async (req, res) => {
 }));
 app.post("/api/rebalance", route(async (_req, res) => ok(res, { proposal: await company.proposeRebalance() })));
 app.post("/api/rebalance/:id/apply", route(async (req, res) => {
-  const indexes = Array.isArray(req.body?.indexes) ? req.body.indexes.map(Number) : undefined;
+  // Whole, non-negative numbers only, each once: NaN or a repeat from a hand-made request must not reach the proposal.
+  const indexes = Array.isArray(req.body?.indexes) ? [...new Set<number>(req.body.indexes.map(Number).filter((n: number) => Number.isInteger(n) && n >= 0))] : undefined;
   ok(res, await company.applyRebalance(req.params.id, indexes));
 }));
 app.post("/api/rebalance/dismiss", route(async (_req, res) => ok(res, company.dismissRebalance())));
 
+app.get("/api/agy-quota", (_req, res) => res.json(company.agyQuotaSnapshot()));
+app.post("/api/agy-quota/decision", route(async (req, res) => ok(res, await company.decideAgyQuota(str(req.body?.choice) ?? ""))));
 app.post("/api/control/pause", route(async (_req, res) => ok(res, await company.pause())));
 app.post("/api/control/resume", route(async (_req, res) => ok(res, await company.resume())));
 app.post("/api/control/stop", route(async (_req, res) => ok(res, await company.stop())));
@@ -221,6 +382,7 @@ app.post("/api/run-all", route(async (req, res) => {
 function planProject(body: any): {
   dir?: string;
   verifyCommands?: string[];
+  taskCommands?: Record<string, string[]>;
   handoffOn?: "done" | "checkpoint_final";
   autoApprove?: boolean;
   skipClaudeReviewWhenGreen?: boolean;
@@ -233,12 +395,20 @@ function planProject(body: any): {
     : typeof raw === "string"
       ? raw.split("\n")
       : undefined;
+  let taskCommands: Record<string, string[]> | undefined;
+  if (body?.taskCommands && typeof body.taskCommands === "object") {
+    taskCommands = {};
+    for (const [id, v] of Object.entries(body.taskCommands as Record<string, unknown>)) {
+      if (typeof v === "string") taskCommands[id] = v.split("\n");
+      else if (Array.isArray(v)) taskCommands[id] = v.filter((c): c is string => typeof c === "string");
+    }
+  }
   const handoff = str(body?.handoffOn);
   const handoffOn = handoff === "done" || handoff === "checkpoint_final" ? handoff : undefined;
   const autoApprove = typeof body?.autoApprove === "boolean" ? body.autoApprove : undefined;
   const skipClaudeReviewWhenGreen = typeof body?.skipClaudeReviewWhenGreen === "boolean" ? body.skipClaudeReviewWhenGreen : undefined;
   const githubRepo = typeof body?.githubRepo === "boolean" ? body.githubRepo : undefined;
-  return { dir, verifyCommands, handoffOn, autoApprove, skipClaudeReviewWhenGreen, githubRepo };
+  return { dir, verifyCommands, taskCommands, handoffOn, autoApprove, skipClaudeReviewWhenGreen, githubRepo };
 }
 app.post("/api/plan/:id/project", route(async (req, res) => ok(res, await company.updatePlanProject(req.params.id, planProject(req.body)))));
 app.post("/api/plan/:id/decision", route(async (req, res) =>
@@ -257,9 +427,17 @@ app.post("/api/contentseo/bot/start", route(async (_req, res) => ok(res, needCon
 app.post("/api/contentseo/bot/stop", route(async (_req, res) => ok(res, needContentSeo().stopBot())));
 app.post("/api/contentseo/check", route(async (_req, res) => ok(res, await needContentSeo().check())));
 
+// What waits for you on each page, for the counts on the page switcher.
+app.get("/api/nav-badges", route(async (_req, res) => {
+  const t = await company.telemetry();
+  res.json({ company: t.waitingAll, video: video.waitingCount(), seo: 0 });
+}));
+
 // ---------- Auto Video tab ----------
 app.get("/api/video", (_req, res) => res.json(video.snapshot()));
 app.get("/api/video/voices", route(async (_req, res) => res.json(await video.voices())));
+app.get("/api/video/music", route(async (_req, res) => res.json(await video.musicTracks())));
+app.get("/api/video/styles", route(async (_req, res) => res.json(await video.filmStyles())));
 app.get("/api/video/file/:kind/:id/:name", (req, res) => {
   const kind = req.params.kind === "series" ? "series" : "job";
   const file = video.filePath(kind, req.params.id, req.params.name);
@@ -274,7 +452,78 @@ app.get("/api/video/lumreels/thumb/:id", route(async (req, res) => {
   res.send(Buffer.from(await r.arrayBuffer()));
 }));
 app.post("/api/video/voices", express.raw({ type: () => true, limit: "20mb" }), route(async (req, res) => {
-  ok(res, await video.addVoice(String(req.query.name ?? ""), req.body as Buffer, String(req.query.ext ?? "").toLowerCase()));
+  ok(res, await video.addVoice(String(req.query.name ?? ""), req.body as Buffer, String(req.query.ext ?? "").toLowerCase(), String(req.query.lang ?? "")));
+}));
+// A reference video for "make it feel like this one" (rea-video breaks it down when the job starts).
+app.post(
+  "/api/video/refs",
+  route(async (req, res) => {
+    const ext = String(req.query.ext ?? "");
+    const cleanExt = ext.toLowerCase().replace(/[^a-z0-9]/g, "");
+    if (!ALLOWED_REF_EXTS.has(cleanExt)) throw new UserError("Video mẫu phải là mp4, mov, webm, m4v hoặc mkv.");
+    const declared = Number(req.headers["content-length"]);
+    if (Number.isFinite(declared) && declared > MAX_REF_UPLOAD_BYTES) {
+      return res.status(413).json({ error: "File video mẫu vượt quá giới hạn 400 MB." });
+    }
+    const tmp = path.join(os.tmpdir(), `ref-upload-${randomBytes(8).toString("hex")}.tmp`);
+    const hash = createHash("sha1");
+    let total = 0;
+    let oversized = false;
+    const meter = new Transform({
+      transform(chunk: Buffer, _enc, cb) {
+        total += chunk.length;
+        if (total > MAX_REF_UPLOAD_BYTES) {
+          oversized = true;
+          cb(new Error("LIMIT_EXCEEDED"));
+          return;
+        }
+        hash.update(chunk);
+        cb(null, chunk);
+      },
+    });
+    try {
+      await pipeline(req, meter, createWriteStream(tmp, { flags: "wx" }));
+      const digest = hash.digest("hex");
+      const svc = video as VideoService & {
+        addReferenceFromFile?: (tmpFile: string, ext: string, hashHex?: string) => Promise<{ id: string }>;
+      };
+      const result = svc.addReferenceFromFile
+        ? await svc.addReferenceFromFile(tmp, ext, digest)
+        : await video.addReference(await readFile(tmp), ext);
+      ok(res, result);
+    } catch (err) {
+      if (oversized) return res.status(413).json({ error: "File video mẫu vượt quá giới hạn 400 MB." });
+      throw err;
+    } finally {
+      await unlink(tmp).catch(() => {});
+    }
+  }),
+);
+// rea-video's report on a render, with its pictures.
+app.get(/^\/api\/video\/jobs\/([\w-]+)\/ai-look\/(.+)$/, (req, res) => {
+  let rel: string;
+  try {
+    rel = decodeURIComponent(req.params[1]);
+  } catch {
+    return res.status(400).json({ error: "Đường dẫn tệp không hợp lệ." });
+  }
+  const file = video.aiLookFile(req.params[0], rel);
+  if (!file) return res.status(404).end();
+  res.setHeader("Content-Security-Policy", "default-src 'self' 'unsafe-inline' data:; script-src 'none'; object-src 'none'; base-uri 'none'");
+  res.setHeader("X-Content-Type-Options", "nosniff");
+  res.sendFile(file, (err) => err && !res.headersSent && res.status(404).end());
+});
+app.post("/api/video/voices/remove", route(async (req, res) => ok(res, await video.removeVoice(String(req.body?.name ?? "")))));
+app.post("/api/video/voices/fx", route(async (req, res) => ok(res, { fx: await video.setVoiceFx(String(req.body?.name ?? ""), req.body ?? {}) })));
+app.get("/api/video/voices/preview", route(async (req, res) => res.sendFile(await video.previewVoice(String(req.query.name ?? ""), String(req.query.lang ?? "")))));
+app.get("/api/video/voices/clip", route(async (req, res) => res.sendFile(await video.voiceClip(String(req.query.name ?? "")))));
+app.get("/api/video/jobs/:id/script.txt", route(async (req, res) => {
+  const { name, text } = video.scriptText(req.params.id);
+  res.attachment(name).type("text/plain; charset=utf-8").send(text);
+}));
+app.get("/api/video/jobs/:id/narration.wav", route(async (req, res) => {
+  const f = await video.narrationFile(req.params.id);
+  res.download(f.path, f.name);
 }));
 app.post("/api/video/explainer", route(async (req, res) => ok(res, { job: await video.createExplainer(req.body ?? {}) })));
 app.post("/api/video/series", route(async (req, res) => ok(res, { series: await video.createSeries(req.body ?? {}) })));
@@ -282,35 +531,69 @@ app.post("/api/video/series/:id", route(async (req, res) => ok(res, { series: aw
 app.post("/api/video/series/:id/portraits", route(async (req, res) => ok(res, { series: await video.makePortraits(req.params.id) })));
 app.post("/api/video/series/:id/episode", route(async (req, res) => ok(res, { job: await video.createEpisode(req.params.id, req.body ?? {}) })));
 app.post("/api/video/jobs/:id/script", route(async (req, res) => ok(res, await video.decideScript(req.params.id, String(req.body?.action), str(req.body?.feedback)))));
+app.post("/api/video/jobs/:id/style", route(async (req, res) => ok(res, await video.setFilmStyle(req.params.id, String(req.body?.style ?? "")))));
+app.post("/api/video/jobs/:id/images", route(async (req, res) => ok(res, await video.decideImages(req.params.id, String(req.body?.action), req.body?.redo))));
+app.post("/api/video/jobs/:id/ai-fix/analyze", route(async (req, res) => ok(res, await video.analyzeAiLook(req.params.id))));
+app.post("/api/video/jobs/:id/ai-fix/apply", route(async (req, res) => ok(res, await video.applyAiFix(req.params.id, req.body?.items))));
 app.post("/api/video/jobs/:id/final", route(async (req, res) => ok(res, await video.decideFinal(req.params.id, String(req.body?.action), str(req.body?.feedback)))));
 app.post("/api/video/jobs/:id/publish", route(async (req, res) =>
-  ok(res, await video.publish(req.params.id, { youtube: req.body?.youtube === true, facebook: req.body?.facebook === true, privacy: str(req.body?.privacy) })),
+  ok(res, await video.publish(req.params.id, { youtube: req.body?.youtube === true, facebook: req.body?.facebook === true, privacy: str(req.body?.privacy), publishAt: str(req.body?.publishAt) })),
 ));
-app.post("/api/video/jobs/:id/retry", route(async (req, res) => ok(res, await video.retry(req.params.id))));
+app.post("/api/video/jobs/:id/retry", route(async (req, res) => ok(res, await video.retry(req.params.id, req.body?.scene === undefined ? undefined : Number(req.body.scene), str(req.body?.from)))));
+app.post("/api/video/jobs/:id/pause", route(async (req, res) => ok(res, await video.pause(req.params.id))));
+app.post("/api/video/jobs/:id/resume", route(async (req, res) => ok(res, await video.resume(req.params.id))));
+app.post("/api/video/jobs/:id/music", route(async (req, res) => ok(res, await video.setMusicMood(req.params.id, String(req.body?.mood ?? "")))));
+app.post("/api/video/jobs/:id/followup", route(async (req, res) => ok(res, { job: await video.createFollowUp(req.params.id, Number(req.body?.index)) })));
+app.post("/api/video/jobs/:id/seo", route(async (req, res) => ok(res, await video.updateSeo(req.params.id, req.body ?? {}))));
 app.post("/api/video/jobs/:id/stop", route(async (req, res) => ok(res, await video.stop(req.params.id))));
 app.post("/api/video/jobs/:id/remove", route(async (req, res) => ok(res, await video.remove(req.params.id))));
 app.post("/api/video/jobs/:id/stats", route(async (req, res) => ok(res, await video.refreshStats(req.params.id))));
+app.post("/api/video/stats", route(async (_req, res) => ok(res, await video.refreshAllStats())));
+
+// Manual housekeeping: temp files, shadow workspaces unused for N days (?days=), compressed old call logs.
+app.post("/api/maintenance/cleanup", route(async (req, res) => {
+  const days = req.body?.shadowDays === undefined ? undefined : Number(req.body.shadowDays);
+  if (days !== undefined && !(Number.isFinite(days) && days >= 0)) return res.status(400).json({ error: "shadowDays phải là số ngày không âm" });
+  ok(res, { report: await company.cleanup({ shadowDays: days }) });
+}));
 
 app.post("/api/reset", route(async (_req, res) => ok(res, await company.reset())));
 
-app.use((err: Error, _req: Request, res: Response, _next: NextFunction) => {
-  if (!isUserError(err)) console.error(err);
-  res.status(isUserError(err) ? 400 : 500).json({ error: err.message });
+app.use((err: Error & { status?: number; type?: string }, _req: Request, res: Response, _next: NextFunction) => {
+  if (res.headersSent) return;
+  if (isUserError(err)) return void res.status(400).json({ error: err.message });
+  // Body-parser failures carry their own status: a bad JSON body is the caller's mistake, not a server fault.
+  if (err.type === "entity.too.large" || err.status === 413) return void res.status(413).json({ error: "Nội dung gửi lên quá lớn." });
+  if (err.type === "entity.parse.failed" || err.status === 400) return void res.status(400).json({ error: "JSON gửi lên không hợp lệ." });
+  console.error(err);
+  res.status(500).json({ error: "Lỗi nội bộ của máy chủ. Chi tiết nằm trong log." });
 });
 
 await company.init();
 await contentSeo?.init();
 await video.init();
 const server = app.listen(PORT, HOST, () => {
-  console.log(`AI Company dashboard: http://${isLoopback(HOST) ? "localhost" : HOST}:${PORT}${AUTH_USER && AUTH_PASSWORD ? " (login required)" : ""}`);
+  console.log(`AI Company dashboard: http://${isLoopback(HOST) ? "localhost" : HOST}:${PORT}${AUTH_ENABLED ? " (login required)" : ""}`);
 });
 
+let shuttingDown = false;
 const shutdown = async () => {
+  if (shuttingDown) return;
+  shuttingDown = true;
+  await companyPhone?.flush?.().catch(() => {});
+  await phone?.flush?.().catch(() => {});
   server.close();
-  for (const c of clients) c.end();
+  for (const c of clients.keys()) {
+    try {
+      c.end();
+    } catch {
+      // Ignore already-closed SSE connections.
+    }
+  }
+  clients.clear();
   contentSeo?.close();
-  video.close();
-  await company.close();
+  // A close that hangs must not keep the process alive for ever; the work still running is lost either way.
+  await Promise.race([Promise.allSettled([video.close(), company.close()]), new Promise((r) => setTimeout(r, 10_000))]);
   process.exit(0);
 };
 process.on("SIGINT", shutdown);

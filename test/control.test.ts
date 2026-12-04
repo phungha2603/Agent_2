@@ -96,7 +96,7 @@ describe("approval gates", () => {
     expect((await byTitle(c, "E3.S3")).gated).toBe(true);
     expect((await byTitle(c, "E1.S1")).handedOff).toBe(true); // ungated
     expect((await byTitle(c, "E3 · ")).queueState).toBe("waiting_deps");
-    expect((await c.slotSnapshot("AG-08")).state.label).toMatch(/Waiting on .*AG-10/);
+    expect((await c.slotSnapshot("AG-08")).state.label).toMatch(/Chờ .*AG-10/);
 
     await c.decide((await byTitle(c, "E3.S3")).id, "approve");
     await waitFor(async () => (await byTitle(c, "E3 · ")).queueState !== "waiting_deps");
@@ -243,11 +243,13 @@ describe("CEO decisions and steering", () => {
       internals.directivesFor({ id: "t", slotId: "AG-05", planRef: planId ? { planId, epicId: "E1" } : undefined });
     expect(forPlan("plan-old")).toEqual(["Rewrite the Swift tests", "Applies everywhere — no plan was active"]);
     expect(forPlan("plan-new")).toEqual(["Applies everywhere — no plan was active"]);
-    expect(forPlan(undefined)).toEqual(["Applies everywhere — no plan was active"]);
+    // A task outside any plan follows the plan that is active now.
+    expect(forPlan(undefined)).toEqual(["Rewrite the Swift tests", "Applies everywhere — no plan was active"]);
 
     expect((await c.slotSnapshot("AG-05")).directives.map((x: any) => x.stale)).toEqual([false, false]);
     internals.state.activePlanId = "plan-new";
     expect((await c.slotSnapshot("AG-05")).directives.map((x: any) => x.stale)).toEqual([true, false]);
+    expect(forPlan(undefined)).toEqual(["Applies everywhere — no plan was active"]);
   });
 });
 
@@ -408,7 +410,7 @@ describe("artifacts, traces and telemetry", () => {
     expect((await c.projects()).find((p: any) => p.id === plan.id).active).toBe(false);
   });
 
-  it("records stage runs, tokens, full prompts, the decision trace and the critical path", async () => {
+  it("records stage runs, full prompts, the decision trace and the critical path", async () => {
     const { c } = await setup();
     await c.setGate("AG-08", false);
     await c.setGate("AG-10", false);
@@ -420,9 +422,6 @@ describe("artifacts, traces and telemetry", () => {
     const tel = await c.telemetry();
     expect(tel.counts).toMatchObject({ total: 9, waitingYou: 9, running: 0 });
     expect(tel.percent).toBeGreaterThan(80);
-    expect(tel.tokens.input).toBeGreaterThan(0);
-    expect(tel.tokensEstimated).toBe(true); // mocks report no usage
-    expect(Object.keys(tel.byEngine).sort()).toEqual(["claude", "gemini", "muse"]);
 
     const s1 = await byTitle(c, "E1.S1");
     expect(s1.lastRun.durationMs).toBeGreaterThanOrEqual(0);
@@ -445,5 +444,38 @@ describe("artifacts, traces and telemetry", () => {
     const ins = await c.insights();
     expect(ins.handoffs.length).toBeGreaterThan(0);
     expect(ins.alerts.some((a: any) => /chờ duyệt/.test(a.text))).toBe(true);
+  });
+});
+
+describe("serialized decisions and gated auto-approve", () => {
+  it("a double click on approve decides once: the second call is refused instead of repeating the work", async () => {
+    const { c } = await setup();
+    const id = await taskAtFinal(c);
+    const results = await Promise.allSettled([c.decide(id, "approve", undefined, { confirmWarnings: true }), c.decide(id, "approve", undefined, { confirmWarnings: true })]);
+    expect(results.map((r) => (r.status === "rejected" ? String(r.reason) : "ok"))).toEqual(["ok", expect.stringMatching(/không ở điểm chờ duyệt/)]);
+    expect(results.filter((r) => r.status === "fulfilled")).toHaveLength(1);
+    expect(results.filter((r) => r.status === "rejected")).toHaveLength(1);
+    expect(String((results.find((r) => r.status === "rejected") as PromiseRejectedResult).reason)).toMatch(/không ở điểm chờ duyệt/);
+  });
+
+  it("keeps the folder the CEO set while Claude was still drafting", async () => {
+    let release!: () => void;
+    const hold = new Promise<void>((r) => (release = r));
+    const { createMockAgent } = await import("../src/agents/mock.js");
+    const base = createMockAgent("claude");
+    const slowClaude: Agent = {
+      role: "claude",
+      async send(prompt: string, ctx: TaskContext, opts?: SendOptions) {
+        if (prompt.startsWith("PLAN:")) await hold;
+        return base.send(prompt, ctx, opts);
+      },
+    };
+    const { c } = await setup({ claude: slowClaude });
+    const plan = await c.startPlan("goal");
+    const dir = path.join(mkdtempSync(path.join(tmpdir(), "ceo-dir-")), "mine");
+    await c.updatePlanProject(plan.id, { dir });
+    release();
+    await waitFor(async () => (await c.planSnapshot())?.status === "awaiting_approval");
+    expect((await c.planSnapshot())?.project?.dir).toBe(dir);
   });
 });

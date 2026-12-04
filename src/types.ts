@@ -13,21 +13,22 @@ export type Stage =
 
 export type RoleName = "gemini" | "claude" | "muse" | "ceo" | "system";
 
-export interface Usage {
-  inputTokens: number;
-  outputTokens: number;
-  /** Set when the provider reports it (the Claude CLI does) or a price is configured. */
-  costUsd?: number;
-  /** True when counted from text length because the provider reported nothing (Muse, mocks). */
-  estimated?: boolean;
-}
-
 export interface AgentResponse {
   role: RoleName;
   content: string;
   /** Structured verdict for review-type stages; absent for free-form output. */
   verdict?: "approve" | "reject";
-  usage?: Usage;
+  /** Tokens this call used; only when the call asked for them (`wantUsage`) and the agent can tell. */
+  usage?: TokenUsage;
+}
+
+/** Tokens one Claude call used, every agentic turn of it added up. */
+export interface TokenUsage {
+  input: number;
+  output: number;
+  cacheRead: number;
+  cacheWrite: number;
+  turns: number;
 }
 
 export interface SendOptions {
@@ -47,8 +48,30 @@ export interface SendOptions {
    * context — the reason a ~4k-token prompt cost ~286k input tokens.
    */
   maxTurns?: number;
-  /** Model for this call only (Claude); unset = the agent's configured model. */
+  /**
+   * Claude CLI: run the listed `tools` without asking (--allowedTools), for
+   * unattended work in a folder of its own (rendering a scene, building a
+   * film). Never for a call that works in a project the CEO cares about.
+   */
+  permitTools?: boolean;
+  /** Claude CLI: this call's own time limit, for long builds; unset = the agent's setting. */
+  timeoutSec?: number;
+  /** Model for this call only (Claude, Gemini); unset = the agent's configured model. */
   model?: string;
+  /** Gemini: "strong" sends this call to GEMINI_MODEL_STRONG through Antigravity instead of the API keys. */
+  tier?: "strong";
+  /** Gemini strong calls: another Antigravity model for this call only (e.g. GEMINI_MODEL_PLAN_REVIEW); unset = GEMINI_MODEL_STRONG. Separate from `model`, which may be a Claude model. */
+  strongModel?: string;
+  /** Gemini strong calls: "throw" = a used-up agy quota fails the call (the company asks the CEO) instead of answering with the light model. */
+  strongQuota?: "throw";
+  /** Muse pool: keep this chat on the accounts set aside for talking (those that cannot make videos), leaving the clip accounts' browsers closed. */
+  talkOnly?: boolean;
+  /** Claude CLI: report the tokens this call used in `AgentResponse.usage` (only styled films ask). */
+  wantUsage?: boolean;
+  /** Gemini strong calls: calls with the same key continue one Antigravity conversation (e.g. "video-<id>"). */
+  session?: string;
+  /** macOS sandbox-exec profile string for unattended Claude CLI builds (styledFilm, hyperframes). */
+  sandboxProfile?: string;
 }
 
 export interface Agent {
@@ -145,7 +168,7 @@ export interface ProjectConfig {
   screenshotWaitMs?: number;
 }
 
-/** One attempt at one stage: what the timeline, the per-card duration/token figures and the critical path are built from. */
+/** One attempt at one stage: what the timeline, the per-card durations and the critical path are built from. */
 export interface StageRun {
   stage: Stage;
   startedAt: string;
@@ -154,16 +177,10 @@ export interface StageRun {
   /** Time spent waiting for an engine or the workspace lock rather than working. */
   waitMs: number;
   engines: string[];
-  inputTokens: number;
-  outputTokens: number;
-  costUsd: number;
-  estimated: boolean;
-  /** A span spent waiting at a checkpoint for the CEO, not an agent run (no engines, no tokens). */
+  /** A span spent waiting at a checkpoint for the CEO, not an agent run (no engines). */
   human?: boolean;
   /** How the CEO resolved that checkpoint. */
   decision?: "approve" | "reject" | "revise";
-  /** Per-engine split, for the telemetry bar (a review_gemini stage can fall back to Claude). */
-  usageByEngine?: Record<string, { inputTokens: number; outputTokens: number; costUsd: number }>;
   error?: string;
 }
 

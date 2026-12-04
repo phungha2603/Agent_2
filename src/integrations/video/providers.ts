@@ -1,8 +1,11 @@
 import { spawn, type ChildProcess } from "node:child_process";
-import { mkdir, readFile, readdir, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, readdir, rename, rm, stat, writeFile } from "node:fs/promises";
+import os from "node:os";
 import path from "node:path";
-import { HttpStatusError, createKeyPool, withKeyRotation, withRetry } from "../../agents/retry.js";
-import { encodeWav, parseWav, solidPng } from "./media.js";
+import { HttpStatusError, withRetry } from "../../agents/retry.js";
+import { UserError } from "../../orchestrator/scheduler.js";
+import { childEnv, safeVoiceName } from "./env.js";
+import { encodeWav, parseWav } from "./media.js";
 import type { VideoFormat } from "./types.js";
 
 // ---------------- voice ----------------
@@ -12,15 +15,27 @@ export interface Voice {
   gender: string;
   /** e.g. "Nam · Bắc · Phong cách kể chuyện"; "Giọng nhái" for a cloned voice. */
   label?: string;
+  /** The language it reads; absent = Vietnamese. */
+  lang?: VoiceLang;
 }
 
+export type VoiceLang = "vi" | "en";
+
 export interface TtsProvider {
-  readonly kind: "vieneu" | "mock";
+  readonly kind: "vieneu" | "mock" | "english";
   /** Synthesises one line to a WAV file (LINEAR16). */
-  synthesize(text: string, voice: string, outPath: string): Promise<void>;
+  synthesize(text: string, voice: string, outPath: string, opts?: { temperature?: number; signal?: AbortSignal }): Promise<void>;
   voices(): Promise<Voice[]>;
-  /** Registers a cloned voice from a 3–8 s reference clip (VieNeu only). */
-  addVoice?(name: string, clip: Buffer, ext: string): Promise<void>;
+  /** Registers a cloned voice from a 3–8 s reference clip, for the language it will read. */
+  addVoice?(name: string, clip: Buffer, ext: string, lang?: VoiceLang): Promise<void>;
+  /** The languages it can read (absent = Vietnamese only). */
+  langs?(): VoiceLang[];
+  /** The language a voice reads, without asking a server for its list. */
+  langOfVoice?(voice: string): Promise<VoiceLang>;
+  /** Forgets a cloned voice: its clip is deleted; the server drops it on its next restart. */
+  removeVoice?(name: string): Promise<void>;
+  /** The uploaded clip of a cloned voice. */
+  clipPath?(name: string): Promise<string | undefined>;
   close?(): void;
 }
 
@@ -34,80 +49,218 @@ export interface TtsProvider {
  * `voicesDir` and enrolled again whenever the server doesn't know the name
  * (first use after a restart).
  */
-export function createVieneuTts(opts: { baseUrl?: string; dir?: string; voicesDir: string; apiKey?: string; startTimeoutSec?: number }): TtsProvider {
+/** An uploaded recording decoded to 16-bit WAV (phone recordings are m4a, which VieNeu's reader, libsndfile, cannot open). */
+async function toWav(clip: Buffer, ext: string, ffmpeg: string): Promise<Buffer> {
+  const safeExt = ext.toLowerCase().replace(/[^a-z0-9]/g, "") || "bin";
+  const dir = await mkdtemp(path.join(os.tmpdir(), "voice-clip-"));
+  try {
+    const src = path.join(dir, `in.${safeExt}`);
+    const out = path.join(dir, "out.wav");
+    await writeFile(src, clip);
+    await new Promise<void>((resolve, reject) => {
+      const p = spawn(ffmpeg, ["-v", "error", "-y", "-i", src, "-vn", "-c:a", "pcm_s16le", out], {
+        stdio: ["ignore", "ignore", "pipe"],
+        env: childEnv(),
+      });
+      let err = "";
+      p.stderr.on("data", (d) => (err += d));
+      p.on("error", (e) => reject(new Error(`Đổi file ghi âm sang WAV cần ffmpeg (${e.message}) — cài: brew install ffmpeg.`)));
+      p.on("close", (code) => (code === 0 ? resolve() : reject(new Error(`Không đọc được file ghi âm .${safeExt}: ${err.trim().slice(0, 200) || "ffmpeg lỗi"}`))));
+    });
+    return await readFile(out);
+  } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
+}
+
+/** Verifies that a buffer is a well-formed 16-bit PCM RIFF/WAVE file with non-empty audio data. */
+function isPcm16Wav(buf: Buffer): boolean {
+  try {
+    if (buf.length < 44 || buf.toString("ascii", 0, 4) !== "RIFF" || buf.toString("ascii", 8, 12) !== "WAVE") return false;
+    let off = 12;
+    let pcm16 = false;
+    while (off + 8 <= buf.length) {
+      const id = buf.toString("ascii", off, off + 4);
+      const size = buf.readUInt32LE(off + 4);
+      const body = off + 8;
+      if (id === "fmt " && size >= 16 && body + 16 <= buf.length) {
+        const audioFormat = buf.readUInt16LE(body);
+        const channels = buf.readUInt16LE(body + 2);
+        const sampleRate = buf.readUInt32LE(body + 4);
+        const bits = buf.readUInt16LE(body + 14);
+        pcm16 = audioFormat === 1 && channels >= 1 && channels <= 8 && sampleRate >= 8000 && sampleRate <= 192000 && bits === 16;
+      }
+      off = body + size + (size % 2);
+    }
+    if (!pcm16) return false;
+    return parseWav(buf).data.length > 0;
+  } catch {
+    return false;
+  }
+}
+
+function killGroup(c: ChildProcess, sig: NodeJS.Signals): void {
+  if (c.pid) {
+    try {
+      process.kill(-c.pid, sig);
+      return;
+    } catch {
+      // Process group already exited or child is not a group leader; fall back to direct kill.
+    }
+  }
+  try {
+    c.kill(sig);
+  } catch {
+    // Already exited.
+  }
+}
+
+function terminateChild(c: ChildProcess, graceMs = 5000): Promise<void> {
+  if (c.exitCode !== null || c.signalCode !== null) return Promise.resolve();
+  return new Promise<void>((resolve) => {
+    let settled = false;
+    const done = () => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(escalate);
+      clearTimeout(giveUp);
+      resolve();
+    };
+    c.once("exit", done);
+    killGroup(c, "SIGTERM");
+    const escalate = setTimeout(() => {
+      killGroup(c, "SIGKILL");
+    }, graceMs);
+    escalate.unref();
+    const giveUp = setTimeout(done, graceMs + 5000);
+    giveUp.unref();
+  });
+}
+
+const withTimeout = (ms: number, signal?: AbortSignal) =>
+  signal ? AbortSignal.any([signal, AbortSignal.timeout(ms)]) : AbortSignal.timeout(ms);
+
+export function createVieneuTts(opts: { baseUrl?: string; dir?: string; voicesDir: string; apiKey?: string; startTimeoutSec?: number; idleSec?: number; ffmpeg?: string }): TtsProvider {
   const base = (opts.baseUrl ?? "http://127.0.0.1:8765").replace(/\/$/, "");
+  const voicesRoot = path.resolve(opts.voicesDir);
   const auth: Record<string, string> = opts.apiKey ? { Authorization: `Bearer ${opts.apiKey}` } : {};
   let child: ChildProcess | null = null;
   let starting: Promise<void> | null = null;
   const enrolled = new Set<string>();
+  // Removed this session: the running server still knows them until it restarts.
+  const removed = new Set<string>();
 
   const healthy = () => fetch(`${base}/health`, { signal: AbortSignal.timeout(2000) }).then((r) => r.ok, () => false);
+  const contained = (p: string) => path.resolve(p).startsWith(voicesRoot + path.sep);
+
+  // The server this provider started is stopped after a while unused (it held 1.4 GB for hours between videos).
+  const idleMs = (opts.idleSec ?? 600) * 1000;
+  let busy = 0;
+  let idleTimer: NodeJS.Timeout | undefined;
+  let stopping: Promise<void> | null = null;
+
+  function stopIdle(): void {
+    const c = child;
+    if (busy || !c) return;
+    stopping = terminateChild(c, 5000).finally(() => (stopping = null));
+  }
+
+  /** Runs one request against the server; the idle clock starts when the last one ends. */
+  async function use<T>(run: () => Promise<T>): Promise<T> {
+    busy++;
+    clearTimeout(idleTimer);
+    try {
+      // A server on its way out still answers /health: wait until it is gone, then start a fresh one.
+      await stopping;
+      await ensureServer();
+      return await run();
+    } finally {
+      if (--busy === 0 && child) {
+        idleTimer = setTimeout(stopIdle, idleMs);
+        idleTimer.unref();
+      }
+    }
+  }
 
   async function ensureServer(): Promise<void> {
     if (await healthy()) return;
     if (!opts.dir) throw new Error(`VieNeu-TTS không chạy ở ${base}. Bật nó: cd <thư mục VieNeu-TTS> && PORT=${new URL(base).port} uv run python -m apps.openai_speech — hoặc đặt VIENEU_DIR để dashboard tự bật.`);
     starting ??= (async () => {
       const url = new URL(base);
-      child = spawn("uv", ["run", "python", "-m", "apps.openai_speech"], {
+      let spawnErr: Error | null = null;
+      const spawned = spawn("uv", ["run", "python", "-m", "apps.openai_speech"], {
         cwd: opts.dir,
-        env: { ...process.env, HOST: url.hostname, PORT: url.port || "8765", VIENEU_BACKEND: process.env.VIENEU_BACKEND ?? "onnx" },
+        env: childEnv({ HOST: url.hostname, PORT: url.port || "8765", VIENEU_BACKEND: process.env.VIENEU_BACKEND ?? "onnx" }),
         stdio: "ignore",
+        detached: true,
       });
-      child.on("exit", () => {
-        child = null;
+      child = spawned;
+      spawned.on("error", (e) => {
+        spawnErr = new Error(`Không chạy được uv để bật VieNeu-TTS (${e.message}) — cài: brew install uv.`);
+        if (child === spawned) child = null;
+      });
+      spawned.on("exit", () => {
+        if (child === spawned) child = null;
         enrolled.clear();
       });
       const until = Date.now() + (opts.startTimeoutSec ?? 300) * 1000;
       while (Date.now() < until) {
+        if (spawnErr) throw spawnErr;
         if (await healthy()) return;
+        if (spawnErr) throw spawnErr;
         if (!child) throw new Error("VieNeu-TTS thoát ngay khi khởi động — chạy tay lệnh trong thư mục VieNeu-TTS để xem lỗi.");
         await new Promise((r) => setTimeout(r, 2000));
       }
+      await terminateChild(spawned, 3000);
+      if (child === spawned) child = null;
       throw new Error("VieNeu-TTS không sẵn sàng sau thời gian chờ.");
     })().finally(() => (starting = null));
     await starting;
   }
 
   const clipFor = async (name: string) => {
+    const clean = safeVoiceName(name);
+    if (!clean) return undefined;
     for (const ext of ["wav", "mp3", "m4a", "flac", "ogg"]) {
-      const p = path.join(opts.voicesDir, `${name}.${ext}`);
-      if (await readFile(p).then(() => true, () => false)) return p;
+      const p = path.join(voicesRoot, `${clean}.${ext}`);
+      if (!contained(p)) continue;
+      if (await stat(p).then((s) => s.isFile(), () => false)) return p;
     }
     return undefined;
   };
 
-  async function enroll(name: string, clip: Buffer, ext: string): Promise<void> {
+  async function enroll(name: string, clip: Buffer, ext: string, signal?: AbortSignal): Promise<void> {
     const form = new FormData();
     form.set("name", name);
     form.set("file", new Blob([new Uint8Array(clip)]), `clip.${ext}`);
-    const res = await fetch(`${base}/v1/voices`, { method: "POST", headers: auth, body: form });
+    const res = await fetch(`${base}/v1/voices`, { method: "POST", headers: auth, body: form, signal: withTimeout(30_000, signal) });
     if (!res.ok) throw new Error(`VieNeu không nhận được giọng mẫu (${res.status}): ${(await res.text()).slice(0, 300)}`);
     enrolled.add(name);
   }
 
-  async function speak(text: string, voice: string): Promise<Response> {
+  async function speak(text: string, voice: string, temperature?: number, signal?: AbortSignal): Promise<Response> {
     return fetch(`${base}/v1/audio/speech`, {
       method: "POST",
       headers: { "Content-Type": "application/json", ...auth },
-      body: JSON.stringify({ input: text, voice: voice || undefined, response_format: "wav", sample_rate: 48000 }),
+      body: JSON.stringify({ input: text, voice: voice || undefined, response_format: "wav", sample_rate: 48000, ...(temperature !== undefined ? { temperature } : {}) }),
+      signal: withTimeout(120_000, signal),
     });
   }
 
   return {
     kind: "vieneu",
-    async synthesize(text, voice, outPath) {
-      await ensureServer();
+    synthesize: (text, voice, outPath, sopts) => use(async () => {
       const clip = voice ? await clipFor(voice) : undefined;
-      if (clip && !enrolled.has(voice)) await enroll(voice, await readFile(clip), path.extname(clip).slice(1));
+      if (clip && !enrolled.has(voice)) await enroll(voice, await readFile(clip), path.extname(clip).slice(1), sopts?.signal);
       let res = await withRetry(async () => {
-        const r = await speak(text, voice);
+        const r = await speak(text, voice, sopts?.temperature, sopts?.signal);
         if (r.status === 429) throw new HttpStatusError(429, "VieNeu đang bận");
         return r;
       });
       if (res.status === 400 && clip) {
         // The server restarted since we enrolled: enroll again, once.
-        await enroll(voice, await readFile(clip), path.extname(clip).slice(1));
-        res = await speak(text, voice);
+        await enroll(voice, await readFile(clip), path.extname(clip).slice(1), sopts?.signal);
+        res = await speak(text, voice, sopts?.temperature, sopts?.signal);
       }
       if (!res.ok) throw new Error(`VieNeu lỗi ${res.status}: ${(await res.text()).slice(0, 300)}`);
       // The streamed WAV header claims an unknown length; rewrite it with the real one.
@@ -115,28 +268,57 @@ export function createVieneuTts(opts: { baseUrl?: string; dir?: string; voicesDi
       if (!pcm.data.length) throw new Error("VieNeu trả về âm thanh rỗng");
       await mkdir(path.dirname(outPath), { recursive: true });
       await writeFile(outPath, encodeWav(pcm));
-    },
-    async voices() {
-      await ensureServer();
-      const res = await fetch(`${base}/v1/voices`, { headers: auth });
+    }),
+    voices: () => use(async () => {
+      const res = await fetch(`${base}/v1/voices`, { headers: auth, signal: withTimeout(30_000) });
       if (!res.ok) throw new Error(`VieNeu voices lỗi ${res.status}`);
       const body = (await res.json()) as { data?: { id: string; gender?: string; description?: string }[] };
-      const preset = (body.data ?? []).map((v) => ({ name: v.id, gender: (v.gender ?? "").toUpperCase(), label: v.description || undefined }));
-      const own = await readdir(opts.voicesDir).catch(() => [] as string[]);
-      const cloned = own
-        .map((f) => f.replace(/\.(wav|mp3|m4a|flac|ogg)$/, ""))
-        .filter((n) => !preset.some((p) => p.name === n))
-        .map((name) => ({ name, gender: "", label: "Giọng nhái" }));
-      return [...cloned, ...preset];
+      const own = new Set(
+        (await readdir(voicesRoot).catch(() => [] as string[]))
+          .filter((f) => !f.startsWith(".") && !f.endsWith(".part.wav") && /\.(wav|mp3|m4a|flac|ogg)$/.test(f))
+          .map((f) => f.replace(/\.\w+$/, "")),
+      );
+      // An enrolled clone is listed by the server too; it is still a clone.
+      const preset = (body.data ?? [])
+        .filter((v) => !own.has(v.id) && !removed.has(v.id))
+        .map((v) => ({ name: v.id, gender: (v.gender ?? "").toUpperCase(), label: v.description || undefined }));
+      return [...[...own].map((name) => ({ name, gender: "", label: "Giọng nhái" })), ...preset];
+    }),
+    addVoice: async (name, clip, ext) => {
+      const clean = safeVoiceName(name);
+      if (!clean) throw new UserError(`Tên giọng "${name}" không hợp lệ.`);
+      const cleanExt = ext.toLowerCase().replace(/[^a-z0-9]/g, "") || "wav";
+      const wav = cleanExt === "wav" && isPcm16Wav(clip) ? clip : await toWav(clip, cleanExt, opts.ffmpeg ?? "ffmpeg");
+      await use(async () => {
+        await enroll(clean, wav, "wav");
+        await mkdir(voicesRoot, { recursive: true });
+        const dest = path.join(voicesRoot, `${clean}.wav`);
+        if (!contained(dest)) throw new UserError(`Tên giọng "${name}" không hợp lệ.`);
+        const part = `${dest}.part.wav`;
+        try {
+          await writeFile(part, wav);
+          await rename(part, dest);
+        } finally {
+          await rm(part, { force: true }).catch(() => {});
+        }
+        removed.delete(clean);
+      });
     },
-    async addVoice(name, clip, ext) {
-      await ensureServer();
-      await enroll(name, clip, ext);
-      await mkdir(opts.voicesDir, { recursive: true });
-      await writeFile(path.join(opts.voicesDir, `${name}.${ext}`), clip);
+    async removeVoice(name) {
+      const clean = safeVoiceName(name);
+      if (!clean) throw new UserError(`Tên giọng "${name}" không hợp lệ.`);
+      const clip = await clipFor(clean);
+      if (!clip || !contained(clip)) throw new UserError(`"${name}" không phải giọng nhái.`);
+      await rm(clip, { force: true });
+      enrolled.delete(clean);
+      removed.add(clean);
     },
+    clipPath: clipFor,
     close() {
-      child?.kill("SIGTERM");
+      clearTimeout(idleTimer);
+      const c = child;
+      if (!c) return;
+      void terminateChild(c, 3000);
     },
   };
 }
@@ -157,235 +339,6 @@ export function createMockTts(): TtsProvider {
         { name: "mock-female", gender: "FEMALE" },
         { name: "mock-male", gender: "MALE" },
       ];
-    },
-  };
-}
-
-// ---------------- images ----------------
-
-export interface ImageProvider {
-  readonly kind: "gemini" | "mflux" | "openverse" | "mock";
-  /** Writes one image for the prompt (AI) or search words (stock) to outPath; refs = reference portraits for consistency. */
-  generate(prompt: string, outPath: string, opts: { format: VideoFormat; refs?: string[] }): Promise<string>;
-  close?(): void;
-}
-
-const ASPECT: Record<VideoFormat, string> = { short: "9:16", long: "16:9" };
-
-/**
- * Gemini native image generation, with reference images passed as inline
- * parts so a series' characters keep their faces. Image output is a paid
- * feature on most accounts (about USD 0.04 an image at the time of
- * writing) — the dashboard says so next to the option.
- */
-export function createGeminiImages(opts: { apiKeys: string[]; model?: string }): ImageProvider {
-  const model = opts.model ?? "gemini-2.5-flash-image";
-  const pool = createKeyPool(opts.apiKeys);
-  // Set false after the first 400 that names imageConfig: an older model without aspect-ratio support.
-  let sendAspect = true;
-  return {
-    kind: "gemini",
-    async generate(prompt, outPath, { format, refs = [] }) {
-      pool.rotate();
-      const refParts = await Promise.all(
-        refs.map(async (p) => ({ inlineData: { mimeType: p.endsWith(".jpg") || p.endsWith(".jpeg") ? "image/jpeg" : "image/png", data: (await readFile(p)).toString("base64") } })),
-      );
-      const text = refs.length ? `${prompt}\n\nThe attached images are the reference look of the characters: keep their faces, hair and clothes exactly the same.` : prompt;
-      const call = (withAspect: boolean) =>
-        withRetry(() =>
-          withKeyRotation(pool, async (apiKey) => {
-            const res = await fetch(`https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent`, {
-              method: "POST",
-              headers: { "Content-Type": "application/json", "x-goog-api-key": apiKey },
-              body: JSON.stringify({
-                contents: [{ role: "user", parts: [...refParts, { text }] }],
-                generationConfig: { responseModalities: ["IMAGE"], ...(withAspect ? { imageConfig: { aspectRatio: ASPECT[format] } } : {}) },
-              }),
-            });
-            if (!res.ok) throw new HttpStatusError(res.status, `Gemini image error ${res.status}: ${(await res.text()).slice(0, 400)}`);
-            return (await res.json()) as any;
-          }),
-        );
-      let data: any;
-      try {
-        data = await call(sendAspect);
-      } catch (err) {
-        if (!(sendAspect && (err as HttpStatusError).status === 400 && /imageConfig|aspect/i.test(String((err as Error).message)))) throw err;
-        sendAspect = false;
-        data = await call(false);
-      }
-      const parts: any[] = data?.candidates?.[0]?.content?.parts ?? [];
-      const img = parts.find((p) => p?.inlineData?.data);
-      if (!img) throw new Error(`Gemini returned no image${parts.some((p) => p?.text) ? `: ${parts.map((p) => p?.text).join(" ").slice(0, 200)}` : ""}`);
-      await mkdir(path.dirname(outPath), { recursive: true });
-      await writeFile(outPath, Buffer.from(img.inlineData.data, "base64"));
-      return outPath;
-    },
-  };
-}
-
-/**
- * FLUX.2-klein-4B (Apache-2.0) through mflux (MIT), on this Mac's GPU — no
- * key, no fee. One Python worker keeps the model loaded (8-bit, ~8 GB) and
- * draws one image at a time; reference portraits keep a series' faces.
- * The worker starts on the first image and stops with the dashboard.
- */
-export function createMfluxImages(opts: { python: string; script: string; quantize?: number; steps?: number; size?: Record<VideoFormat, [number, number]> }): ImageProvider {
-  const size = opts.size ?? { long: [1280, 720], short: [720, 1280] };
-  let child: ChildProcess | null = null;
-  let ready: Promise<void> | null = null;
-  let nextId = 1;
-  const pending = new Map<number, { resolve: () => void; reject: (e: Error) => void }>();
-  let chain: Promise<unknown> = Promise.resolve();
-  let stderrTail = "";
-
-  function start(): Promise<void> {
-    ready ??= new Promise<void>((resolve, reject) => {
-      const proc = spawn(opts.python, [opts.script], {
-        env: { ...process.env, MFLUX_QUANTIZE: String(opts.quantize ?? 8), PYTHONUNBUFFERED: "1" },
-        stdio: ["pipe", "pipe", "pipe"],
-      });
-      child = proc;
-      proc.on("error", (err) => {
-        ready = null;
-        reject(new Error(`Không chạy được mflux (${err.message}). Cài: uv tool install mflux, hoặc đặt MFLUX_PYTHON.`));
-      });
-      proc.stderr.setEncoding("utf8");
-      proc.stderr.on("data", (c: string) => (stderrTail = (stderrTail + c).slice(-2000)));
-      let buf = "";
-      proc.stdout.setEncoding("utf8");
-      proc.stdout.on("data", (chunk: string) => {
-        buf += chunk;
-        let nl: number;
-        while ((nl = buf.indexOf("\n")) !== -1) {
-          const line = buf.slice(0, nl).trim();
-          buf = buf.slice(nl + 1);
-          if (!line) continue;
-          let msg: { ready?: boolean; id?: number; ok?: boolean; error?: string };
-          try {
-            msg = JSON.parse(line);
-          } catch {
-            continue;
-          }
-          if (msg.ready) resolve();
-          const waiter = msg.id !== undefined ? pending.get(msg.id) : undefined;
-          if (waiter) {
-            pending.delete(msg.id!);
-            msg.ok ? waiter.resolve() : waiter.reject(new Error(`mflux: ${msg.error ?? "lỗi không rõ"}`));
-          }
-        }
-      });
-      proc.on("exit", (code) => {
-        child = null;
-        ready = null;
-        const err = new Error(`mflux dừng (mã ${code}). ${stderrTail.trim().split("\n").slice(-3).join(" ")}`);
-        reject(err);
-        for (const w of pending.values()) w.reject(err);
-        pending.clear();
-      });
-    });
-    return ready;
-  }
-
-  return {
-    kind: "mflux",
-    generate(prompt, outPath, { format, refs = [] }) {
-      // One image at a time: the GPU is shared, and a second request would only wait inside the worker.
-      const job = chain.then(async () => {
-        await start();
-        await mkdir(path.dirname(outPath), { recursive: true });
-        const [width, height] = size[format];
-        const id = nextId++;
-        const done = new Promise<void>((resolve, reject) => pending.set(id, { resolve, reject }));
-        // A seed from the prompt: the same scene redraws the same picture.
-        const seed = [...prompt].reduce((h, ch) => (h * 31 + ch.charCodeAt(0)) >>> 0, 7) % 2_147_483_647;
-        child!.stdin!.write(JSON.stringify({ id, prompt, width, height, seed, steps: opts.steps ?? 4, refs, out: outPath }) + "\n");
-        await done;
-        return outPath;
-      });
-      chain = job.catch(() => {});
-      return job;
-    },
-    close() {
-      child?.kill("SIGTERM");
-    },
-  };
-}
-
-/**
- * Openverse (WordPress): openly licensed images, no key. Only CC0 and public
- * domain are requested, so a picture can go into a monetized video without
- * attribution or licence conditions.
- */
-export function createOpenverseImages(opts: { fetchImpl?: typeof fetch } = {}): ImageProvider {
-  const f = opts.fetchImpl ?? fetch;
-  const used = new Set<string>();
-  return {
-    kind: "openverse",
-    async generate(query, outPath, { format }) {
-      const params = new URLSearchParams({ q: query, license: "cc0,pdm", aspect_ratio: format === "short" ? "tall" : "wide", page_size: "20", mature: "false" });
-      const search = async (p: URLSearchParams) => {
-        const res = await withRetry(async () => {
-          const r = await f(`https://api.openverse.org/v1/images/?${p}`, { headers: { "User-Agent": "auto-video/1.0" } });
-          if (!r.ok) throw new HttpStatusError(r.status, `Openverse lỗi ${r.status}: ${(await r.text()).slice(0, 200)}`);
-          return (await r.json()) as { results?: { id: string; url: string; width?: number }[] };
-        });
-        return res.results ?? [];
-      };
-      let results = await search(params);
-      if (!results.length) {
-        // Tall photos are rare; any orientation is cropped to fit.
-        params.delete("aspect_ratio");
-        results = await search(params);
-      }
-      // Openverse matches every word, so a long description finds nothing: drop words from the front until it does.
-      for (const q of shorterQueries(query)) {
-        if (results.length) break;
-        params.set("q", q);
-        results = await search(params);
-      }
-      const ranked = results.filter((r) => !used.has(r.id)).sort((a, b) => (b.width ?? 0) - (a.width ?? 0));
-      for (const pick of ranked) {
-        const img = await f(pick.url).catch(() => undefined);
-        if (!img?.ok || !(img.headers.get("content-type") ?? "").startsWith("image/")) continue;
-        used.add(pick.id);
-        await mkdir(path.dirname(outPath), { recursive: true });
-        await writeFile(outPath, Buffer.from(await img.arrayBuffer()));
-        return outPath;
-      }
-      throw new Error(`Openverse không có ảnh CC0 cho "${query}" — sửa mô tả hình của cảnh, hoặc dùng ảnh AI.`);
-    },
-  };
-}
-
-const STOP_WORDS = new Set(["a", "an", "the", "of", "in", "on", "at", "with", "and", "to", "for", "from", "by", "is", "are", "looking", "showing"]);
-
-/** "a curious person looking at the night sky" → "curious person night sky", "person night sky", "night sky", "sky". */
-export function shorterQueries(query: string): string[] {
-  const words = query.toLowerCase().replace(/[^\p{L}\p{N}\s-]/gu, " ").split(/\s+/).filter((w) => w && !STOP_WORDS.has(w));
-  const out: string[] = [];
-  for (let i = 0; i < words.length; i++) {
-    const q = words.slice(i).join(" ");
-    if (q !== query.trim().toLowerCase()) out.push(q);
-  }
-  return out;
-}
-
-export function createMockImages(): ImageProvider {
-  const palette: [number, number, number][] = [
-    [52, 73, 94],
-    [39, 96, 84],
-    [120, 72, 54],
-    [74, 63, 110],
-  ];
-  let i = 0;
-  return {
-    kind: "mock",
-    async generate(_prompt, outPath, { format }) {
-      await mkdir(path.dirname(outPath), { recursive: true });
-      const [w, h] = format === "short" ? [90, 160] : [160, 90];
-      await writeFile(outPath, solidPng(w, h, palette[i++ % palette.length]));
-      return outPath;
     },
   };
 }

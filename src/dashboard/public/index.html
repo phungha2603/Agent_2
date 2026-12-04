@@ -4,11 +4,16 @@
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1" />
   <title>AI Agent Company</title>
+  <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
   <script>document.documentElement.dataset.theme = localStorage.getItem("dash-theme") || "dark";</script>
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Be+Vietnam+Pro:wght@400;500;600&family=JetBrains+Mono:wght@400;500&display=swap" />
   <link rel="stylesheet" href="style.css" />
 </head>
 <body>
   <header class="topbar">
+    <nav id="app-nav" class="app-nav" aria-label="Chuyển trang"></nav>
     <div class="brand">
       <div class="logo" aria-hidden="true">AI</div>
       <div class="brand-text">
@@ -20,12 +25,12 @@
       <span id="review-badges" class="review-badges"></span>
       <button id="approve-all-btn" class="btn btn-approve" hidden></button>
       <div class="btn-group" role="group" aria-label="Điều khiển luồng chạy">
-        <button id="pause-btn" class="btn btn-ghost" title="Không bắt đầu bước mới; các lượt đang chạy được làm nốt">⏸ Pause</button>
-        <button id="stop-btn" class="btn btn-ghost btn-danger-ghost" title="Huỷ ngay mọi lượt đang chạy (bước đó sẽ chạy lại khi Resume)">⏹ Stop</button>
-        <button id="reset-btn" class="btn btn-ghost" title="Bỏ gán task, xoá chỉ thị, huỷ kế hoạch đang chờ">↺ Reset</button>
+        <button id="pause-btn" class="btn btn-ghost" title="Không bắt đầu bước mới; các lượt đang chạy được làm nốt"><span data-ico="pause"></span>Tạm dừng</button>
+        <button id="stop-btn" class="btn btn-ghost btn-danger-ghost" title="Huỷ ngay mọi lượt đang chạy (bước đó sẽ chạy lại khi bấm Tiếp tục)"><span data-ico="stop"></span>Dừng</button>
+        <button id="reset-btn" class="btn btn-ghost" title="Bỏ gán task, xoá chỉ thị, huỷ kế hoạch đang chờ"><span data-ico="refresh"></span>Đặt lại</button>
       </div>
-      <button id="composer-toggle" class="btn btn-soft" aria-expanded="true" aria-controls="composer">＋ Dự án mới</button>
-      <button id="theme-btn" class="btn btn-ghost btn-square" title="Đổi giao diện sáng / tối" aria-label="Đổi giao diện sáng / tối">◐</button>
+      <button id="composer-toggle" class="btn btn-soft" aria-expanded="true" aria-controls="composer"><span data-ico="plus"></span>Dự án mới</button>
+      <button id="theme-btn" class="btn btn-ghost btn-square" title="Đổi giao diện sáng / tối" aria-label="Đổi giao diện sáng / tối"><span data-ico="sun"></span></button>
       <span id="conn" class="conn"></span>
     </div>
   </header>
@@ -34,15 +39,15 @@
     <div class="composer-inner">
       <div class="composer-head">
         <span class="composer-title">Dự án mới</span>
-        <span class="muted small">Gõ mục tiêu — Sếp sẽ lập cây việc để bạn duyệt trước khi cả đội bắt tay vào làm.</span>
+        <span class="muted small">Gõ mục tiêu: Sếp sẽ lập cây việc để bạn duyệt trước khi cả đội bắt tay vào làm.</span>
       </div>
       <textarea id="goal-input" class="input-lg" rows="2" placeholder="Mục tiêu, ví dụ: Xây dựng hệ thống phân tích dữ liệu & dashboard theo dõi vận hành"></textarea>
       <div class="composer-row">
         <input id="project-dir-input" type="text" placeholder="Thư mục dự án (đường dẫn tuyệt đối, nên là thư mục riêng)" title="Nơi Muse ghi code và nơi chạy lệnh build/test của kế hoạch này" />
-        <button id="run-all-btn" class="btn btn-primary btn-lg">▶ Chạy luồng cả công ty</button>
+        <button id="run-all-btn" class="btn btn-primary btn-lg"><span data-ico="play"></span>Chạy luồng cả công ty</button>
       </div>
       <div class="goal-options">
-        <label class="check" title="Task qua kiểm tra, được Gemini & Claude duyệt và không có cảnh báo đỏ sẽ tự ship; task có cảnh báo vẫn chờ bạn. Dự án có git thì mỗi task là một commit, hoàn tác được."><input type="checkbox" id="opt-autoapprove" /> ⚡ Tự duyệt khi xanh</label>
+        <label class="check" title="Task qua kiểm tra, được Gemini & Claude duyệt và không có cảnh báo đỏ sẽ tự ship; task có cảnh báo vẫn chờ bạn. Dự án có git thì mỗi task là một commit, hoàn tác được."><input type="checkbox" id="opt-autoapprove" /> <span data-ico="zap"></span>Tự duyệt khi xanh</label>
         <label class="check" id="opt-github-label" title="Khi duyệt kế hoạch: tạo repo GitHub riêng tư cho dự án; mỗi task được duyệt sẽ được commit và push lên đó."><input type="checkbox" id="opt-github" checked /> Tạo repo GitHub riêng</label>
         <label class="check" title="Subtask mà Gemini đã duyệt, không có cảnh báo đỏ thì bỏ bước Claude review (task nghiệm thu và yêu cầu sửa của bạn luôn qua Claude). Tiết kiệm quota Claude."><input type="checkbox" id="opt-skipreview" /> Bỏ Claude review khi Gemini duyệt &amp; xanh</label>
       </div>
@@ -51,7 +56,10 @@
 
   <section id="done-banner" class="done-banner" hidden aria-live="polite"></section>
 
+  <section id="agy-banner" class="agy-banner" hidden aria-live="polite"></section>
+
   <section class="telemetry" id="telemetry" aria-label="Tóm tắt luồng chạy"></section>
+  <details class="models-panel" id="models-panel"><summary>Model đang dùng</summary><div id="models-body" class="models-body"></div></details>
 
   <section class="steer-bar">
     <span class="bar-label">Chỉ thị cả đội</span>
@@ -65,11 +73,10 @@
     <div class="tabs" role="tablist">
       <button class="tab active" data-action="view" data-view="org">Sơ đồ tổ chức</button>
       <button class="tab" data-action="view" data-view="flow">Dòng chảy</button>
-      <button class="tab" data-action="view" data-view="timeline">Timeline</button>
+      <button class="tab" data-action="view" data-view="timeline">Tiến độ</button>
       <button class="tab" data-action="view" data-view="roles">Năng lực vị trí <span id="lessons-tab-badge" class="side-badge" hidden></span></button>
       <button class="tab" data-action="view" data-view="artifacts">Sản phẩm</button>
-      <button class="tab" data-action="view" data-view="seo">Auto Content SEO</button>
-      <button class="tab" data-action="view" data-view="video">Auto Video</button>
+      <button class="tab" data-action="view" data-view="talk">Hội thoại AI</button>
     </div>
     <div class="filters" id="filters">
       <span class="bar-label">Lọc</span>
@@ -78,7 +85,8 @@
       <button class="filter" data-action="filter" data-filter="attention">Cần duyệt / Lỗi</button>
       <button class="filter" data-action="filter" data-filter="done">Đã xong</button>
       <span class="filter-sep"></span>
-      <button class="filter toggle" id="edges-toggle" data-action="toggle-edges" aria-pressed="false" title="Hiện mọi đường giao việc/bàn giao giữa các nhân sự">↔ Đường nối: <b>Tắt</b></button>
+      <input id="org-search" class="org-search" type="search" placeholder="Tìm nhân sự hoặc task…" aria-label="Tìm nhân sự hoặc task" />
+      <button class="filter toggle" id="edges-toggle" data-action="toggle-edges" aria-pressed="false" title="Hiện mọi đường giao việc/bàn giao giữa các nhân sự"><span data-ico="arrows"></span>Đường nối: <b>Tắt</b></button>
       <span id="focus-chip" class="focus-chip" hidden></span>
     </div>
   </nav>
@@ -128,26 +136,26 @@
     <section id="view-timeline" class="view" hidden></section>
     <section id="view-roles" class="view" hidden></section>
     <section id="view-artifacts" class="view" hidden></section>
-    <section id="view-seo" class="view" hidden></section>
-    <section id="view-video" class="view" hidden></section>
+    <section id="view-talk" class="view" hidden></section>
   </main>
 
   <div id="drawer-backdrop" class="backdrop" hidden></div>
-  <aside id="drawer" class="drawer" hidden aria-label="Chi tiết task"></aside>
+  <aside id="drawer" class="drawer" hidden role="dialog" aria-modal="true" aria-label="Chi tiết task" tabindex="-1"></aside>
 
   <div id="role-backdrop" class="backdrop" hidden></div>
-  <aside id="role-drawer" class="drawer role-drawer" hidden aria-label="Playbook và bài học của vị trí"></aside>
+  <aside id="role-drawer" class="drawer role-drawer" hidden role="dialog" aria-modal="true" aria-label="Playbook và bài học của vị trí" tabindex="-1"></aside>
 
   <div id="inbox-backdrop" class="backdrop" hidden></div>
-  <aside id="inbox" class="drawer inbox" hidden aria-label="Hộp duyệt"></aside>
+  <aside id="inbox" class="drawer inbox" hidden role="dialog" aria-modal="true" aria-label="Hộp duyệt" tabindex="-1"></aside>
 
   <div id="g-tip" class="g-tip" hidden></div>
 
   <div id="modal-backdrop" class="backdrop" hidden></div>
-  <div id="modal" class="modal" hidden role="dialog"></div>
+  <div id="modal" class="modal" hidden role="dialog" aria-modal="true" aria-labelledby="modal-title-live" tabindex="-1"></div>
 
-  <div id="toast" class="toast" hidden></div>
+  <div id="toast" class="toast" hidden role="status" aria-live="polite"></div>
 
+  <script src="common.js"></script>
   <script src="app.js"></script>
 </body>
 </html>

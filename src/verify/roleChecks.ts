@@ -2,6 +2,7 @@ import { readFile } from "node:fs/promises";
 import { existsSync, readdirSync } from "node:fs";
 import path from "node:path";
 import type { RoleCheck } from "../org/roles.js";
+import { GENERIC_SECRET, PLACEHOLDER, SECRET_PATTERNS } from "../store/redact.js";
 
 /**
  * Checks that come with a role, run during verification on top of the
@@ -39,20 +40,9 @@ export function isTestFile(file: string): boolean {
   const norm = file.replace(/\\/g, "/");
   if (/(^|\/)(tests?|__tests__|spec|specs|[A-Za-z]*Tests|[A-Za-z]*UITests)\//.test(norm)) return true;
   const base = norm.split("/").pop() ?? "";
-  return /^test_.+|.+_test\.[a-z]+$|.+\.(test|spec)\.[a-z]+$|.+Tests?\.(swift|kt|java|cs|m)$/.test(base);
+  // test_data.json or test_users.csv are fixtures, not tests: the prefix form needs a code extension.
+  return /^test_.+\.(py|rb|php|pl|sh|js|ts|go|rs|swift|kt|java|cs|lua)$|.+_test\.[a-z]+$|.+\.(test|spec)\.[a-z]+$|.+Tests?\.(swift|kt|java|cs|m)$/i.test(base);
 }
-
-/** Secret-looking values. Placeholders like "changeme", "<your-key>", "example" don't count. */
-const SECRET_PATTERNS: { name: string; re: RegExp }[] = [
-  { name: "khoá riêng (private key)", re: /-----BEGIN (?:RSA |EC |OPENSSH |DSA |PGP )?PRIVATE KEY-----/ },
-  { name: "AWS access key", re: /\bAKIA[0-9A-Z]{16}\b/ },
-  { name: "GitHub token", re: /\bgh[pousr]_[A-Za-z0-9]{36,}\b/ },
-  { name: "API key dạng sk-", re: /\bsk-(?:ant-|proj-)?[A-Za-z0-9_-]{24,}\b/ },
-  { name: "Google API key", re: /\bAIza[0-9A-Za-z_-]{35}\b/ },
-  { name: "Slack token", re: /\bxox[abprs]-[A-Za-z0-9-]{10,}\b/ },
-  { name: "mật khẩu/secret gán cứng", re: /\b(?:password|passwd|pwd|secret|api[_-]?key|access[_-]?token|auth[_-]?token)\b\s*[:=]\s*["'`]([^"'`\s]{8,})["'`]/i },
-];
-const PLACEHOLDER = /change.?me|example|dummy|placeholder|your[_-]|<[^>]+>|\$\{|process\.env|os\.environ|getenv|x{4,}|\*{4,}|test|fake|sample|redacted/i;
 
 /** Stubs left where the work was supposed to be. Plain abstract-method idioms are not flagged. */
 const STUB_PATTERNS: RegExp[] = [
@@ -74,17 +64,23 @@ function lineOf(content: string, index: number): number {
 async function checkSecrets(input: RoleCheckInput): Promise<RoleCheckFinding[]> {
   const hits: string[] = [];
   for (const file of input.files) {
-    if (/(^|\/)\.env\.example$|\.md$/i.test(file) && !/-----BEGIN/.test((await read(input.cwd, file)) ?? "")) continue;
     const content = await read(input.cwd, file);
     if (!content) continue;
-    for (const { name, re } of SECRET_PATTERNS) {
-      const m = re.exec(content);
-      if (!m) continue;
-      const value = m[1] ?? m[0];
-      if (PLACEHOLDER.test(value)) continue;
-      hits.push(`${file}:${lineOf(content, m.index)} — ${name}`);
-      break;
+    // Docs and .env.example legitimately show `password = "..."`; a real token format is still a leak there.
+    // Test fixtures hold made-up passwords by design; only a real token format counts there.
+    const docLike = /(^|\/)\.env\.example$|\.md$/i.test(file) || isTestFile(file);
+    const patterns = docLike ? SECRET_PATTERNS.filter((p) => p.name !== GENERIC_SECRET) : SECRET_PATTERNS;
+    let found: string | undefined;
+    for (const { name, re } of patterns) {
+      // A placeholder on one line must not hide a real value further down: check every match.
+      for (const m of content.matchAll(new RegExp(re.source, re.flags.includes("g") ? re.flags : `${re.flags}g`))) {
+        if (PLACEHOLDER.test(m[1] ?? m[0])) continue;
+        found = `${file}:${lineOf(content, m.index ?? 0)} — ${name}`;
+        break;
+      }
+      if (found) break;
     }
+    if (found) hits.push(found);
   }
   return hits.length
     ? [{ check: "secrets", level: "fail", text: `Có giá trị trông như secret thật trong file vừa ghi (${hits.join("; ")}). Đọc từ biến môi trường thay vì ghi cứng.` }]
@@ -137,7 +133,8 @@ function checkIosDestination(input: RoleCheckInput): RoleCheckFinding[] {
       ? [{ check: "ios_destination", level: "warn", text: "Dự án có .xcodeproj nhưng lệnh kiểm tra không có xcodebuild — app iOS chưa được build thật trên Simulator." }]
       : [];
   }
-  const concrete = xcode.some((c) => /platform=iOS Simulator,\s*name=/.test(c));
+  // A concrete simulator is named by name=, by OS=, or by the UDID that Xcode's own destination list prints.
+  const concrete = xcode.some((c) => /platform=iOS Simulator,\s*(?:name|OS|id)=/.test(c) || /\bid=[0-9A-F]{8}-[0-9A-F]{4}-/i.test(c));
   const generic = xcode.some((c) => /generic\/platform=iOS Simulator/.test(c));
   return generic && !concrete
     ? [{ check: "ios_destination", level: "warn", text: "Lệnh xcodebuild chỉ dùng 'generic/platform=iOS Simulator' — cần build trên một simulator có tên cụ thể như nút Run của Xcode." }]

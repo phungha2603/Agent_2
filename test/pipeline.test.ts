@@ -358,8 +358,9 @@ describe("pipeline", () => {
   it("revises the architecture spec by applying Claude's diff against the exact previous text, instead of a full rewrite", async () => {
     const task = createTask("New feature");
     task.stage = "architecture";
-    const current = "# Architecture\n\nFile list:\n- a.ts: does X\n- b.ts: does Y\n";
-    const updated = "# Architecture\n\nFile list:\n- a.ts: does X, validating empty input\n- b.ts: does Y\n";
+    const pad = "Each file below is described precisely enough for the engineer to write it without guessing at anything.\n".repeat(3);
+    const current = `# Architecture\n\n${pad}File list:\n- a.ts: does X\n- b.ts: does Y\n\nFILES: a.ts, b.ts\n`;
+    const updated = `# Architecture\n\n${pad}File list:\n- a.ts: does X, validating empty input\n- b.ts: does Y\n\nFILES: a.ts, b.ts\n`;
     task.context.architectureSpec = current;
     task.context.reviewFeedback = ["Missing error handling for the empty-input case."];
 
@@ -383,6 +384,7 @@ describe("pipeline", () => {
   });
 
   it("falls back to using Claude's reply as the full spec when the architecture revision isn't a diff that applies", async () => {
+    const FULL_GUIDE = "Here's the fully rewritten guide, addressing the feedback directly.\n" + "- file.ts: does the thing, with the exact interface described here.\n".repeat(5) + "FILES: file.ts";
     const task = createTask("New feature");
     task.stage = "architecture";
     task.context.architectureSpec = "old spec";
@@ -391,7 +393,7 @@ describe("pipeline", () => {
     const proseClaude: Agent = {
       role: "claude",
       async send(): Promise<AgentResponse> {
-        return { role: "claude", content: "Here's the fully rewritten guide, addressing the feedback directly." };
+        return { role: "claude", content: FULL_GUIDE };
       },
     };
     const a = agents({ claude: proseClaude });
@@ -399,7 +401,7 @@ describe("pipeline", () => {
 
     await advance(task, a, cfg);
 
-    expect(task.context.architectureSpec).toBe("Here's the fully rewritten guide, addressing the feedback directly.");
+    expect(task.context.architectureSpec).toBe(FULL_GUIDE);
     expect(task.history.some((h) => /sent the full updated guide instead of a diff/.test(h.summary))).toBe(true);
   });
 
@@ -507,6 +509,21 @@ describe("pipeline", () => {
     retryFromRejected(task, { clearFeedback: true });
 
     expect(task.context.reviewFeedback).toEqual([]);
+  });
+
+  it("retry sends a task rejected in the design discussion back to architecture, with Gemini's last objection and a fresh round count", () => {
+    const task = createTask("Design never approved");
+    task.context.architectureSpec = "the guide Gemini kept rejecting";
+    task.stage = "rejected";
+    task.architectureRounds = 20;
+    task.context.reviewFeedback = ["Gemini's architecture feedback (round 20):\nthe schema is still missing"];
+    task.history.push({ stage: "architecture_review", at: new Date().toISOString(), by: "gemini", summary: "Verdict: reject." });
+
+    retryFromRejected(task);
+
+    expect(task.stage).toBe("architecture");
+    expect(task.architectureRounds).toBe(0);
+    expect(task.context.reviewFeedback?.[0]).toMatch(/schema is still missing/);
   });
 
   it("refuses to retry a task that isn't rejected", () => {

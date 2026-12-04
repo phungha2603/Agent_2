@@ -33,7 +33,14 @@ export function scanProject(dir: string | undefined): ProjectScan {
     return { exists: false, entries: [], python: false };
   }
   const readmeName = entries.find((e) => /^readme(\.md|\.txt)?$/i.test(e));
-  const readme = readmeName ? { name: readmeName, text: readFileSync(path.join(dir, readmeName), "utf8") } : undefined;
+  let readme: { name: string; text: string } | undefined;
+  if (readmeName) {
+    try {
+      readme = { name: readmeName, text: readFileSync(path.join(dir, readmeName), "utf8") };
+    } catch {
+      /* a README that can't be read (a directory, a broken link) is just no README */
+    }
+  }
   let scripts: Record<string, string> | undefined;
   if (entries.includes("package.json")) {
     try {
@@ -74,7 +81,10 @@ export function buildRunGuide(input: RunGuideInput, scan = scanProject(input.dir
 
   lines.push("## 1. Lấy mã nguồn", "");
   if (input.dir && scan.exists) lines.push("```bash", `cd "${input.dir}"`, "```", "");
-  if (input.githubUrl) lines.push("Hoặc trên máy khác:", "", "```bash", `git clone ${input.githubUrl}.git`, `cd ${input.githubUrl.split("/").pop()}`, "```", "");
+  if (input.githubUrl) {
+    const repoUrl = input.githubUrl.replace(/\.git$/, "");
+    lines.push("Hoặc trên máy khác:", "", "```bash", `git clone ${repoUrl}.git`, `cd ${repoUrl.split("/").pop()}`, "```", "");
+  }
 
   const steps = scan.exists ? stackSteps(scan) : [];
   lines.push("## 2. Chuẩn bị môi trường", "");

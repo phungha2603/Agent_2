@@ -1,0 +1,196 @@
+import { AUDIENCE } from "./brief.js";
+import { sanitizeYoutubeTags } from "./publish.js";
+import { extractJson, lengthOf, withLanguage } from "./script.js";
+import type { Language, Script, SeoPack, VideoJob } from "./types.js";
+
+/**
+ * The publishing pack written after the render (automatically once YouTube
+ * or Facebook is connected, or on the CEO's button): title variants with
+ * over-the-top wording flagged, description, three key points, hashtags,
+ * keywords, the thumbnail text and follow-up topics — plus a checklist of
+ * what the video is made from, so the CEO sees the rights side before
+ * pressing "Đăng".
+ */
+
+export type SeoDraft = Omit<SeoPack, "checks" | "by" | "at">;
+/** What a regeneration rewrites: everything, or one part kept apart from the CEO's edits to the rest. */
+export type SeoPart = "all" | "titles" | "points" | "followups";
+
+export function seoPrompt(job: VideoJob, script: Script, platforms: string[]): string {
+  return withLanguage(job, `SEO: You write the publishing pack of a finished Vietnamese explainer video for ${platforms.join(" and ")}. The channel's credibility matters more than one click.
+Topic: ${job.topic || script.title}
+Video: ${lengthOf(job)}
+${job.audience ? `Audience: ${AUDIENCE[job.audience].rule}\n` : ""}--- Script ---
+Working title: ${script.title}
+Working description: ${script.description}
+${script.scenes.map((s, i) => `${i + 1}. ${s.lines.map((l) => l.text).join(" ")}`).join("\n")}
+
+Write in natural Vietnamese (with diacritics), honest to what the video actually says:
+- titles: exactly 3 variants, each at most 70 characters, the main search phrase near the start: (1) a curiosity hook — a real question or surprising fact from the video, (2) a concrete number or result from the video, (3) plain and descriptive. Controlled hooks only: no ALL CAPS, at most one "?" or "!", no "SỐC", "kinh hoàng", "không thể tin nổi", "sự thật bị che giấu", no promise the video does not keep.
+- description: 2 short paragraphs (the first 2 lines alone must make someone click: repeat the search phrase naturally). No links, no hashtags, no bullet list inside it, at most 1200 characters.
+- keyPoints: exactly 3 key takeaways of the video, each one sentence of at most 18 words, concrete (numbers and names from the script), in the order the video gives them.
+- followUps: 3–5 next video topics that follow from this one (a deeper "why", a related phenomenon, a common follow-up question), each phrased as a short video topic of at most 12 words; none may repeat this video.
+- hashtags: 3–6, each "#" + words joined without spaces (e.g. "#KhoaHoc"), the most specific first.
+- tags: 8–15 YouTube keywords, lowercase Vietnamese, from specific to broad.
+- thumbnailText: 2–5 words that make the picture intriguing; not a title again.
+- Never name a brand, a celebrity, a film or a song unless the script itself is about it; no claims the script does not make.
+Answer with exactly one \`\`\`json block:
+{"titles": ["...", "...", "..."], "description": "...", "keyPoints": ["...", "...", "..."], "followUps": ["..."], "hashtags": ["#..."], "tags": ["..."], "thumbnailText": "..."}`);
+}
+
+const str = (v: unknown) => (typeof v === "string" ? v.trim() : "");
+const cleanYt = (s: string) => s.replace(/[<>]/g, "").trim();
+const list = (v: unknown, max: number, len: number) =>
+  (Array.isArray(v) ? v : [])
+    .map(str)
+    .filter(Boolean)
+    .map((x) => x.slice(0, len))
+    .slice(0, max);
+
+/** Words that cost an explainer channel its credibility. */
+const BAIT = ["sốc", "kinh hoàng", "không thể tin", "chấn động", "sự thật bị che giấu", "bí mật động trời", "ai cũng phải", "100% sự thật", "rùng mình", "cực sốc", "shocking", "you won't believe", "mind-blowing", "insane", "the truth they", "jaw-dropping", "gone wrong"];
+
+/** What is over the top in a title, in Vietnamese; empty = fine. */
+export function clickbaitIssues(title: string): string[] {
+  const issues: string[] = [];
+  const lower = title.toLowerCase();
+  const bait = BAIT.filter((w) => lower.includes(w));
+  if (bait.length) issues.push(`từ giật gân: ${bait.join(", ")}`);
+  // Ignore short 2–4 letter acronyms (NASA, GPS, DNA) unless 3+ ALL CAPS words appear.
+  const allCaps = title.split(/\s+/).filter((w) => w.length > 2 && /\p{Lu}/u.test(w) && w === w.toUpperCase() && /\p{L}/u.test(w));
+  const longCaps = allCaps.filter((w) => w.replace(/[^\p{L}]/gu, "").length >= 5);
+  if (longCaps.length > 1 || allCaps.length > 2) issues.push("viết hoa toàn bộ");
+  if ((title.match(/[!?]/g) ?? []).length > 1) issues.push("nhiều dấu ! hoặc ?");
+  if (/\p{Extended_Pictographic}/u.test(title)) issues.push("có emoji");
+  if (title.length > 70) issues.push(`dài ${title.length} ký tự (nên ≤ 70)`);
+  return issues;
+}
+
+export function parseSeo(text: string): SeoDraft {
+  const o = extractJson(text) as any;
+  const titles = list(o?.titles, 3, 100).map(cleanYt).filter(Boolean);
+  if (!titles.length && str(o?.title)) titles.push(cleanYt(str(o.title)).slice(0, 100));
+  if (!titles.length) throw new Error('missing "titles"');
+  const description = cleanYt(str(o?.description)).slice(0, 4500);
+  if (!description) throw new Error('missing "description"');
+  const titleOptions = titles.map((t) => ({ title: t, issues: clickbaitIssues(t) }));
+  const hashtags = list(o?.hashtags, 8, 40)
+    .map((h) => h.replace(/\s+/g, "").replace(/[<>]/g, ""))
+    .filter(Boolean)
+    .map((h) => (h.startsWith("#") ? h : `#${h}`));
+  const tags = sanitizeYoutubeTags(list(o?.tags, 30, 60));
+  return {
+    // The first variant without issues is the default; the CEO can pick another.
+    title: (titleOptions.find((t) => !t.issues.length) ?? titleOptions[0]).title,
+    titleOptions,
+    description,
+    keyPoints: list(o?.keyPoints, 3, 200).map(cleanYt),
+    followUps: list(o?.followUps, 5, 120),
+    hashtags,
+    tags,
+    thumbnailText: str(o?.thumbnailText).slice(0, 60),
+  };
+}
+
+export function mockSeo(script: Script, lang: Language = "vi"): SeoDraft {
+  return {
+    title: cleanYt(script.title),
+    titleOptions: [{ title: cleanYt(script.title), issues: clickbaitIssues(script.title) }],
+    description: cleanYt(script.description),
+    keyPoints: [],
+    followUps: [],
+    hashtags: lang === "en" ? ["#Explainer", "#Science"] : ["#GiaiThich", "#KienThuc"],
+    tags: sanitizeYoutubeTags(script.tags),
+    thumbnailText: script.thumbnailText,
+  };
+}
+
+/** A regenerated part merged into the pack; the parts not asked for keep the CEO's edits. */
+export function mergeSeo(old: SeoDraft, fresh: SeoDraft, part: SeoPart): SeoDraft {
+  if (part === "all") return fresh;
+  if (part === "titles") return { ...old, title: fresh.title, titleOptions: fresh.titleOptions };
+  if (part === "points") return { ...old, keyPoints: fresh.keyPoints };
+  return { ...old, followUps: fresh.followUps };
+}
+
+/** What each part of the video is made from, and whether it is safe to publish as is. */
+export function rightsChecks(
+  job: VideoJob & { engine?: string; voice?: string },
+  ctx: {
+    clonedVoices: string[];
+    voicesUsed: string[];
+    music?: { source: "acestep" | "openverse" | "folder"; title?: string; creator?: string; license: string; url?: string };
+    sfxCount?: number;
+  },
+): { ok: boolean; text: string }[] {
+  const checks: { ok: boolean; text: string }[] = [];
+  if (job.engine === "lumreels") checks.push({ ok: true, text: "Hình: LumReels tự dựng bằng code (không dùng ảnh của người khác)." });
+  else if (job.engine === "styled") checks.push({ ok: true, text: "Hình: Claude dựng cả phim bằng code (không dùng ảnh của người khác)." });
+  else checks.push({ ok: true, text: "Hình: Gemini (gói Google AI, có watermark SynthID) hoặc Muse vẽ mới theo yêu cầu, không chữ, không logo." });
+  const cloned = ctx.voicesUsed.filter((v) => ctx.clonedVoices.includes(v));
+  checks.push(
+    cloned.length
+      ? { ok: false, text: `Giọng nhái: ${cloned.join(", ")}. Chỉ đăng nếu chủ giọng đã đồng ý.` }
+      : job.language === "en"
+        ? { ok: true, text: "Giọng: giọng tiếng Anh có sẵn của Kokoro-82M (Apache-2.0)." }
+        : { ok: true, text: "Giọng: giọng có sẵn của VieNeu-TTS (Apache-2.0)." },
+  );
+  checks.push(
+    job.engine === "lumreels"
+      ? { ok: false, text: "Âm nhạc: LumReels có thể chèn nhạc nền và hiệu ứng âm thanh. Nghe lại và kiểm tra nguồn nhạc trước khi đăng." }
+      : ctx.music
+        ? musicCheck(ctx.music)
+        : { ok: true, text: "Âm nhạc: không dùng nhạc nền; tiếng chuyển cảnh do hệ thống tự tạo (không có nguy cơ Content ID)." },
+  );
+  if (ctx.sfxCount) checks.push({ ok: true, text: `Tiếng động (${ctx.sfxCount}): tự tổng hợp hoặc Openverse CC0 (đã lưu file .license.txt trong data/video/sfx/).` });
+  if (job.sources) checks.push({ ok: true, text: "Nội dung: dựa trên tài liệu tham khảo bạn đưa — nên ghi nguồn trong mô tả nếu lấy số liệu từ đó." });
+  checks.push({ ok: true, text: "YouTube: tự khai báo nội dung tạo bằng AI (containsSyntheticMedia)." });
+  return checks;
+}
+
+type MusicCredit = NonNullable<Parameters<typeof rightsChecks>[1]["music"]>;
+
+function formatLicense(license: string, lang: Language): string {
+  const trimmed = license.trim();
+  if (/^cc0\s*\(/i.test(trimmed)) return lang === "en" ? "CC0 (Public Domain)" : "CC0 (miền công cộng)";
+  return trimmed;
+}
+
+function musicCheck(m: MusicCredit): { ok: boolean; text: string } {
+  if (m.source === "acestep") return { ok: true, text: "Nhạc nền: AI sáng tác riêng cho video này (ACE-Step 1.5, MIT) — không lấy từ bài có sẵn. Tiếng chuyển cảnh do hệ thống tự tạo." };
+  if (m.source === "openverse") return { ok: true, text: `Nhạc nền: "${m.title ?? "không tên"}"${m.creator ? ` — ${m.creator}` : ""}, ${formatLicense(m.license, "vi")}${m.url ? ` (${m.url})` : ""}. Đã ghi nguồn cuối mô tả.` };
+  return m.license
+    ? { ok: true, text: `Nhạc nền: ${m.title} — giấy phép: ${m.license}. Tiếng chuyển cảnh do hệ thống tự tạo.` }
+    : { ok: false, text: `Nhạc nền: ${m.title} — chưa có file giấy phép (${m.title}.license.txt). Chỉ đăng nếu bạn chắc chắn có quyền dùng bài này.` };
+}
+
+/** A courtesy credit line for music someone else made (CC0 needs none, but it is fair to give). */
+export const musicCreditLine = (m?: MusicCredit, lang: Language = "vi") =>
+  m?.source === "openverse"
+    ? `${lang === "en" ? "Music" : "Nhạc nền"}: "${m.title ?? (lang === "en" ? "untitled" : "không tên")}"${m.creator ? ` — ${m.creator}` : ""} (${formatLicense(m.license, lang)}${m.url ? `, ${m.url}` : ""})`
+    : "";
+
+/** The three key points as a block for a description or a post. */
+export const keyPointsBlock = (points: string[] = [], lang: Language = "vi") => (points.length ? `${lang === "en" ? "Key points" : "Ý chính"}:\n${points.map((p) => `• ${p}`).join("\n")}` : "");
+
+/** Title, description and keywords to upload: the SEO pack when there is one, else the script's own. */
+export function publishText(script: Script, seo?: SeoPack, music?: MusicCredit, lang: Language = "vi"): Script {
+  const credit = musicCreditLine(music, lang);
+  if (!seo) {
+    const base = cleanYt(script.description);
+    const full = credit ? `${base}\n\n${credit}` : base;
+    return { ...script, title: cleanYt(script.title).slice(0, 100), description: full.slice(0, 5000), tags: sanitizeYoutubeTags(script.tags) };
+  }
+  const tail = [keyPointsBlock(seo.keyPoints, lang), credit, seo.hashtags.join(" ")].filter(Boolean).map(cleanYt);
+  const tailText = tail.join("\n\n");
+  // Keep total description within YouTube's 5,000-char hard limit without clipping credits or hashtags.
+  const room = Math.max(0, 5000 - (tailText ? tailText.length + 2 : 0));
+  const body = cleanYt(seo.description).slice(0, room);
+  const description = [body, ...tail].filter(Boolean).join("\n\n").slice(0, 5000);
+  return {
+    ...script,
+    title: cleanYt(seo.title).slice(0, 100),
+    description,
+    tags: sanitizeYoutubeTags(seo.tags.length ? seo.tags : script.tags),
+  };
+}

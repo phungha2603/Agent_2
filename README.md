@@ -1,5 +1,7 @@
 # AI Company — orchestrator
 
+> Working on the code, or an AI agent exploring it? Start with **[AGENTS.md](AGENTS.md)** (project map, commands, conventions) and the detailed notes in **[docs/](docs/)**. This README is the user-facing setup and usage guide.
+
 A small "company" of AI agents with fixed roles and mandatory cross-checks.
 No agent can mark its own work "done" — the next role always has to sign
 off, and nothing ships until real verification commands (build/tests) have
@@ -101,6 +103,12 @@ in `.env` as you wire each one up, with these keys:
   next key in the pool (so concurrent calls spread across accounts instead
   of piling onto one), and on a 429 it also fails over to the next key
   immediately within that same call (no backoff wait) before giving up.
+  The API keys serve only the light model (`GEMINI_MODEL`: summaries,
+  and reviews that carry images). The strong model (`GEMINI_MODEL_STRONG`,
+  e.g. `gemini-4-neon-medium`) runs through Antigravity (`agy`) on a Google
+  AI Pro account and handles idea briefs, architecture review and the code
+  review of tasks without images; `GEMINI_MODEL_PLAN_REVIEW` (e.g.
+  `gemini-4-neon-high`) sets a higher thinking level for the plan review only.
 - **Claude** — two ways to run it, no code change needed:
   - `CLAUDE_PROVIDER=api` + `ANTHROPIC_API_KEY` — calls `api.anthropic.com`
     directly, billed per token via the Claude Console (separate from any
@@ -192,7 +200,7 @@ logged and the pipeline continues with a text-only review rather than
 blocking. Needs `npm install` (pulls in `playwright`) and, once,
 `npx playwright install chromium` on this machine.
 
-## Dashboard (the company: 10 staff, 3 tiers, one scheduler)
+## Dashboard (the company: 16 staff, 5 teams, 3 tiers, one scheduler)
 
 > Running it on a real server with a domain: see **[DEPLOY.md](DEPLOY.md)**.
 > The dashboard listens on `127.0.0.1` by default and refuses to listen
@@ -202,15 +210,24 @@ blocking. Needs `npm install` (pulls in `playwright`) and, once,
 ```bash
 npm run dashboard
 ```
-then open http://localhost:4000. Ten fixed staff slots, ranked into 3 tiers
-(`src/dashboard/slots.ts`):
+then open http://localhost:4000. Sixteen fixed staff slots, grouped into 5
+teams and ranked into 3 tiers (defined in `src/org/roles.ts`, mirrored by
+`src/dashboard/slots.ts`):
 
 - **Tier 1 — Sếp (1 slot):** AG-01 AI Product Lead — plans the work.
-- **Tier 2 — Trưởng nhóm (3 slots):** AG-02 Market Researcher, AG-05
-  Backend Architect, AG-08 QA & Security — each owns an epic and its
-  integration/acceptance task.
-- **Tier 3 — Nhân viên (6 slots):** AG-03, AG-04, AG-06, AG-07, AG-09, AG-10
-  — own the subtasks.
+- **Tier 2 — Trưởng nhóm (4 slots):** AG-05 AI Tech Lead (Kỹ thuật),
+  AG-11 AI Data Lead (Dữ liệu & AI), AG-08 AI QA Lead (Chất lượng & Phát hành),
+  AG-12 AI Product Manager (Sản phẩm & Tăng trưởng) — each owns the epics of
+  its team.
+- **Tier 3 — Nhân viên (11 slots):** AG-13 Backend, AG-14 iOS/Mobile,
+  AG-06 Frontend/3D UI (Kỹ thuật); AG-03 Data Engineer, AG-04 Data Scientist
+  (Dữ liệu & AI); AG-15 Security, AG-07 Automation Ops, AG-10 Release Manager
+  (Chất lượng & Phát hành); AG-16 UX/UI, AG-02 Market Researcher, AG-09
+  Content & SEO (Sản phẩm & Tăng trưởng) — own the subtasks.
+
+Each slot has a playbook in `playbooks/AG-xx.md` that is appended to the
+prompt of every task it owns. IDs AG-01…10 are the original ones and never
+change; AG-11…16 were added later.
 
 Every task, whoever owns it, runs through the same pipeline as the CLI.
 The dashboard runs on `src/orchestrator/scheduler.ts` (`Company`).
@@ -336,14 +353,11 @@ The dashboard runs on `src/orchestrator/scheduler.ts` (`Company`).
 ### Visibility
 
 - **Telemetry bar**: company completion %, running / waiting / waiting for
-  you / errors / done, run time, tokens (hover for the per-engine split) and
-  cost. The Claude CLI reports an API-equivalent cost per call; Gemini and
-  the Claude API are only priced if you set `*_PRICE_*_PER_MTOK`; Muse
-  reports nothing, so its tokens are estimated from text length (marked *).
+  you / errors / done and run time. Tokens and cost are not counted.
 - **Cards** show a distinct state (Idle (Ready), Waiting on AG-xx, Running,
   Needs Review, Blocked, Done, Paused), who assigned the task and which
   slots it takes input from / hands off to, the current task plus how many
-  are queued behind it, and the last run's duration, wait and tokens.
+  are queued behind it, and the last run's duration and wait.
   Hovering a card (or any AG-xx mention) draws its input/output arrows and
   dims everyone else; "↔ Đường nối" shows every handoff arrow at once.
 - **Click a card** (or a plan subtask, a flow card, a timeline bar) to open
@@ -363,12 +377,12 @@ The dashboard runs on `src/orchestrator/scheduler.ts` (`Company`).
   the critical path — the dependency chain that determined the finish
   time — outlined; group by person or by role lane, color by status — Chạy,
   Chờ duyệt, Lỗi, Dừng, Xong — or by phase, zoom to the last 15 min / 1 h,
-  filter by status and by AG-xx, hover for duration/tokens/engines, click
+  filter by status and by AG-xx, hover for duration/engines, click
   to open the task), and *Sản phẩm* (every brief, guide, file and log the
   team produced: preview, download, or forward to another staff member as
   input material). Filters: Đang chạy, Cần duyệt / Lỗi, Đã xong.
 
-### Token usage
+### Keeping token spend down
 
 - **Claude CLI runs lean by default** (`CLAUDE_CLI_TOOLS`): built-in tools, MCP
   servers and skills are switched off, because every default `claude -p` call
@@ -377,8 +391,6 @@ The dashboard runs on `src/orchestrator/scheduler.ts` (`Company`).
   Allow `Read,Grep,Glob` if you want Claude to open project files itself, or
   `default` for the old behaviour. An older CLI that rejects the flags falls
   back to the full CLI automatically.
-- **`npm run usage`** reads `data/calls` and prints where tokens went: per
-  stage, per engine, the costliest tasks and the biggest single calls.
 - Loop caps that bound spend: `MAX_ARCHITECTURE_ROUNDS`, `PLAN_MAX_REVIEW_ROUNDS`,
   `MAX_IMPLEMENTATION_ATTEMPTS`, `MAX_REVIEW_REJECTIONS`, `MAX_AUTO_RECOVERIES`.
 
@@ -389,7 +401,7 @@ Each stage sends its agent only what that stage acts on
 logs on a first pass, the engineer gets the spec, criteria and handoffs
 (plus its previous attempt only on a fix round), reviewers get the code
 and only the tail of the verification log, where failures are. Each
-task's context was already isolated from the other nine staff's work —
+task's context was already isolated from the other fifteen staff's work —
 the pruning cuts what accumulates within a task over many rounds.
 
 ### Live updates

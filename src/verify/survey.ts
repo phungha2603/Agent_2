@@ -1,9 +1,11 @@
 import { readdir, readFile, stat } from "node:fs/promises";
 import path from "node:path";
-import { checkFileContent } from "./fileChecks.js";
+import { checkFileContent, mapLimited } from "./fileChecks.js";
 
 const SKIP_DIRS = new Set([".git", ".build", ".swiftpm", ".venv", "node_modules", "DerivedData", "build", "dist", "__pycache__", "xcuserdata"]);
-const CHECKED = /\.(py|sh|bash|js|mjs|cjs|swift|json|ya?ml|pbxproj|plist|resolved)$/i;
+const CHECKED = /\.(py|sh|bash|js|mjs|cjs|jsx|ts|tsx|go|swift|json|ya?ml|pbxproj|plist|resolved)$/i;
+const isPythonTestFile = (f: string) => /(^|\/)test_[^/]*\.py$/.test(f) || /_test\.py$/.test(f);
+const isJsTestFile = (f: string) => /\.(?:test|spec)\.[cm]?[jt]sx?$/.test(f);
 const MAX_FILES = 400;
 const MAX_LISTED = 150;
 const MAX_BYTES = 512 * 1024;
@@ -54,14 +56,27 @@ export async function surveyProject(dir: string): Promise<ProjectSurvey | undefi
   if (!files.length) return undefined;
   const broken: ProjectSurvey["broken"] = [];
   const emptyTests: string[] = [];
-  for (const f of files.filter((p) => CHECKED.test(p))) {
+  const checked = await mapLimited(files.filter((p) => CHECKED.test(p)), async (f) => {
     const abs = path.join(dir, f);
-    if ((await stat(abs)).size > MAX_BYTES) continue;
-    const content = await readFile(abs, "utf8");
-    const problems = await checkFileContent(f, content);
+    try {
+      if ((await stat(abs)).size > MAX_BYTES) return undefined;
+      const content = await readFile(abs, "utf8");
+      // In place: no copy to a temp folder, and `node --check` sees the project's own package.json.
+      return { f, content, problems: await checkFileContent(f, content, abs) };
+    } catch {
+      return undefined; // a broken symlink or a file that vanished is not a finding
+    }
+  });
+  for (const item of checked) {
+    if (!item) continue;
+    const { f, content, problems } = item;
     if (problems.length) broken.push({ path: f, problems: problems.map((p) => p.split("\n")[0].slice(0, 200)) });
     if (/\.swift$/.test(f) && /:\s*XCTestCase\b/.test(content) && !/\bfunc\s+test\w*\s*\(/.test(content)) emptyTests.push(f);
-    if (/(^|\/)test_[^/]*\.py$/.test(f) && !/^\s*def\s+test_/m.test(content)) emptyTests.push(f);
+    // Swift Testing marks tests with @Test, not a test-prefixed name.
+    if (/\.swift$/.test(f) && /^\s*import\s+Testing\b/m.test(content) && !/@Test\b/.test(content)) emptyTests.push(f);
+    if (isPythonTestFile(f) && !/^\s*(?:async\s+)?def\s+test_?/m.test(content)) emptyTests.push(f);
+    if (isJsTestFile(f) && !/\b(?:it|test)(?:\.\w+)?\s*\(/.test(content)) emptyTests.push(f);
+    if (/_test\.go$/.test(f) && !/^func\s+Test\w*\s*\(/m.test(content)) emptyTests.push(f);
   }
   return { files, broken, emptyTests, truncated: files.length >= MAX_FILES };
 }

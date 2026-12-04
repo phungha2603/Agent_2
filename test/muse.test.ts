@@ -113,7 +113,7 @@ describe("createMuseAgent", () => {
   });
 
   it("starts each account's server with its own profile and without the HTTP shim, so pooled servers don't fight over port 8787", async () => {
-    callToolMock.mockResolvedValue({ content: [{ type: "text", text: "ok" }] });
+    callToolMock.mockResolvedValue({ content: [{ type: "text", text: JSON.stringify({ reply: "ok", replyFormat: "markdown-copy" }) }] });
     await createMuseAgent({ serverPath: "/fake/server.mjs", profileDir: "/p2" }).send("hi", { title: "t" } as TaskContext);
     const env = (vi.mocked(StdioClientTransport).mock.calls[0][0] as any).env;
     expect(env).toMatchObject({ MUSE_SHIM_PORT: "0", MUSE_PROFILE_DIR: "/p2" });
@@ -122,7 +122,7 @@ describe("createMuseAgent", () => {
   it("reconnects with a fresh client after the connection dies mid-session, instead of reusing the dead one forever", async () => {
     callToolMock
       .mockRejectedValueOnce(new Error("MCP error -32000: Connection closed"))
-      .mockResolvedValueOnce({ content: [{ type: "text", text: "ok reply" }] });
+      .mockResolvedValueOnce({ content: [{ type: "text", text: JSON.stringify({ reply: "ok reply", replyFormat: "markdown-copy" }) }] });
 
     const agent = createMuseAgent({ serverPath: "/fake/server.mjs" });
 
@@ -142,7 +142,7 @@ describe("createMuseAgent", () => {
     closeMock.mockImplementationOnce(() => new Promise<void>((resolve) => (resolveClose = resolve)));
     callToolMock
       .mockRejectedValueOnce(new Error("MCP error -32000: Connection closed"))
-      .mockResolvedValueOnce({ content: [{ type: "text", text: "ok reply" }] });
+      .mockResolvedValueOnce({ content: [{ type: "text", text: JSON.stringify({ reply: "ok reply", replyFormat: "markdown-copy" }) }] });
 
     const agent = createMuseAgent({ serverPath: "/fake/server.mjs" });
     await expect(agent.send("hi", { title: "t" } as TaskContext)).rejects.toThrow("Connection closed");
@@ -166,12 +166,43 @@ describe("createMuseAgent", () => {
   });
 
   it("keeps reusing the same client across calls when nothing ever fails", async () => {
-    callToolMock.mockResolvedValue({ content: [{ type: "text", text: "ok" }] });
+    callToolMock.mockResolvedValue({ content: [{ type: "text", text: JSON.stringify({ reply: "ok", replyFormat: "markdown-copy" }) }] });
     const agent = createMuseAgent({ serverPath: "/fake/server.mjs" });
 
     await agent.send("one", { title: "t" } as TaskContext);
     await agent.send("two", { title: "t" } as TaskContext);
 
     expect(Client).toHaveBeenCalledTimes(1); // no reason to reconnect when nothing broke
+  });
+});
+
+describe("createMusePoolAgent video blocks", () => {
+  it("never hangs when concurrent clip requests are all told 'no video'", async () => {
+    const { MuseVideoBlocked } = await import("../src/agents/muse.js");
+    const blocked = (): any => ({
+      role: "muse",
+      async send() { return { role: "muse", content: "x" }; },
+      async media() {
+        await sleep(10);
+        throw new MuseVideoBlocked("no video in your region");
+      },
+    });
+    const pool = createMusePoolAgent([blocked(), blocked()], { warn: () => {} });
+    const asks = [1, 2, 3].map(() => pool.media!("clip", { want: "video", dir: "/tmp" } as any));
+    const outcome = await Promise.race([Promise.allSettled(asks), sleep(3000).then(() => "hung" as const)]);
+    expect(outcome).not.toBe("hung");
+    expect((outcome as PromiseSettledResult<unknown>[]).every((r) => r.status === "rejected")).toBe(true);
+  });
+
+  it("keeps a logged-out account excluded for requests that can use others", async () => {
+    const acc = (name: string, loggedIn: boolean): any => ({
+      role: "muse",
+      label: name,
+      identity: async () => ({ loggedIn, viewerId: name }),
+      async send() { return { role: "muse", content: name }; },
+    });
+    const pool = createMusePoolAgent([acc("out", false), acc("in", true)], { warn: () => {} });
+    expect((await pool.send("a", {} as TaskContext)).content).toBe("in");
+    expect((await pool.send("b", {} as TaskContext)).content).toBe("in");
   });
 });

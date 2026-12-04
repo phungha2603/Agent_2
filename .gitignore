@@ -6,3 +6,15 @@ data/visual/*.png
 data/dashboard.json
 data/workspaces/
 data/video/
+.DS_Store
+
+# Local design tools (reinstall: see CLAUDE.md)
+.claude/settings.local.json
+.claude/skills/impeccable/
+.claude/agents/
+.impeccable/
+data/antigravity/
+data/gemini-web/
+
+# Archify work folders (candidates and receipts); the published diagrams live in src/dashboard/public/flow-diagrams/
+.archify/

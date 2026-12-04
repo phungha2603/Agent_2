@@ -1,0 +1,426 @@
+{
+  "schema_version": 2,
+  "diagram_type": "workflow",
+  "meta": {
+    "title": "Công ty AI: từ mục tiêu đến task hoàn thành",
+    "locale": "vi",
+    "quality_profile": "showcase",
+    "output": ".archify/workflow-cong-ty-ai-20261201-150056/cong-ty-ai.html",
+    "feedback_links": false,
+    "repository": {
+      "url": "https://github.com/phungha2603/Agent_2.git",
+      "provider": "github",
+      "link_mode": "local-only",
+      "revision": "108ff31afe00d25b658517d6f7418cc38c7cb101"
+    },
+    "translations": {
+      "page.title": "{title}",
+      "legend.title": "Chú thích",
+      "viewer.outline.title": "Danh sách bước",
+      "viewer.motion.live": "Chạy",
+      "viewer.motion.still": "Dừng",
+      "viewer.motion.pause": "Dừng chuyển động",
+      "viewer.motion.resume": "Chạy chuyển động",
+      "viewer.export.button": "Xuất",
+      "viewer.export.menu": "Xuất",
+      "viewer.export.diagram": "Xuất sơ đồ",
+      "viewer.preset.classic": "Cổ điển",
+      "viewer.preset.classic.short": "Cổ điển",
+      "viewer.nav.zoomIn": "Phóng to",
+      "viewer.nav.zoomOut": "Thu nhỏ",
+      "viewer.theme.dark": "Tối",
+      "viewer.theme.light": "Sáng",
+      "diagram.description.workflow": "Sơ đồ luồng nghiệp vụ."
+    },
+    "legend": {
+      "entries": {
+        "external": {
+          "label": "CEO (bạn duyệt)"
+        },
+        "backend": {
+          "label": "Claude"
+        },
+        "cloud": {
+          "label": "Gemini"
+        },
+        "messagebus": {
+          "label": "Muse"
+        },
+        "security": {
+          "label": "Kiểm tra tự động"
+        },
+        "database": {
+          "label": "Hàng đợi / dữ liệu"
+        }
+      }
+    }
+  },
+  "lanes": [
+    {
+      "id": "ceo",
+      "label": "CEO"
+    },
+    {
+      "id": "gemini",
+      "label": "Gemini"
+    },
+    {
+      "id": "claude",
+      "label": "Claude"
+    },
+    {
+      "id": "muse",
+      "label": "Muse"
+    },
+    {
+      "id": "system",
+      "label": "Hệ thống"
+    }
+  ],
+  "phases": [
+    {
+      "id": "plan",
+      "label": "Lập kế hoạch",
+      "fromCol": 0,
+      "toCol": 1
+    },
+    {
+      "id": "design",
+      "label": "Ý tưởng + thiết kế",
+      "fromCol": 2,
+      "toCol": 3,
+      "variant": "emphasis"
+    },
+    {
+      "id": "build",
+      "label": "Viết code + kiểm tra",
+      "fromCol": 4,
+      "toCol": 4,
+      "variant": "dashed"
+    },
+    {
+      "id": "ship",
+      "label": "Review + chốt",
+      "fromCol": 5,
+      "toCol": 5
+    }
+  ],
+  "mainPath": [
+    "goal",
+    "plan",
+    "planReview",
+    "planOk",
+    "queue",
+    "idea",
+    "ideaOk",
+    "arch",
+    "archReview",
+    "code",
+    "verify",
+    "review",
+    "final",
+    "ship"
+  ],
+  "nodes": [
+    {
+      "id": "goal",
+      "lane": "ceo",
+      "col": 0,
+      "type": "external",
+      "label": "Đặt mục tiêu",
+      "sublabel": "mục tiêu cả công ty"
+    },
+    {
+      "id": "plan",
+      "lane": "claude",
+      "col": 0,
+      "type": "backend",
+      "label": "Lập kế hoạch",
+      "sublabel": "Goal → Epic → Subtask",
+      "sources": [
+        {
+          "path": "src/orchestrator/planner.ts",
+          "line": 245,
+          "label": "prompt PLAN"
+        }
+      ]
+    },
+    {
+      "id": "planReview",
+      "lane": "gemini",
+      "col": 1,
+      "type": "cloud",
+      "label": "Thẩm định kế hoạch",
+      "sublabel": "Neon high qua Antigravity",
+      "sources": [
+        {
+          "path": "src/orchestrator/planner.ts",
+          "line": 546,
+          "label": "tier strong"
+        }
+      ]
+    },
+    {
+      "id": "planOk",
+      "lane": "ceo",
+      "col": 1,
+      "type": "external",
+      "label": "Duyệt kế hoạch",
+      "sublabel": "tạo dự án + task"
+    },
+    {
+      "id": "queue",
+      "lane": "system",
+      "col": 1,
+      "type": "database",
+      "label": "Hàng đợi task",
+      "sublabel": "theo vị trí + khoá workspace"
+    },
+    {
+      "id": "idea",
+      "lane": "gemini",
+      "col": 2,
+      "type": "cloud",
+      "label": "Ý tưởng",
+      "sublabel": "Neon medium qua Antigravity",
+      "sources": [
+        {
+          "path": "src/orchestrator/pipeline.ts",
+          "line": 639,
+          "label": "ideation"
+        }
+      ]
+    },
+    {
+      "id": "ideaOk",
+      "lane": "ceo",
+      "col": 2,
+      "type": "external",
+      "label": "Duyệt ý tưởng",
+      "sublabel": "checkpoint_idea"
+    },
+    {
+      "id": "arch",
+      "lane": "claude",
+      "col": 3,
+      "type": "backend",
+      "label": "Thiết kế architecture",
+      "sublabel": "spec + FILES:",
+      "sources": [
+        {
+          "path": "src/orchestrator/pipeline.ts",
+          "line": 650,
+          "label": "architecture"
+        }
+      ]
+    },
+    {
+      "id": "archReview",
+      "lane": "gemini",
+      "col": 3,
+      "type": "cloud",
+      "label": "Thẩm định architecture",
+      "sublabel": "Neon medium qua Antigravity",
+      "sources": [
+        {
+          "path": "src/orchestrator/pipeline.ts",
+          "line": 723,
+          "label": "architecture_review"
+        }
+      ]
+    },
+    {
+      "id": "code",
+      "lane": "muse",
+      "col": 4,
+      "type": "messagebus",
+      "label": "Viết code",
+      "sublabel": "ghi hoặc xoá file trong FILES:",
+      "sources": [
+        {
+          "path": "src/orchestrator/pipeline.ts",
+          "line": 739,
+          "label": "implementation"
+        }
+      ]
+    },
+    {
+      "id": "verify",
+      "lane": "system",
+      "col": 4,
+      "type": "security",
+      "label": "Build, test, kiểm tra vai trò",
+      "sublabel": "trong bản sao workspace",
+      "sources": [
+        {
+          "path": "src/orchestrator/pipeline.ts",
+          "line": 745,
+          "label": "verification"
+        }
+      ]
+    },
+    {
+      "id": "review",
+      "lane": "gemini",
+      "col": 5,
+      "type": "cloud",
+      "label": "Review code",
+      "sublabel": "Neon medium; lỗi thì Claude thay",
+      "sources": [
+        {
+          "path": "src/orchestrator/pipeline.ts",
+          "line": 844,
+          "label": "review_gemini"
+        }
+      ]
+    },
+    {
+      "id": "final",
+      "lane": "claude",
+      "col": 5,
+      "type": "backend",
+      "label": "Chốt cuối",
+      "sublabel": "duyệt hoặc trả về",
+      "sources": [
+        {
+          "path": "src/orchestrator/pipeline.ts",
+          "line": 904,
+          "label": "review_claude"
+        }
+      ]
+    },
+    {
+      "id": "ship",
+      "lane": "ceo",
+      "col": 5,
+      "type": "external",
+      "label": "Duyệt cuối → done",
+      "sublabel": "checkpoint_final",
+      "sources": [
+        {
+          "path": "src/orchestrator/pipeline.ts",
+          "line": 925,
+          "label": "resolveCheckpoint"
+        }
+      ]
+    }
+  ],
+  "edges": [
+    {
+      "from": "goal",
+      "to": "plan",
+      "label": "mục tiêu",
+      "variant": "emphasis"
+    },
+    {
+      "from": "plan",
+      "to": "planReview",
+      "label": "kế hoạch",
+      "variant": "emphasis"
+    },
+    {
+      "from": "planReview",
+      "to": "planOk",
+      "label": "đạt",
+      "variant": "emphasis"
+    },
+    {
+      "from": "planOk",
+      "to": "queue",
+      "label": "tạo task",
+      "variant": "emphasis"
+    },
+    {
+      "from": "queue",
+      "to": "idea",
+      "label": "mỗi task",
+      "variant": "emphasis"
+    },
+    {
+      "from": "idea",
+      "to": "ideaOk",
+      "variant": "emphasis"
+    },
+    {
+      "from": "ideaOk",
+      "to": "arch",
+      "label": "duyệt",
+      "variant": "emphasis"
+    },
+    {
+      "from": "arch",
+      "to": "archReview",
+      "variant": "emphasis"
+    },
+    {
+      "from": "archReview",
+      "to": "arch",
+      "label": "chưa đạt",
+      "variant": "security",
+      "role": "return"
+    },
+    {
+      "from": "archReview",
+      "to": "code",
+      "label": "đạt",
+      "variant": "emphasis"
+    },
+    {
+      "from": "code",
+      "to": "verify",
+      "label": "ghi file",
+      "variant": "emphasis"
+    },
+    {
+      "from": "verify",
+      "to": "code",
+      "label": "lỗi: sửa lại",
+      "variant": "security",
+      "role": "error"
+    },
+    {
+      "from": "verify",
+      "to": "review",
+      "label": "qua",
+      "variant": "emphasis"
+    },
+    {
+      "from": "review",
+      "to": "final",
+      "variant": "emphasis"
+    },
+    {
+      "from": "final",
+      "to": "code",
+      "label": "trả về",
+      "variant": "security",
+      "role": "return"
+    },
+    {
+      "from": "final",
+      "to": "ship",
+      "label": "duyệt",
+      "variant": "emphasis"
+    }
+  ],
+  "cards": [
+    {
+      "dot": "amber",
+      "title": "Cổng của CEO",
+      "items": [
+        "Kế hoạch, ý tưởng và bản cuối chờ bạn duyệt; done chỉ đạt ở bước duyệt cuối",
+        "Trả về ở bước cuối = làm lại từ ý tưởng; trả về ở ý tưởng = Gemini viết lại",
+        "Kế hoạch có thể bật tự duyệt (autoApprove) và bỏ qua Claude khi Gemini duyệt task xanh"
+      ]
+    },
+    {
+      "dot": "cyan",
+      "title": "Model",
+      "items": [
+        "Gemini mạnh (Neon) qua Antigravity: ý tưởng, thẩm định architecture, review code (task không có ảnh) ở mức medium; thẩm định kế hoạch ở mức high",
+        "Gemini nhẹ (flash-lite, API free): nén ngữ cảnh cho Claude, review code có ảnh tham chiếu/screenshot",
+        "Sửa hoặc build hỏng quá số lần cho phép: task dừng, báo bạn; bấm Thử lại thì task hết vòng thẩm định architecture quay về thiết kế, task khác quay về viết code"
+      ]
+    }
+  ]
+}

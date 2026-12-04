@@ -1,0 +1,39 @@
+<!doctype html>
+<html lang="vi">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Auto Content SEO</title>
+  <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
+  <script>document.documentElement.dataset.theme = localStorage.getItem("dash-theme") || "dark";</script>
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Be+Vietnam+Pro:wght@400;500;600&family=JetBrains+Mono:wght@400;500&display=swap" />
+  <link rel="stylesheet" href="style.css" />
+</head>
+<body>
+  <header class="topbar">
+    <nav id="app-nav" class="app-nav" aria-label="Chuyển trang"></nav>
+    <div class="brand">
+      <div class="logo" aria-hidden="true"><span data-ico="file"></span></div>
+      <div class="brand-text">
+        <h1>Auto Content SEO</h1>
+        <p class="topbar-sub">Tạo bài theo tên miền và từ khoá bằng dự án Content SEO có sẵn, bật hoặc tắt bot Telegram</p>
+      </div>
+    </div>
+    <div class="controls">
+      <button id="theme-btn" class="btn btn-ghost btn-square" title="Đổi giao diện sáng / tối" aria-label="Đổi giao diện sáng / tối">◐</button>
+      <span id="conn" class="conn"></span>
+    </div>
+  </header>
+
+  <main>
+    <section id="view-seo" class="view"></section>
+  </main>
+
+  <div id="toast" class="toast" hidden></div>
+
+  <script src="common.js"></script>
+  <script src="seo.js"></script>
+</body>
+</html>

@@ -1,5 +1,5 @@
-import { HttpStatusError } from "./retry.js";
-import type { Usage } from "../types.js";
+import { HttpStatusError, parseGoogleRetryDelayMs } from "./retry.js";
+import type { TokenUsage } from "../types.js";
 
 /**
  * Incremental Server-Sent Events decoder: feed it raw text chunks as they
@@ -9,9 +9,17 @@ import type { Usage } from "../types.js";
  */
 export class SseDecoder {
   private buffer = "";
+  /** A "\r" ending a chunk may be half of "\r\n": held back until the next chunk shows which. */
+  private pendingCR = "";
 
   push(chunk: string): string[] {
-    this.buffer += chunk.replace(/\r\n?/g, "\n");
+    let text = this.pendingCR + chunk;
+    this.pendingCR = "";
+    if (text.endsWith("\r")) {
+      this.pendingCR = "\r";
+      text = text.slice(0, -1);
+    }
+    this.buffer += text.replace(/\r\n?/g, "\n");
     const events: string[] = [];
     let boundary: number;
     while ((boundary = this.buffer.indexOf("\n\n")) !== -1) {
@@ -30,6 +38,7 @@ export class SseDecoder {
   flush(): string[] {
     const rest = this.buffer;
     this.buffer = "";
+    this.pendingCR = "";
     return rest.trim() ? this.push(`${rest}\n\n`) : [];
   }
 }
@@ -52,43 +61,25 @@ export class LineDecoder {
   }
 }
 
-/** Token counts in a Gemini (stream or not) response, from usageMetadata, if present. */
-export function geminiUsageOf(data: any): Usage | undefined {
-  const m = data?.usageMetadata;
-  if (!m) return undefined;
-  return {
-    inputTokens: Number(m.promptTokenCount ?? 0),
-    outputTokens: Number(m.candidatesTokenCount ?? 0) + Number(m.thoughtsTokenCount ?? 0),
-  };
-}
-
-/** Anthropic usage blocks count cached input separately; it's still input. */
-export function anthropicInputTokens(u: any): number {
-  return Number(u?.input_tokens ?? 0) + Number(u?.cache_creation_input_tokens ?? 0) + Number(u?.cache_read_input_tokens ?? 0);
-}
-
-/** Usage carried by an Anthropic stream event: message_start has input, message_delta has output. */
-export function anthropicStreamUsage(payload: string): { inputTokens?: number; outputTokens?: number } {
-  const data = JSON.parse(payload);
-  if (data?.type === "message_start" && data.message?.usage) return { inputTokens: anthropicInputTokens(data.message.usage) };
-  if (data?.type === "message_delta" && data.usage?.output_tokens !== undefined) return { outputTokens: Number(data.usage.output_tokens) };
-  return {};
-}
-
 /** Text in one streamGenerateContent SSE payload (a partial GenerateContentResponse). */
 export function geminiChunkText(payload: string): string {
   const data = JSON.parse(payload);
   // Carry the error's own HTTP code, so a 503 "high demand" or a 429 inside
   // the stream is retried like one on the initial response — not treated as
   // final (which sent reviews straight to the Claude stand-in).
-  if (data?.error) throw new HttpStatusError(Number(data.error.code) || 0, `Gemini stream error: ${JSON.stringify(data.error)}`);
+  if (data?.error) throw new HttpStatusError(Number(data.error.code) || 0, `Gemini stream error: ${JSON.stringify(data.error)}`, parseGoogleRetryDelayMs(payload));
   return (data?.candidates?.[0]?.content?.parts ?? []).map((p: any) => (typeof p?.text === "string" ? p.text : "")).join("");
 }
 
 /** Text delta in one Anthropic Messages API stream event, or "" for events without text. */
 export function anthropicChunkText(payload: string): string {
   const data = JSON.parse(payload);
-  if (data?.type === "error") throw new Error(`Claude stream error: ${JSON.stringify(data.error)}`);
+  // Typed like an HTTP status so withRetry retries an overloaded or rate-limited stream the way it retries the initial response.
+  if (data?.type === "error") {
+    const kind = data.error?.type;
+    const status = kind === "overloaded_error" ? 529 : kind === "rate_limit_error" ? 429 : kind === "api_error" ? 500 : 0;
+    throw new HttpStatusError(status, `Claude stream error: ${JSON.stringify(data.error)}`);
+  }
   if (data?.type === "content_block_delta" && data.delta?.type === "text_delta") return data.delta.text ?? "";
   return "";
 }
@@ -100,11 +91,19 @@ export interface ClaudeCliEvent {
   tools?: string[];
   /** Text of a completed assistant turn — a fallback when there are no partial deltas. */
   assistantText?: string;
-  /** The final result line, with the usage and (API-equivalent) cost the CLI reports. */
-  result?: { text: string; isError: boolean; usage?: Usage; subtype?: string };
+  /** The final result line. */
+  result?: { text: string; isError: boolean; subtype?: string; usage?: TokenUsage };
 }
 
 /** One line of `claude -p --output-format stream-json --verbose [--include-partial-messages]`. */
+/** The `usage` block of a `claude -p` result (json or stream-json), or undefined when it has none. */
+export function usageOf(obj: any): TokenUsage | undefined {
+  const u = obj?.usage;
+  if (!u || typeof u !== "object") return undefined;
+  const n = (v: unknown) => (typeof v === "number" && Number.isFinite(v) ? v : 0);
+  return { input: n(u.input_tokens), output: n(u.output_tokens), cacheRead: n(u.cache_read_input_tokens), cacheWrite: n(u.cache_creation_input_tokens), turns: n(obj.num_turns) };
+}
+
 export function parseClaudeCliLine(line: string): ClaudeCliEvent {
   let obj: any;
   try {
@@ -125,14 +124,7 @@ export function parseClaudeCliLine(line: string): ClaudeCliEvent {
   }
   if (obj?.type === "result") {
     const isError = obj.is_error === true || (typeof obj.subtype === "string" && obj.subtype !== "success");
-    const usage: Usage | undefined = obj.usage
-      ? {
-          inputTokens: anthropicInputTokens(obj.usage),
-          outputTokens: Number(obj.usage.output_tokens ?? 0),
-          costUsd: typeof obj.total_cost_usd === "number" ? obj.total_cost_usd : undefined,
-        }
-      : undefined;
-    return { result: { text: typeof obj.result === "string" ? obj.result : "", isError, usage, subtype: typeof obj.subtype === "string" ? obj.subtype : undefined } };
+    return { result: { text: typeof obj.result === "string" ? obj.result : "", isError, subtype: typeof obj.subtype === "string" ? obj.subtype : undefined, usage: usageOf(obj) } };
   }
   return {};
 }

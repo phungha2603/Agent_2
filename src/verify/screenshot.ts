@@ -28,6 +28,13 @@ const MIME_TYPES: Record<string, string> = {
   ".gltf": "model/gltf+json",
   ".woff": "font/woff",
   ".woff2": "font/woff2",
+  ".webp": "image/webp",
+  ".ico": "image/x-icon",
+  ".ttf": "font/ttf",
+  ".otf": "font/otf",
+  ".avif": "image/avif",
+  ".mp4": "video/mp4",
+  ".txt": "text/plain",
 };
 
 /**
@@ -93,7 +100,12 @@ async function startStaticServer(rootDir: string): Promise<{ url: string; close:
 
   return {
     url: `http://127.0.0.1:${port}/`,
-    close: () => new Promise<void>((resolve) => server.close(() => resolve())),
+    // A browser that keeps its connection alive would hold server.close() open for ever.
+    close: () =>
+      new Promise<void>((resolve) => {
+        server.close(() => resolve());
+        server.closeAllConnections();
+      }),
   };
 }
 

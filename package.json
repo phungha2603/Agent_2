@@ -11,9 +11,10 @@
     "start": "tsx src/dashboard/server.ts",
     "muse:login": "tsx src/scripts/museLogin.ts",
     "muse:accounts": "tsx src/scripts/museAccounts.ts",
-    "usage": "tsx src/scripts/usage.ts",
+    "gemini-web:login": "tsx src/scripts/geminiWebLogin.ts",
     "test": "vitest run",
-    "video:youtube-auth": "tsx src/scripts/youtubeAuth.ts"
+    "video:youtube-auth": "tsx src/scripts/youtubeAuth.ts",
+    "telegram:setup": "tsx src/scripts/telegramSetup.ts"
   },
   "dependencies": {
     "@modelcontextprotocol/sdk": "^1.12.0",
@@ -32,6 +33,7 @@
     "@types/node": "^22.10.0",
     "@types/react": "^19.3.3",
     "@types/react-dom": "^19.3.0",
+    "jsdom": "^25.0.1",
     "tsx": "^4.19.2",
     "typescript": "^5.7.2",
     "vitest": "^2.1.8"

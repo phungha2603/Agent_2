@@ -36,6 +36,12 @@ describe("Claude CLI lean mode", () => {
     expect(args[args.indexOf("--mcp-config") + 1]).toBe('{"mcpServers":{}}');
   });
 
+  it("leaves the project's CLAUDE.md and settings out when asked", async () => {
+    const own = await argsOf(createClaudeCliAgent({ command: fakeClaude(), userSettingsOnly: true }));
+    expect(own[own.indexOf("--setting-sources") + 1]).toBe("user");
+    expect(await argsOf(createClaudeCliAgent({ command: fakeClaude() }))).not.toContain("--setting-sources");
+  });
+
   it("can allow just file reading, or restore the full CLI", async () => {
     const read = await argsOf(createClaudeCliAgent({ command: fakeClaude(), tools: "Read,Grep,Glob" }));
     expect(read[read.indexOf("--tools") + 1]).toBe("Read,Grep,Glob");
@@ -60,6 +66,45 @@ describe("Claude CLI lean mode", () => {
     expect(first).not.toContain("--tools");
     expect(first).toContain("--output-format"); // streaming still on
     expect(await argsOf(agent)).not.toContain("--tools"); // and it stays off, no repeated failing attempt
+  });
+});
+
+describe("Claude CLI fallbacks", () => {
+  it("keeps --setting-sources user when only --tools was rejected", async () => {
+    const agent = createClaudeCliAgent({ command: fakeClaude(true), userSettingsOnly: true });
+    const args = await argsOf(agent);
+    expect(args).not.toContain("--tools");
+    expect(args[args.indexOf("--setting-sources") + 1]).toBe("user");
+  });
+
+  it("kills the CLI's whole process group on Stop", async () => {
+    const dir = mkdtempSync(path.join(tmpdir(), "fake-claude-kill-"));
+    const pidFile = path.join(dir, "child.pid");
+    const file = path.join(dir, "claude");
+    writeFileSync(
+      file,
+      `#!/bin/sh
+sleep 30 &
+echo $! > ${pidFile}
+wait
+`,
+    );
+    chmodSync(file, 0o755);
+    const ac = new AbortController();
+    const agent = createClaudeCliAgent({ command: file });
+    const p = agent.send("x", { title: "t" }, { signal: ac.signal });
+    await new Promise((r) => setTimeout(r, 400));
+    ac.abort();
+    await expect(p).rejects.toMatchObject({ name: "AbortError" });
+    await new Promise((r) => setTimeout(r, 200));
+    const { readFileSync } = await import("node:fs");
+    let alive = true;
+    try {
+      process.kill(Number(readFileSync(pidFile, "utf8")), 0);
+    } catch {
+      alive = false;
+    }
+    expect(alive).toBe(false);
   });
 });
 

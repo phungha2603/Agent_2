@@ -151,6 +151,13 @@ describe("boss rebalance proposals", () => {
     expect(c.rebalanceSnapshot()).toBeNull();
   });
 
+  it("refuses a second proposal started while the first is still loading its snapshot", async () => {
+    const claude: Agent = { role: "claude", async send() { return { role: "claude", content: "{}" }; } };
+    const c = await setup(claude);
+    const results = await Promise.allSettled([c.proposeRebalance(), c.proposeRebalance()]);
+    expect(results.filter((r) => r.status === "rejected")).toHaveLength(1);
+  });
+
   it("answers without calling Claude when nothing is movable", async () => {
     let calls = 0;
     const claude: Agent = { role: "claude", async send() { calls++; return { role: "claude", content: "{}" }; } };

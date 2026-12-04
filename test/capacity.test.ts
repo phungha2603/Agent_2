@@ -126,4 +126,15 @@ describe("P8 — failure digest for the engineer", () => {
     expect(d).toMatch(/XCTAssertTrue failed/);
     expect(failureDigest("short log")).toBe("short log");
   });
+
+  it("always keeps the syntax and role check blocks at the end, and ignores a clean '0 errors' summary", () => {
+    const noise = Array.from({ length: 5000 }, (_, i) => `step ${i}: 0 errors, 0 failed, all fine ${"y".repeat(40)}`).join("\n");
+    const log = `$ npm test\n${noise}\nFAILED: Command failed with exit code 1\n\n== Syntax check of the files written this attempt: 1 FAILED ==\n- a.py: SyntaxError (line 3)\n\n== Role checks (AG-03): 1 FAILED ==\n- [secrets] key in b.py`;
+    const d = failureDigest(log);
+    expect(d).toContain("== Syntax check of the files written this attempt: 1 FAILED ==");
+    expect(d).toContain("- a.py: SyntaxError (line 3)");
+    expect(d).toContain("- [secrets] key in b.py");
+    expect(d).not.toContain("step 100:");
+    expect(d.length).toBeLessThan(7000);
+  });
 });

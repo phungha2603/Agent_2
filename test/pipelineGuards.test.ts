@@ -186,6 +186,16 @@ describe("files the engineer may write", () => {
     expect(specProblem("x".repeat(300), { requireLength: true })).toMatch(/FILES/);
   });
 
+  it("keeps a trailing * glob and rejects paths that climb out of an allowed pattern", () => {
+    expect(allowedFilesFrom("Guide\nFILES: src/**, scripts/*")).toEqual(["src/**", "scripts/*"]);
+    expect(allowedFilesFrom("**FILES: src/a.ts, src/b.ts**")).toEqual(["src/a.ts", "src/b.ts"]);
+    expect(fileAllowed("src/a/b.ts", ["src/**", "scripts/*"])).toBe(true);
+    expect(fileAllowed("scripts/build.sh", ["src/**", "scripts/*"])).toBe(true);
+    expect(fileAllowed("src/../package.json", ["src/**"])).toBe(false);
+    expect(fileAllowed("/etc/passwd", ["**"])).toBe(false);
+    expect(fileAllowed("./src/a.ts", ["src/**"])).toBe(true);
+  });
+
   it("matches * within one path segment and ** across segments", () => {
     expect(fileAllowed("scripts/test.sh", ["scripts/*.sh"])).toBe(true);
     expect(fileAllowed("scripts/sub/test.sh", ["scripts/*.sh"])).toBe(false);
@@ -239,5 +249,55 @@ describe("token budget for Claude", () => {
     task.stage = "review_claude";
     await advance(task, agents({ claude }), c);
     expect(calls.at(-1)!.opts?.tools).toBe("");
+  });
+});
+
+describe("architecture revision never loses the guide", () => {
+  const GUIDE = "Implementation guide.\n" + "- file.ts: does the thing, with the exact interface described here.\n".repeat(5) + "FILES: file.ts";
+  const revising = () => {
+    const task = createTask("Revise");
+    task.stage = "architecture";
+    task.context.architectureSpec = GUIDE;
+    task.context.reviewFeedback = ["Add error handling."];
+    return task;
+  };
+
+  it("a diff that does not apply is not written over the spec; Claude is asked for the complete guide", async () => {
+    const badDiff = "--- a\n+++ b\n@@ -1,2 +1,2 @@\n totally unrelated context\n-gone\n+new\n";
+    const NEW_GUIDE = GUIDE.replace("does the thing", "does the thing and handles errors");
+    const claude = replying("claude", badDiff, NEW_GUIDE);
+    const task = revising();
+    await advance(task, agents({ claude }), cfg());
+    expect(task.context.architectureSpec).toBe(NEW_GUIDE);
+    expect(allowedFilesFrom(task.context.architectureSpec)).toEqual(["file.ts"]);
+    expect(claude.calls[1].prompt).toMatch(/COMPLETE updated guide/);
+  });
+
+  it("a full-text revision that lost its FILES line is asked for again", async () => {
+    const noFiles = "Implementation guide.\n" + "- file.ts: does the thing, a long line so it passes the length check.\n".repeat(6);
+    const claude = replying("claude", noFiles, GUIDE);
+    const task = revising();
+    await advance(task, agents({ claude }), cfg());
+    expect(allowedFilesFrom(task.context.architectureSpec)).toEqual(["file.ts"]);
+  });
+});
+
+describe("Stop during a review", () => {
+  it("rethrows the abort instead of treating it as Gemini being down and calling Claude", async () => {
+    const ac = new AbortController();
+    const gemini: Agent = {
+      role: "gemini",
+      async send() {
+        ac.abort();
+        throw Object.assign(new Error("This operation was aborted"), { name: "AbortError" });
+      },
+    };
+    const claude = replying("claude", "should never be asked");
+    const task = createTask("Abort review");
+    task.stage = "review_gemini";
+    task.context.implementationFiles = ["a.ts"];
+    await expect(advance(task, agents({ gemini, claude }), cfg(), { signal: ac.signal })).rejects.toThrow(/abort/i);
+    expect(claude.calls).toHaveLength(0);
+    expect(task.alerts?.some((a) => a.kind === "gemini_down")).toBeFalsy();
   });
 });

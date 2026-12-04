@@ -222,6 +222,25 @@ describe("Company scheduler", () => {
   });
 });
 
+describe("recovery after a crash", () => {
+  it("queues the tasks of an approved plan that were saved but never reached the slots", async () => {
+    const { company: c, dir } = await setup();
+    const plan = await c.startPlan("goal", path.join(dir, "recover-project"));
+    await waitFor(async () => (await c.planSnapshot())?.status === "awaiting_approval");
+    await c.decidePlan(plan.id, true, undefined, { verifyCommands: ["true"] });
+    const before = (await allTasks(c)).length;
+    expect(before).toBeGreaterThan(0);
+    // The process died after the tasks were written and before the slots were updated.
+    await c.stop();
+    await (c as any).mutateState((st: any) => {
+      for (const id of Object.keys(st.slots)) st.slots[id] = [];
+    });
+    expect((await allTasks(c)).length).toBe(0);
+    await (c as any).recoverAfterCrash();
+    expect((await allTasks(c)).length).toBe(before);
+  });
+});
+
 describe("plan project settings", () => {
   it("runs every task of the plan in the plan's own directory with its own commands, and won't approve without commands", async () => {
     const { company: c, dir } = await setup();
@@ -240,6 +259,20 @@ describe("plan project settings", () => {
     const tasks = await allTasks(c);
     const detail = await c.taskDetail(tasks[0].id);
     expect(detail.task.projectConfig).toMatchObject({ verifyCwd: projectDir, verifyCommands: ["ls notes/*.md", "true"], handoffOn: "checkpoint_final" });
+  });
+
+  it("refuses dangerous project directories and lets the CEO edit or drop commands the planner gave a task", async () => {
+    const { company: c, dir } = await setup();
+    const os = await import("node:os");
+    for (const bad of ["/", os.homedir(), "/usr/local", process.cwd()]) {
+      await expect(c.startPlan("goal", bad)).rejects.toThrow(/không được dùng/);
+    }
+    const plan = await c.startPlan("goal", path.join(dir, "safe-project"));
+    await waitFor(async () => (await c.planSnapshot())?.status === "awaiting_approval");
+    await expect(c.updatePlanProject(plan.id, { dir: "/" })).rejects.toThrow(/không được dùng/);
+    const withOwn = await c.updatePlanProject(plan.id, { taskCommands: { "E1.S1": ["echo mine", " "], E1: [] } });
+    expect(withOwn.epics?.[0].subtasks[0].verifyCommands).toEqual(["echo mine"]);
+    expect(withOwn.epics?.[0].verifyCommands).toEqual([]);
   });
 
   it("warns when the project directory already holds other files", async () => {
@@ -269,6 +302,19 @@ describe("auto-approve and notifications", () => {
     const t = (await allTasks(c))[0];
     expect((await c.taskDetail(t.id)).task.trace?.some((e: any) => /Auto-approved/.test(e.text))).toBe(true);
     await waitFor(() => notes.includes("Kế hoạch hoàn tất"));
+  }, 30_000);
+
+  it("never auto-approves a task from a slot behind an approval gate", async () => {
+    const { company: c, dir } = await setup();
+    await c.setGate("AG-08", false); // AG-10 stays gated (default)
+    const plan = await c.startPlan("Ship it", path.join(dir, "gated"));
+    await waitFor(async () => (await c.planSnapshot())?.status === "awaiting_approval");
+    await c.decidePlan(plan.id, true, undefined, { autoApprove: true, handoffOn: "checkpoint_final" });
+    await waitFor(async () => (await allTasks(c)).some((x: any) => x.title.startsWith("E3.S3") && x.queueState === "waiting_you"), 20000);
+    const gated = (await allTasks(c)).find((x: any) => x.title.startsWith("E3.S3"));
+    expect(gated.gated).toBe(true);
+    expect(gated.queueState).toBe("waiting_you");
+    expect(gated.stage).toBe("checkpoint_final");
   }, 30_000);
 
   it("still waits for the CEO when a result has a red warning", async () => {
@@ -345,4 +391,98 @@ describe("a GitHub repository per project", () => {
     await c.decidePlan(plan.id, true, undefined, { handoffOn: "checkpoint_final" });
     expect(calls).toEqual([]);
   });
+});
+
+describe("review fixes", () => {
+  it("says the plan is finished when the CEO approves the last task by hand", async () => {
+    const notes: string[] = [];
+    const { company: c, dir } = await setup({ notify: (title) => notes.push(title) });
+    const plan = await c.startPlan("Ship it", path.join(dir, "manual"));
+    await waitFor(async () => (await c.planSnapshot())?.status === "awaiting_approval");
+    await c.decidePlan(plan.id, true, undefined, { handoffOn: "checkpoint_final" });
+    await waitFor(async () => {
+      const tasks = await allTasks(c);
+      for (const t of tasks) if (t.queueState === "waiting_you") await c.decide(t.id, "approve", undefined, { confirmWarnings: true });
+      return tasks.length === 9 && tasks.every((t: any) => t.queueState === "done");
+    }, 20000);
+    await waitFor(() => notes.includes("Kế hoạch hoàn tất"));
+    expect(notes.filter((n) => n === "Kế hoạch hoàn tất")).toHaveLength(1);
+  }, 30_000);
+
+  it("keeps the commands Claude's until the CEO really edits them, and lists a plan without tasks among the conversations", async () => {
+    const { company: c, dir } = await setup();
+    const plan = await c.startPlan("Ship it", path.join(dir, "reject"));
+    await waitFor(async () => (await c.planSnapshot())?.status === "awaiting_approval");
+    const conv = await c.conversation();
+    expect(conv.projects.map((p) => p.id)).toContain(plan.id);
+    // What the dashboard sends with a rejection: the commands box, unchanged.
+    const same = (await c.planSnapshot())!.project!.verifyCommands;
+    await c.decidePlan(plan.id, false, "again", { verifyCommands: same });
+    await waitFor(async () => (await c.planSnapshot())?.status === "awaiting_approval");
+    expect((await c.planSnapshot())!.project!.commandsByCeo).toBeUndefined();
+    await c.updatePlanProject(plan.id, { verifyCommands: ["true"] });
+    expect((await c.planSnapshot())!.project!.commandsByCeo).toBe(true);
+  });
+
+  it("gives a directive to a task outside the plan, and counts every finished task of a slot", async () => {
+    const { company: c, dir } = await setup();
+    await c.startPlan("Ship it", path.join(dir, "directive"));
+    await waitFor(async () => (await c.planSnapshot())?.status === "awaiting_approval");
+    await c.steer("AG-02", "Viết bằng tiếng Việt");
+    for (let i = 0; i < 7; i++) await c.runSlot("AG-02", `Việc ${i}`);
+    await waitFor(async () => {
+      const snap = await c.slotSnapshot("AG-02");
+      for (const t of snap.tasks) if (t.queueState === "waiting_you") await c.decide(t.id, "approve", undefined, { confirmWarnings: true });
+      return snap.counts.done === 7;
+    }, 20000);
+    const snap = await c.slotSnapshot("AG-02");
+    expect(snap.counts.total).toBe(7);
+    expect(snap.tasks).toHaveLength(5);
+    const detail = await c.taskDetail(snap.tasks[0].id);
+    expect(detail.slotDirectives.map((d) => d.stale)).toEqual([false]);
+    expect(detail.task.context.directives).toEqual(["Viết bằng tiếng Việt"]);
+  }, 30_000);
+
+  it("refuses a second approval while the first is still setting the project up", async () => {
+    const { company: c, dir } = await setup();
+    const plan = await c.startPlan("Ship it", path.join(dir, "twice"));
+    await waitFor(async () => (await c.planSnapshot())?.status === "awaiting_approval");
+    await c.pause();
+    const results = await Promise.allSettled([c.decidePlan(plan.id, true), c.decidePlan(plan.id, true)]);
+    expect(results.map((r) => r.status)).toEqual(["fulfilled", "rejected"]);
+    expect((results[1] as PromiseRejectedResult).reason.message).toMatch(/đang được duyệt/);
+    expect(await allTasks(c)).toHaveLength(9);
+  });
+
+  it("reset cancels a plan draft and a rebalance proposal in flight", async () => {
+    let started = 0;
+    let aborted = 0;
+    // A Claude that never answers: only an abort ends its calls.
+    const hanging: Agent = {
+      role: "claude",
+      send: (_prompt, _ctx, opts) =>
+        new Promise((_resolve, reject) => {
+          started++;
+          opts?.signal?.addEventListener("abort", () => {
+            aborted++;
+            reject(new Error("stopped"));
+          });
+        }),
+    };
+    const { company: c, dir } = await setup({ claude: hanging });
+    // Paused first, so the task stays queued (movable) and the boss really has something to rebalance.
+    await c.pause();
+    await c.runSlot("AG-02", "Something queued");
+    const plan = await c.startPlan("Ship it", path.join(dir, "reset"));
+    await c.proposeRebalance();
+    await waitFor(() => started >= 1);
+    await c.reset();
+    const internals = c as any;
+    // The draft may not have reached Claude yet (it surveys the machine first): then the call is refused before it starts.
+    await waitFor(() => internals.planController === null && internals.rebalanceController === null);
+    expect(aborted).toBe(started);
+    expect(c.rebalanceSnapshot()).toBeNull();
+    const { loadPlan } = await import("../src/store/planStore.js");
+    expect((await loadPlan(plan.id))?.status).toBe("discarded");
+  }, 30_000);
 });

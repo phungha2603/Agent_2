@@ -1,5 +1,8 @@
-import { readdir } from "node:fs/promises";
+import { lstat, readdir } from "node:fs/promises";
+import os from "node:os";
 import path from "node:path";
+import { UserError } from "../errors.js";
+import { isAbortError } from "../agents/abort.js";
 import type { Agent, ProjectConfig, SendOptions, TaskRecord } from "../types.js";
 import { sendReview, VERDICT_INSTRUCTION } from "../agents/verdict.js";
 import { createPlannedTask, FAKE_TOOL_CALL_RE, trace } from "./pipeline.js";
@@ -144,8 +147,6 @@ export interface WorkPlanRecord extends Partial<WorkPlan> {
   revisionFeedback?: string;
   error?: string;
   project?: PlanProject;
-  /** Tokens/cost spent drafting and reviewing this plan. */
-  usage?: { input: number; output: number; costUsd: number };
 }
 
 export interface PlanLimits {
@@ -154,6 +155,28 @@ export interface PlanLimits {
 }
 
 export const DEFAULT_PLAN_LIMITS: PlanLimits = { maxEpics: 3, maxSubtasks: 8 };
+
+const SYSTEM_PREFIXES = ["/System", "/Library", "/usr", "/etc", "/bin", "/sbin", "/Applications", "/private/etc"];
+const SYSTEM_EXACT = ["/", "/var", "/private", "/private/var", "/tmp", "/Users", "/home", "/opt"];
+
+/**
+ * Where a plan's code may live. A project dir gets `git init`, `git add -A` and an
+ * `rsync --delete` shadow copy, so "/", the home folder or the dashboard's own repo
+ * would be disastrous. Throws UserError.
+ */
+export function validateProjectDir(dir: string): void {
+  if (!path.isAbsolute(dir)) throw new UserError(`Thư mục dự án phải là đường dẫn tuyệt đối (bắt đầu bằng /): "${dir}".`);
+  const abs = path.resolve(dir);
+  const within = (child: string, parent: string) => child === parent || child.startsWith(parent.endsWith(path.sep) ? parent : parent + path.sep);
+  const bad = (why: string) => {
+    throw new UserError(`Thư mục dự án "${dir}" không được dùng: ${why}.`);
+  };
+  if (SYSTEM_EXACT.includes(abs) || SYSTEM_PREFIXES.some((p) => within(abs, p))) bad("là thư mục hệ thống");
+  if (within(os.homedir(), abs)) bad("là thư mục chủ hoặc thư mục chứa nó — hãy chọn một thư mục con riêng");
+  const cwd = process.cwd();
+  if (within(cwd, abs)) bad("trùng hoặc chứa thư mục của chính dashboard");
+  if (["src", "data", ".git", "node_modules", "playbooks"].some((n) => within(abs, path.join(cwd, n)))) bad("nằm trong mã nguồn hoặc dữ liệu của dashboard");
+}
 
 const IGNORED_ENTRIES = new Set([".DS_Store", ".git", ".gitignore", ".gitkeep"]);
 
@@ -193,9 +216,11 @@ export async function newProjectDir(root: string, goal: string): Promise<string>
   for (let n = 1; ; n++) {
     const candidate = n === 1 ? base : `${base}-${n}`;
     try {
-      await readdir(candidate);
-    } catch {
-      return candidate;
+      await lstat(candidate); // lstat: a dangling symlink still occupies the name
+    } catch (err) {
+      // Only "does not exist" frees the name; a permission error must not hand out a folder that is really there.
+      if ((err as NodeJS.ErrnoException).code === "ENOENT") return candidate;
+      throw err;
     }
   }
 }
@@ -259,19 +284,56 @@ export function buildPlanPrompt(
   return parts.join("\n");
 }
 
-const PLAN_REVIEW_PROMPT =
+/** The role's own review standards go last, before the verdict line (the mock agent and verdict.ts key off the leading "REVIEW:"). */
+function planReviewPrompt(guidance?: string): string {
+  return (
   "REVIEW: You are reviewing the boss's work plan before the CEO sees it and before any team starts. Check that: the epics and subtasks together actually achieve the goal (nothing important missing, nothing off-goal); each subtask is concrete and owned by a fitting specialist; acceptance criteria are specific and testable; dependencies are real and don't serialize work that could run in parallel. " +
   "Also check verifyCommands: they must really build and test this goal's code (not a placeholder, not some other project). " +
-  "Approve if it's sound. Otherwise reject and list exactly what to change (which epic/subtask, what to add/remove/reword). " +
-  VERDICT_INSTRUCTION;
+  "Approve if it's sound. Otherwise reject and list exactly what to change (which epic/subtask, what to add/remove/reword). " + +
+    (guidance ?? "") +
+    VERDICT_INSTRUCTION
+  );
+}
 
 function extractJson(text: string): string {
-  const fenced = text.match(/```(?:json)?\s*\n([\s\S]*?)\n```/);
-  if (fenced) return fenced[1];
+  const isJson = (s: string) => {
+    try {
+      JSON.parse(s);
+      return true;
+    } catch {
+      return false;
+    }
+  };
+  // The last fenced block that parses: an answer often quotes an example first and gives the real plan at the end.
+  const fences = [...text.matchAll(/```(?:json)?\s*\n([\s\S]*?)\n```/g)].map((m) => m[1]);
+  for (const f of fences.reverse()) if (isJson(f)) return f;
+  // No usable fence: a balanced {...} object, the last one that parses.
+  const found: string[] = [];
+  for (let start = text.indexOf("{"); start !== -1; start = text.indexOf("{", start + 1)) {
+    let depth = 0;
+    let inStr = false;
+    for (let i = start; i < text.length; i++) {
+      const ch = text[i];
+      if (inStr) {
+        if (ch === "\\") i++;
+        else if (ch === '"') inStr = false;
+      } else if (ch === '"') inStr = true;
+      else if (ch === "{") depth++;
+      else if (ch === "}" && --depth === 0) {
+        const candidate = text.slice(start, i + 1);
+        if (isJson(candidate)) {
+          found.push(candidate);
+          start = i; // skip the objects nested inside this one
+        }
+        break;
+      }
+    }
+  }
+  if (found.length) return found[found.length - 1];
   const start = text.indexOf("{");
   const end = text.lastIndexOf("}");
   if (start === -1 || end <= start) throw new Error("no JSON object found in the reply");
-  return text.slice(start, end + 1);
+  return text.slice(start, end + 1); // let the caller's JSON.parse report what is wrong with it
 }
 
 function asStringArray(value: unknown, where: string): string[] {
@@ -438,6 +500,8 @@ export async function draftAndReviewPlan(
     revisionFeedback?: string;
     previous?: WorkPlan;
     send?: SendOptions;
+    /** Antigravity model for the plan review (GEMINI_MODEL_PLAN_REVIEW); unset = GEMINI_MODEL_STRONG. */
+    reviewModel?: string;
     onRound?: (round: number, phase: "draft" | "review") => void;
     /** Facts about this machine the plan's commands depend on (e.g. installed iOS simulators). */
     environment?: string;
@@ -445,38 +509,45 @@ export async function draftAndReviewPlan(
     survey?: string;
     /** The boss's playbook (planning standards and lessons), added to every draft prompt. */
     playbook?: string;
+    /** The boss's review standards and lessons, added to the plan review Gemini does. */
+    reviewGuidance?: string;
   },
 ): Promise<PlanDraftResult> {
   const limits = opts.limits ?? DEFAULT_PLAN_LIMITS;
   let feedback = opts.revisionFeedback;
+  /** Why the last reply could not be used; sent along with the feedback, never instead of it. */
+  let unusable: string | undefined;
   let previous = opts.previous;
   let last: { plan: WorkPlan; notes: string[] } | undefined;
   let lastObjection: string | undefined;
 
   for (let round = 1; round <= opts.maxRounds; round++) {
     opts.onRound?.(round, "draft");
-    const prompt = buildPlanPrompt(goal, departments, limits, feedback ? { previous, feedback } : undefined, opts.environment, opts.survey, opts.playbook);
+    const asked = [feedback, unusable].filter(Boolean).join("\n\n");
+    const prompt = buildPlanPrompt(goal, departments, limits, asked ? { previous, feedback: asked } : undefined, opts.environment, opts.survey, opts.playbook);
     const draft = await agents.claude.send(prompt, { title: goal }, opts.send);
     if (FAKE_TOOL_CALL_RE.test(draft.content)) {
-      feedback =
+      unusable =
         "Your previous reply tried to run a tool or command. You have no tools in this step and cannot read files — plan from the goal text alone, and leave any file reading to the tasks' architecture step. Reply with only the JSON object in the required shape.";
       continue;
     }
     try {
       last = parsePlan(draft.content, departments, limits);
     } catch (err) {
-      feedback = `Your previous reply could not be used: ${(err as Error).message}. Reply with only the JSON object in the required shape.`;
+      unusable = `Your previous reply could not be used: ${(err as Error).message}. Reply with only the JSON object in the required shape.`;
       continue;
     }
+    unusable = undefined;
 
     opts.onRound?.(round, "review");
     let verdict: "approve" | "reject" | undefined;
     let reviewText = "";
     try {
-      const review = await sendReview(agents.gemini, PLAN_REVIEW_PROMPT, { title: goal, ideaBrief: renderPlan(last.plan) }, opts.send);
+      const review = await sendReview(agents.gemini, planReviewPrompt(opts.reviewGuidance), { title: goal, ideaBrief: renderPlan(last.plan) }, { ...opts.send, tier: "strong", strongModel: opts.reviewModel });
       verdict = review.verdict;
       reviewText = review.content;
     } catch (err) {
+      if (isAbortError(err, opts.send?.signal)) throw err;
       return { ...last, rounds: round, unresolvedReview: `Gemini could not review the plan (${(err as Error).message}).` };
     }
     if (verdict === "approve") return { ...last, rounds: round };
@@ -485,7 +556,7 @@ export async function draftAndReviewPlan(
     previous = last.plan;
   }
 
-  if (!last) throw new Error(`Claude did not produce a usable plan in ${opts.maxRounds} attempt(s): ${feedback ?? ""}`);
+  if (!last) throw new Error(`Claude did not produce a usable plan in ${opts.maxRounds} attempt(s): ${unusable ?? feedback ?? ""}`);
   return { ...last, rounds: opts.maxRounds, unresolvedReview: lastObjection };
 }
 

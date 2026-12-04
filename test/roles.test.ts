@@ -109,6 +109,19 @@ describe("role checks", () => {
     expect(await runRoleChecks(["secrets"], { cwd, files: ["b.py"], commands: [] })).toEqual([]);
   });
 
+  it("finds a real secret after a placeholder, and real token formats inside .md / .env.example", async () => {
+    const cwd = project({
+      "c.py": 'api_key = "changeme-please"\n\n\nother = 1\nAPI_KEY = "sk-ant-abcdefghijklmnopqrstuvwxyz123456"\n',
+      ".env.example": "AWS=AKIAABCDEFGHIJKLMNOP\n",
+      "README.md": 'password = "hunter2hunter2"\n',
+    });
+    const c = await runRoleChecks(["secrets"], { cwd, files: ["c.py"], commands: [] });
+    expect(c[0].text).toContain("c.py:5");
+    const env = await runRoleChecks(["secrets"], { cwd, files: [".env.example"], commands: [] });
+    expect(env).toHaveLength(1);
+    expect(await runRoleChecks(["secrets"], { cwd, files: ["README.md"], commands: [] })).toEqual([]);
+  });
+
   it("fails on stubs left in source, not in tests or on abstract-method idioms", async () => {
     const cwd = project({
       "src/a.swift": 'func f() -> Int { fatalError("TODO") }\n',

@@ -1,0 +1,500 @@
+{
+  "schema_version": 2,
+  "diagram_type": "workflow",
+  "meta": {
+    "title": "AI phối hợp (2/3): từ kịch bản đến lúc đăng",
+    "locale": "vi",
+    "quality_profile": "showcase",
+    "feedback_links": false,
+    "output": ".archify/workflow-auto-video-dung-dang-20261201-150056/auto-video-dung-dang.html",
+    "repository": {
+      "url": "https://github.com/phungha2603/Agent_2.git",
+      "provider": "github",
+      "link_mode": "local-only",
+      "revision": "68cc640d33b45b0dd93c95e24b9e8129892ba5c8"
+    },
+    "translations": {
+      "page.title": "{title}",
+      "legend.title": "Chú thích",
+      "viewer.outline.title": "Danh sách bước",
+      "viewer.motion.live": "Chạy",
+      "viewer.motion.still": "Dừng",
+      "viewer.motion.pause": "Dừng chuyển động",
+      "viewer.motion.resume": "Chạy chuyển động",
+      "viewer.export.button": "Xuất",
+      "viewer.export.menu": "Xuất",
+      "viewer.export.diagram": "Xuất sơ đồ",
+      "viewer.preset.classic": "Cổ điển",
+      "viewer.preset.classic.short": "Cổ điển",
+      "viewer.nav.zoomIn": "Phóng to",
+      "viewer.nav.zoomOut": "Thu nhỏ",
+      "viewer.theme.dark": "Tối",
+      "viewer.theme.light": "Sáng",
+      "diagram.description.workflow": "Sơ đồ luồng nghiệp vụ."
+    },
+    "legend": {
+      "entries": {
+        "external": {
+          "label": "CEO (bạn duyệt)"
+        },
+        "backend": {
+          "label": "Claude"
+        },
+        "cloud": {
+          "label": "Gemini"
+        },
+        "messagebus": {
+          "label": "Muse"
+        },
+        "security": {
+          "label": "Kiểm tra tự động"
+        },
+        "database": {
+          "label": "Chạy trên máy"
+        }
+      }
+    }
+  },
+  "lanes": [
+    {
+      "id": "ceo",
+      "label": "CEO"
+    },
+    {
+      "id": "gemini",
+      "label": "Gemini"
+    },
+    {
+      "id": "muse",
+      "label": "Muse"
+    },
+    {
+      "id": "claude",
+      "label": "Claude (Opus)"
+    },
+    {
+      "id": "local",
+      "label": "Trên máy"
+    }
+  ],
+  "phases": [
+    {
+      "id": "voice",
+      "label": "Giọng + yêu cầu hình",
+      "fromCol": 0,
+      "toCol": 1
+    },
+    {
+      "id": "pictures",
+      "label": "Vẽ + duyệt ảnh",
+      "fromCol": 2,
+      "toCol": 3,
+      "variant": "emphasis"
+    },
+    {
+      "id": "edit",
+      "label": "Clip + dựng",
+      "fromCol": 4,
+      "toCol": 4,
+      "variant": "dashed"
+    },
+    {
+      "id": "publish",
+      "label": "Xem + đăng",
+      "fromCol": 5,
+      "toCol": 5
+    }
+  ],
+  "mainPath": [
+    "approved",
+    "requests",
+    "draw",
+    "textFix",
+    "imagesOk",
+    "motion",
+    "clip",
+    "editPlan",
+    "render",
+    "editReview",
+    "seo",
+    "final"
+  ],
+  "nodes": [
+    {
+      "id": "approved",
+      "lane": "ceo",
+      "col": 0,
+      "type": "external",
+      "label": "Kịch bản đã duyệt"
+    },
+    {
+      "id": "voice",
+      "lane": "local",
+      "col": 0,
+      "type": "database",
+      "label": "Giọng đọc VieNeu",
+      "sublabel": "giọng riêng; căn mốc từ theo sóng âm"
+    },
+    {
+      "id": "requests",
+      "lane": "gemini",
+      "col": 1,
+      "type": "cloud",
+      "label": "Viết yêu cầu vẽ ảnh",
+      "sublabel": "Hydrogen high, theo vật thật của cảnh",
+      "sources": [
+        {
+          "path": "src/integrations/video/collab.ts",
+          "line": 657,
+          "label": "imageRequests"
+        }
+      ]
+    },
+    {
+      "id": "draw",
+      "lane": "gemini",
+      "col": 2,
+      "type": "cloud",
+      "label": "Vẽ ảnh",
+      "sublabel": "Neon high (iPhone); xoá logo 3 tỉ lệ",
+      "sources": [
+        {
+          "path": "src/integrations/video/service.ts",
+          "line": 2772,
+          "label": "drawPicture"
+        },
+        {
+          "path": "src/integrations/video/service.ts",
+          "line": 2801,
+          "label": "eraseDrawerLogo"
+        },
+        {
+          "path": "src/integrations/video/iphoneGemini.ts",
+          "line": 94,
+          "label": "createIphoneGeminiImages"
+        }
+      ]
+    },
+    {
+      "id": "drawStop",
+      "lane": "ceo",
+      "col": 2,
+      "type": "external",
+      "label": "Video dừng, báo CEO",
+      "sublabel": "Muse không vẽ thay; sửa rồi Chạy lại"
+    },
+    {
+      "id": "textFix",
+      "lane": "local",
+      "col": 2,
+      "type": "security",
+      "label": "Dò chữ/logo, LaMa xoá",
+      "sublabel": "Gemini flash-lite dò, LaMa xoá",
+      "sources": [
+        {
+          "path": "src/integrations/video/service.ts",
+          "line": 2159,
+          "label": "checkImages"
+        },
+        {
+          "path": "src/integrations/video/service.ts",
+          "line": 2198,
+          "label": "paintOutText"
+        }
+      ]
+    },
+    {
+      "id": "imagesOk",
+      "lane": "ceo",
+      "col": 3,
+      "type": "external",
+      "label": "Duyệt ảnh",
+      "sublabel": "duyệt · vẽ lại cảnh · bỏ",
+      "sources": [
+        {
+          "path": "src/integrations/video/service.ts",
+          "line": 1084,
+          "label": "decideImages"
+        }
+      ]
+    },
+    {
+      "id": "motion",
+      "lane": "gemini",
+      "col": 3,
+      "type": "cloud",
+      "label": "Viết yêu cầu chuyển động",
+      "sublabel": "chỉ cảnh clip AI; ba nhịp có mốc giây",
+      "sources": [
+        {
+          "path": "src/integrations/video/collab.ts",
+          "line": 685,
+          "label": "motionRequests"
+        }
+      ]
+    },
+    {
+      "id": "clip",
+      "lane": "muse",
+      "col": 4,
+      "type": "messagebus",
+      "label": "Làm clip 10 giây",
+      "sublabel": "chỉ cảnh clip AI; góc hai có ảnh riêng",
+      "sources": [
+        {
+          "path": "src/integrations/video/service.ts",
+          "line": 3060,
+          "label": "animate"
+        },
+        {
+          "path": "src/integrations/video/service.ts",
+          "line": 3292,
+          "label": "wantsClip"
+        },
+        {
+          "path": "src/integrations/video/service.ts",
+          "line": 3395,
+          "label": "clipStart"
+        }
+      ]
+    },
+    {
+      "id": "editPlan",
+      "lane": "claude",
+      "col": 4,
+      "type": "backend",
+      "label": "Kế hoạch dựng",
+      "sublabel": "đoạn quay 2,5–4,5 giây + chú thích",
+      "sources": [
+        {
+          "path": "src/integrations/video/collab.ts",
+          "line": 912,
+          "label": "editPlan"
+        },
+        {
+          "path": "src/integrations/video/service.ts",
+          "line": 3278,
+          "label": "keepCallouts"
+        },
+        {
+          "path": "src/integrations/video/service.ts",
+          "line": 3308,
+          "label": "locateMarks"
+        }
+      ]
+    },
+    {
+      "id": "render",
+      "lane": "local",
+      "col": 4,
+      "type": "database",
+      "label": "Dựng Remotion",
+      "sublabel": "nhạc cân LUFS, -14 LUFS; cache bundle",
+      "sources": [
+        {
+          "path": "src/integrations/video/service.ts",
+          "line": 2247,
+          "label": "renderNow"
+        }
+      ]
+    },
+    {
+      "id": "editReview",
+      "lane": "claude",
+      "col": 5,
+      "type": "backend",
+      "label": "Xem bản dựng",
+      "sublabel": "mở khung hình, sửa tối đa 2 vòng",
+      "sources": [
+        {
+          "path": "src/integrations/video/collab.ts",
+          "line": 957,
+          "label": "reviewEdit"
+        }
+      ]
+    },
+    {
+      "id": "seo",
+      "lane": "gemini",
+      "col": 5,
+      "type": "cloud",
+      "label": "Gói đăng (SEO)",
+      "sublabel": "flash-lite: tiêu đề, mô tả (≤5k)",
+      "sources": [
+        {
+          "path": "src/integrations/video/service.ts",
+          "line": 2565,
+          "label": "seoJob"
+        }
+      ]
+    },
+    {
+      "id": "final",
+      "lane": "ceo",
+      "col": 5,
+      "type": "external",
+      "label": "Xem video, đăng",
+      "sublabel": "YT · FB tải chia mảnh, hẹn giờ; huỷ được",
+      "sources": [
+        {
+          "path": "src/integrations/video/service.ts",
+          "line": 1192,
+          "label": "decideFinal"
+        },
+        {
+          "path": "src/integrations/video/service.ts",
+          "line": 2660,
+          "label": "publishJob"
+        }
+      ]
+    },
+    {
+      "id": "clipWatch",
+      "lane": "muse",
+      "col": 5,
+      "type": "cloud",
+      "label": "Gemini xem clip",
+      "sublabel": "Hydrogen qua agy; huỷ được khi dừng",
+      "sources": [
+        {
+          "path": "src/integrations/video/service.ts",
+          "line": 3362,
+          "label": "watchClip"
+        },
+        {
+          "path": "src/integrations/video/clipWatch.ts",
+          "line": 49,
+          "label": "createAgyClipWatch"
+        }
+      ]
+    }
+  ],
+  "edges": [
+    {
+      "from": "approved",
+      "to": "voice",
+      "label": "lời đọc",
+      "variant": "default",
+      "role": "branch"
+    },
+    {
+      "from": "approved",
+      "to": "requests",
+      "variant": "emphasis"
+    },
+    {
+      "from": "requests",
+      "to": "draw",
+      "variant": "emphasis"
+    },
+    {
+      "from": "draw",
+      "to": "drawStop",
+      "label": "mất kết nối",
+      "variant": "security",
+      "role": "error"
+    },
+    {
+      "from": "draw",
+      "to": "textFix",
+      "label": "ảnh",
+      "variant": "emphasis"
+    },
+    {
+      "from": "textFix",
+      "to": "imagesOk",
+      "variant": "emphasis"
+    },
+    {
+      "from": "imagesOk",
+      "to": "requests",
+      "label": "vẽ lại cảnh",
+      "variant": "security",
+      "role": "return"
+    },
+    {
+      "from": "imagesOk",
+      "to": "motion",
+      "label": "duyệt",
+      "variant": "emphasis"
+    },
+    {
+      "from": "motion",
+      "to": "clip",
+      "variant": "emphasis"
+    },
+    {
+      "from": "clip",
+      "to": "editPlan",
+      "label": "clip sạch",
+      "variant": "emphasis"
+    },
+    {
+      "from": "editPlan",
+      "to": "render",
+      "variant": "emphasis"
+    },
+    {
+      "from": "render",
+      "to": "editReview",
+      "label": "khung hình",
+      "variant": "emphasis"
+    },
+    {
+      "from": "editReview",
+      "to": "editPlan",
+      "label": "sửa kế hoạch",
+      "variant": "security",
+      "role": "return"
+    },
+    {
+      "from": "editReview",
+      "to": "seo",
+      "label": "ổn",
+      "variant": "emphasis"
+    },
+    {
+      "from": "seo",
+      "to": "final",
+      "variant": "emphasis"
+    },
+    {
+      "from": "clip",
+      "to": "clipWatch",
+      "label": "xem lại",
+      "variant": "default",
+      "role": "branch"
+    }
+  ],
+  "cards": [
+    {
+      "dot": "amber",
+      "title": "Bạn quyết định",
+      "items": [
+        "Duyệt ảnh trước khi Muse làm clip",
+        "Xem video: đăng ngay hoặc hẹn giờ; yêu cầu sửa thì quay lại viết kịch bản",
+        "rea-video dò \"mùi AI\" của bản dựng chạy bên cạnh, kết quả ở màn duyệt",
+        "Lộ AI: bấm Phân tích ở màn xem video để Gemini đề xuất sửa (sơ đồ Auto Video 3)"
+      ]
+    },
+    {
+      "dot": "emerald",
+      "title": "Cảnh làm theo kịch bản",
+      "items": [
+        "Clip AI: Muse làm clip; Gemini xem từng clip trong lúc Muse làm clip kế tiếp",
+        "Ảnh tĩnh: giữ ảnh nét, Claude cắt cận; Gemini tìm vật, Remotion vẽ chú thích đúng lúc từ được đọc",
+        "Clip hết đoạn sạch: Muse làm lại 1 lần, vẫn hỏng thì cảnh hạ xuống ảnh tĩnh đã duyệt",
+        "Đoạn clip dính chữ hoặc lộ AI được thay bằng khung cắt ảnh"
+      ]
+    },
+    {
+      "dot": "cyan",
+      "title": "Kiểu dựng khác",
+      "items": [
+        "LumReels: LumReels tự dựng cả video từ kịch bản, rồi SEO",
+        "Phim phong cách (Lemo-Opuscar): có sơ đồ riêng",
+        "Cảnh sơ đồ trong kịch bản thành sơ đồ HyperFrames (Claude Sonnet)"
+      ]
+    }
+  ]
+}
