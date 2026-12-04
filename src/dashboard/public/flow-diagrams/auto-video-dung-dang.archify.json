@@ -11,7 +11,7 @@
       "url": "https://github.com/phungha2603/Agent_2.git",
       "provider": "github",
       "link_mode": "local-only",
-      "revision": "c4b2f43f1fa8b01d3264af724a7630872c31a10a"
+      "revision": "68cc640d33b45b0dd93c95e24b9e8129892ba5c8"
     },
     "translations": {
       "page.title": "{title}",
@@ -133,7 +133,7 @@
       "col": 0,
       "type": "database",
       "label": "Giọng đọc VieNeu",
-      "sublabel": "giọng riêng từng nhân vật"
+      "sublabel": "giọng riêng từng nhân vật; căn mốc từ theo sóng âm"
     },
     {
       "id": "requests",
@@ -145,7 +145,7 @@
       "sources": [
         {
           "path": "src/integrations/video/collab.ts",
-          "line": 613,
+          "line": 657,
           "label": "imageRequests"
         }
       ]
@@ -156,21 +156,21 @@
       "col": 2,
       "type": "cloud",
       "label": "Vẽ ảnh",
-      "sublabel": "Neon high trên iPhone; xoá logo góc ảnh",
+      "sublabel": "Neon high trên iPhone (một cảnh một lúc); xoá logo 9:16, 16:9, 1:1",
       "sources": [
         {
           "path": "src/integrations/video/service.ts",
-          "line": 2466,
+          "line": 2772,
           "label": "drawPicture"
         },
         {
           "path": "src/integrations/video/service.ts",
-          "line": 2495,
+          "line": 2801,
           "label": "eraseDrawerLogo"
         },
         {
           "path": "src/integrations/video/iphoneGemini.ts",
-          "line": 47,
+          "line": 94,
           "label": "createIphoneGeminiImages"
         }
       ]
@@ -193,12 +193,12 @@
       "sources": [
         {
           "path": "src/integrations/video/service.ts",
-          "line": 1897,
+          "line": 2159,
           "label": "checkImages"
         },
         {
           "path": "src/integrations/video/service.ts",
-          "line": 1932,
+          "line": 2198,
           "label": "paintOutText"
         }
       ]
@@ -213,7 +213,7 @@
       "sources": [
         {
           "path": "src/integrations/video/service.ts",
-          "line": 968,
+          "line": 1084,
           "label": "decideImages"
         }
       ]
@@ -228,7 +228,7 @@
       "sources": [
         {
           "path": "src/integrations/video/collab.ts",
-          "line": 641,
+          "line": 685,
           "label": "motionRequests"
         }
       ]
@@ -243,17 +243,17 @@
       "sources": [
         {
           "path": "src/integrations/video/service.ts",
-          "line": 2746,
+          "line": 3060,
           "label": "animate"
         },
         {
           "path": "src/integrations/video/service.ts",
-          "line": 2965,
+          "line": 3292,
           "label": "wantsClip"
         },
         {
           "path": "src/integrations/video/service.ts",
-          "line": 3052,
+          "line": 3395,
           "label": "clipStart"
         }
       ]
@@ -268,17 +268,17 @@
       "sources": [
         {
           "path": "src/integrations/video/collab.ts",
-          "line": 836,
+          "line": 912,
           "label": "editPlan"
         },
         {
           "path": "src/integrations/video/service.ts",
-          "line": 2951,
+          "line": 3278,
           "label": "keepCallouts"
         },
         {
           "path": "src/integrations/video/service.ts",
-          "line": 2981,
+          "line": 3308,
           "label": "locateMarks"
         }
       ]
@@ -289,11 +289,11 @@
       "col": 4,
       "type": "database",
       "label": "Dựng Remotion",
-      "sublabel": "giọng + nhạc ACE-Step, -14 LUFS",
+      "sublabel": "giọng + nhạc ACE-Step cân theo LUFS, -14 LUFS; cache bundle",
       "sources": [
         {
           "path": "src/integrations/video/service.ts",
-          "line": 1981,
+          "line": 2247,
           "label": "renderNow"
         }
       ]
@@ -308,7 +308,7 @@
       "sources": [
         {
           "path": "src/integrations/video/collab.ts",
-          "line": 871,
+          "line": 957,
           "label": "reviewEdit"
         }
       ]
@@ -319,11 +319,11 @@
       "col": 5,
       "type": "cloud",
       "label": "Gói đăng (SEO)",
-      "sublabel": "flash-lite: tiêu đề, mô tả, hashtag",
+      "sublabel": "flash-lite: tiêu đề, mô tả, hashtag (bỏ < >, ≤ 5.000 ký tự)",
       "sources": [
         {
           "path": "src/integrations/video/service.ts",
-          "line": 2280,
+          "line": 2565,
           "label": "seoJob"
         }
       ]
@@ -334,16 +334,16 @@
       "col": 5,
       "type": "external",
       "label": "Xem video, đăng",
-      "sublabel": "YouTube · Facebook, hẹn giờ",
+      "sublabel": "YouTube · Facebook chia mảnh, hẹn giờ kiểm lại; dừng được",
       "sources": [
         {
           "path": "src/integrations/video/service.ts",
-          "line": 1074,
+          "line": 1192,
           "label": "decideFinal"
         },
         {
           "path": "src/integrations/video/service.ts",
-          "line": 2369,
+          "line": 2660,
           "label": "publishJob"
         }
       ]
@@ -354,16 +354,16 @@
       "col": 5,
       "type": "cloud",
       "label": "Gemini xem clip",
-      "sublabel": "Hydrogen qua agy, chạy cạnh Muse",
+      "sublabel": "Hydrogen qua agy, chạy cạnh Muse; huỷ được khi dừng",
       "sources": [
         {
           "path": "src/integrations/video/service.ts",
-          "line": 3019,
+          "line": 3362,
           "label": "watchClip"
         },
         {
           "path": "src/integrations/video/clipWatch.ts",
-          "line": 48,
+          "line": 49,
           "label": "createAgyClipWatch"
         }
       ]

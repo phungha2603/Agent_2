@@ -11,7 +11,7 @@
       "url": "https://github.com/phungha2603/Agent_2.git",
       "provider": "github",
       "link_mode": "local-only",
-      "revision": "c4b2f43f1fa8b01d3264af724a7630872c31a10a"
+      "revision": "68cc640d33b45b0dd93c95e24b9e8129892ba5c8"
     },
     "translations": {
       "page.title": "{title}",
@@ -128,7 +128,7 @@
       "sources": [
         {
           "path": "src/integrations/video/script.ts",
-          "line": 267,
+          "line": 284,
           "label": "fieldResearchPrompt"
         }
       ]
@@ -143,7 +143,7 @@
       "sources": [
         {
           "path": "src/integrations/video/collab.ts",
-          "line": 255,
+          "line": 282,
           "label": "researchDebate"
         }
       ]
@@ -158,7 +158,7 @@
       "sources": [
         {
           "path": "src/integrations/video/service.ts",
-          "line": 1328,
+          "line": 1520,
           "label": "research"
         }
       ]
@@ -181,12 +181,12 @@
       "sources": [
         {
           "path": "src/integrations/video/collab.ts",
-          "line": 414,
+          "line": 453,
           "label": "scriptDebate"
         },
         {
           "path": "src/integrations/video/script.ts",
-          "line": 419,
+          "line": 504,
           "label": "parseScript"
         }
       ]
@@ -217,7 +217,7 @@
       "sources": [
         {
           "path": "src/integrations/video/service.ts",
-          "line": 1441,
+          "line": 1633,
           "label": "polishScript"
         }
       ]
@@ -232,7 +232,7 @@
       "sources": [
         {
           "path": "src/integrations/video/service.ts",
-          "line": 1056,
+          "line": 1173,
           "label": "decideScript"
         }
       ]

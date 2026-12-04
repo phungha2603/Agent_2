@@ -11,7 +11,7 @@
       "url": "https://github.com/phungha2603/Agent_2.git",
       "provider": "github",
       "link_mode": "local-only",
-      "revision": "c4b2f43f1fa8b01d3264af724a7630872c31a10a"
+      "revision": "68cc640d33b45b0dd93c95e24b9e8129892ba5c8"
     },
     "translations": {
       "page.title": "{title}",
@@ -130,7 +130,7 @@
       "sources": [
         {
           "path": "src/integrations/video/script.ts",
-          "line": 267,
+          "line": 284,
           "label": "fieldResearchPrompt"
         }
       ]
@@ -145,7 +145,7 @@
       "sources": [
         {
           "path": "src/integrations/video/collab.ts",
-          "line": 255,
+          "line": 282,
           "label": "researchDebate"
         }
       ]
@@ -168,7 +168,7 @@
       "sources": [
         {
           "path": "src/integrations/video/styledFilm.ts",
-          "line": 250,
+          "line": 257,
           "label": "styleDebate"
         }
       ]
@@ -183,7 +183,7 @@
       "sources": [
         {
           "path": "src/integrations/video/service.ts",
-          "line": 1637,
+          "line": 1868,
           "label": "chooseStyle"
         }
       ]
@@ -198,7 +198,7 @@
       "sources": [
         {
           "path": "src/integrations/video/styledFilm.ts",
-          "line": 192,
+          "line": 199,
           "label": "styleRulingPrompt"
         }
       ]
@@ -213,7 +213,7 @@
       "sources": [
         {
           "path": "src/integrations/video/collab.ts",
-          "line": 414,
+          "line": 453,
           "label": "scriptDebate"
         }
       ]
@@ -228,7 +228,7 @@
       "sources": [
         {
           "path": "src/integrations/video/collab.ts",
-          "line": 341,
+          "line": 369,
           "label": "styledCritiquePrompt"
         }
       ]
@@ -243,7 +243,7 @@
       "sources": [
         {
           "path": "src/integrations/video/collab.ts",
-          "line": 359,
+          "line": 387,
           "label": "styledReviewPrompt"
         }
       ]
@@ -258,7 +258,7 @@
       "sources": [
         {
           "path": "src/integrations/video/service.ts",
-          "line": 1441,
+          "line": 1633,
           "label": "polishScript"
         }
       ]
@@ -273,12 +273,12 @@
       "sources": [
         {
           "path": "src/integrations/video/service.ts",
-          "line": 1056,
+          "line": 1173,
           "label": "decideScript"
         },
         {
           "path": "src/integrations/video/service.ts",
-          "line": 1651,
+          "line": 1882,
           "label": "setFilmStyle"
         }
       ]
