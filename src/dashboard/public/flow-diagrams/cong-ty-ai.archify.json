@@ -11,7 +11,7 @@
       "url": "https://github.com/phungha2603/Agent_2.git",
       "provider": "github",
       "link_mode": "local-only",
-      "revision": "fa9449daed63c3380910379d462baf0dd7c6d297"
+      "revision": "108ff31afe00d25b658517d6f7418cc38c7cb101"
     },
     "translations": {
       "page.title": "{title}",
@@ -140,7 +140,7 @@
       "sources": [
         {
           "path": "src/orchestrator/planner.ts",
-          "line": 218,
+          "line": 245,
           "label": "prompt PLAN"
         }
       ]
@@ -155,7 +155,7 @@
       "sources": [
         {
           "path": "src/orchestrator/planner.ts",
-          "line": 480,
+          "line": 546,
           "label": "tier strong"
         }
       ]
@@ -186,7 +186,7 @@
       "sources": [
         {
           "path": "src/orchestrator/pipeline.ts",
-          "line": 627,
+          "line": 639,
           "label": "ideation"
         }
       ]
@@ -209,7 +209,7 @@
       "sources": [
         {
           "path": "src/orchestrator/pipeline.ts",
-          "line": 636,
+          "line": 650,
           "label": "architecture"
         }
       ]
@@ -224,7 +224,7 @@
       "sources": [
         {
           "path": "src/orchestrator/pipeline.ts",
-          "line": 701,
+          "line": 723,
           "label": "architecture_review"
         }
       ]
@@ -235,11 +235,11 @@
       "col": 4,
       "type": "messagebus",
       "label": "Viết code",
-      "sublabel": "chỉ file trong FILES:",
+      "sublabel": "ghi hoặc xoá file trong FILES:",
       "sources": [
         {
           "path": "src/orchestrator/pipeline.ts",
-          "line": 717,
+          "line": 739,
           "label": "implementation"
         }
       ]
@@ -254,7 +254,7 @@
       "sources": [
         {
           "path": "src/orchestrator/pipeline.ts",
-          "line": 723,
+          "line": 745,
           "label": "verification"
         }
       ]
@@ -269,7 +269,7 @@
       "sources": [
         {
           "path": "src/orchestrator/pipeline.ts",
-          "line": 818,
+          "line": 844,
           "label": "review_gemini"
         }
       ]
@@ -284,7 +284,7 @@
       "sources": [
         {
           "path": "src/orchestrator/pipeline.ts",
-          "line": 871,
+          "line": 904,
           "label": "review_claude"
         }
       ]
@@ -299,7 +299,7 @@
       "sources": [
         {
           "path": "src/orchestrator/pipeline.ts",
-          "line": 892,
+          "line": 925,
           "label": "resolveCheckpoint"
         }
       ]
