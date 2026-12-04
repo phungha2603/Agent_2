@@ -1,0 +1,17 @@
+# Giao diện dashboard
+
+Quy ước giao diện và cách kiểm tra. Tổng quan ở [AGENTS.md](../AGENTS.md).
+
+- Giao diện dashboard theo hướng "bàn dựng phim" (unslop + Impeccable, 30/11/2026):
+  - nền xám than, một màu nhấn hổ phách `--accent`; chữ mang màu nhấn dùng `--accent-ink` (đủ tương phản cả sáng/tối);
+  - font Be Vietnam Pro, số và timecode dùng JetBrains Mono (`--mono`);
+  - icon chỉ qua `ico(name)` trong `common.js` (bộ Lucide; HTML tĩnh dùng `<span data-ico="…">`);
+  - không emoji/ký tự làm icon, không glow, gradient màu, viền một bên, chữ in hoa giãn; chữ ≥ 12px;
+  - lớp CSS mới nằm cuối `style.css` ("Unslop pass", "Impeccable pass"), lớp sau đè lớp trước.
+- Kiểm tra giao diện: `npx impeccable detect --json src/dashboard/public/`. Với trang đã render, chụp DOM bằng Playwright rồi `detect` thư mục đó, vì kết nối SSE làm `detect <url>` treo. Các phát hiện còn lại là báo nhầm đã biết: sọc Gantt, ảnh bìa phủ kín khung, `<img>` LumReels đang ẩn.
+- Màn duyệt video là hộp thoại (`role=dialog`, giữ focus, trả focus khi đóng):
+  - thanh quyết định dính đáy; phím ⌘↵ duyệt, Space phát/dừng, J/K nhảy cảnh;
+  - duyệt xong tự mở việc tiếp theo;
+  - thẻ video mặc định thu gọn, duyệt chỉ làm trong màn duyệt.
+- unslop (`claude plugin install unslop@heydamir --scope local`) và Impeccable (`npx impeccable install --providers=claude --project`) cài cục bộ, không commit: `.claude/skills/impeccable`, `.claude/agents`, `.claude/settings.local.json`, `.impeccable/` nằm trong `.gitignore`. Impeccable thêm hook dò lỗi thiết kế sau mỗi lần sửa file giao diện.
+- Chụp giao diện: dùng Playwright trong `node_modules` (`chromium.launch({ executablePath: Chrome })`); `chrome --headless --screenshot` không chạy timer nên đường nối SVG không hiện.
