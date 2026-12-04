@@ -1,4 +1,10 @@
+import { createHash, randomBytes } from "node:crypto";
+import { createWriteStream } from "node:fs";
+import { readFile, unlink } from "node:fs/promises";
+import os from "node:os";
 import path from "node:path";
+import { Transform } from "node:stream";
+import { pipeline } from "node:stream/promises";
 import { fileURLToPath } from "node:url";
 import express, { type NextFunction, type Request, type Response } from "express";
 import { Company, isUserError, UserError } from "../orchestrator/scheduler.js";
@@ -18,14 +24,29 @@ const PORT = Number(process.env.DASHBOARD_PORT ?? 4000);
 const HOST = process.env.DASHBOARD_HOST || "127.0.0.1";
 const AUTH_USER = process.env.DASHBOARD_USER;
 const AUTH_PASSWORD = process.env.DASHBOARD_PASSWORD;
+const AUTH_ENABLED = Boolean(AUTH_USER && AUTH_PASSWORD);
 const SLOT_DEBOUNCE_MS = 120;
+const MAX_REF_UPLOAD_BYTES = 400 * 1024 * 1024;
+const ALLOWED_REF_EXTS = new Set(["mp4", "mov", "webm", "m4v", "mkv"]);
 
-if (!isLoopback(HOST) && !(AUTH_USER && AUTH_PASSWORD)) {
+if (!isLoopback(HOST) && !AUTH_ENABLED) {
   console.error(
     `Refusing to listen on ${HOST} without a login: anyone who reaches the dashboard can make the agents write and run code. ` +
       "Set DASHBOARD_USER and DASHBOARD_PASSWORD, or keep DASHBOARD_HOST=127.0.0.1 behind a tunnel/proxy.",
   );
   process.exit(1);
+}
+if (process.env.DASHBOARD_REQUIRE_AUTH === "1" && !AUTH_ENABLED) {
+  console.error(
+    "Refusing to start: DASHBOARD_REQUIRE_AUTH=1 is set without DASHBOARD_USER and DASHBOARD_PASSWORD.",
+  );
+  process.exit(1);
+}
+if (process.env.DASHBOARD_PUBLIC_URL?.trim() && !AUTH_ENABLED) {
+  console.warn(
+    "[CẢNH BÁO BẢO MẬT] DASHBOARD_PUBLIC_URL đang được đặt nhưng chưa có DASHBOARD_USER/DASHBOARD_PASSWORD. " +
+      "Hãy đặt DASHBOARD_USER và DASHBOARD_PASSWORD (và DASHBOARD_REQUIRE_AUTH=1) để bảo vệ dashboard.",
+  );
 }
 const SUMMARY_DEBOUNCE_MS = 400;
 
@@ -52,7 +73,21 @@ const app = express();
 app.disable("x-powered-by");
 // For uptime checks; says nothing about the company.
 app.get("/healthz", (_req, res) => res.json({ ok: true }));
-if (AUTH_USER && AUTH_PASSWORD) app.use(basicAuth(AUTH_USER, AUTH_PASSWORD));
+if (AUTH_ENABLED) app.use(basicAuth(AUTH_USER!, AUTH_PASSWORD!));
+// Same-origin CSRF guard for browser-originated mutating API calls; non-browser tools without Origin/Referer still work.
+const MUTATING_METHODS = new Set(["POST", "PUT", "DELETE", "PATCH"]);
+app.use("/api", (req, res, next) => {
+  if (!MUTATING_METHODS.has(req.method)) return next();
+  const source = req.headers.origin !== undefined ? req.headers.origin : req.headers.referer;
+  if (source === undefined) return next();
+  const expectedHost = req.headers.host?.toLowerCase();
+  try {
+    if (expectedHost && new URL(source).host.toLowerCase() === expectedHost) return next();
+  } catch {
+    // Malformed Origin/Referer header — reject below.
+  }
+  res.status(403).json({ error: "Yêu cầu khác nguồn bị chặn." });
+});
 app.use(express.json({ limit: "1mb" }));
 app.use(express.static(path.join(__dirname, "public")));
 // Three separate pages in one process: the AI company at /, Content SEO and Auto Video on their own.
@@ -118,7 +153,23 @@ const clients = new Map<Response, Topic | null>();
 const broadcast = (event: string, data: unknown) => {
   const topic = topicOf(event);
   let frame: string | undefined;
-  for (const [c, want] of clients) if (!want || want === topic) c.write((frame ??= `event: ${event}\ndata: ${JSON.stringify(data)}\n\n`));
+  for (const [c, want] of [...clients]) {
+    if (want && want !== topic) continue;
+    try {
+      if (c.writableEnded || c.destroyed) {
+        clients.delete(c);
+        continue;
+      }
+      c.write((frame ??= `event: ${event}\ndata: ${JSON.stringify(data)}\n\n`));
+    } catch {
+      clients.delete(c);
+      try {
+        c.end();
+      } catch {
+        // Ignore errors while tearing down a dead SSE stream.
+      }
+    }
+  }
 };
 
 function debounced(ms: number, fn: () => Promise<void> | void): () => void {
@@ -173,11 +224,24 @@ contentSeo?.on("finished", (run) => {
 });
 
 app.get("/api/events", (req, res) => {
-  res.writeHead(200, { "Content-Type": "text/event-stream", "Cache-Control": "no-cache", Connection: "keep-alive" });
+  res.writeHead(200, {
+    "Content-Type": "text/event-stream",
+    "Cache-Control": "no-cache",
+    Connection: "keep-alive",
+    "X-Accel-Buffering": "no",
+  });
   res.write("retry: 3000\n\n");
   const t = String(req.query.topic ?? "");
   clients.set(res, t === "company" || t === "video" || t === "seo" ? t : null);
-  const ping = setInterval(() => res.write(": ping\n\n"), 25000);
+  const ping = setInterval(() => {
+    try {
+      if (res.writableEnded || res.destroyed) throw new Error("closed");
+      res.write(": ping\n\n");
+    } catch {
+      clearInterval(ping);
+      clients.delete(res);
+    }
+  }, 25000);
   req.on("close", () => {
     clearInterval(ping);
     clients.delete(res);
@@ -319,13 +383,62 @@ app.post("/api/video/voices", express.raw({ type: () => true, limit: "20mb" }), 
   ok(res, await video.addVoice(String(req.query.name ?? ""), req.body as Buffer, String(req.query.ext ?? "").toLowerCase(), String(req.query.lang ?? "")));
 }));
 // A reference video for "make it feel like this one" (rea-video breaks it down when the job starts).
-app.post("/api/video/refs", express.raw({ type: () => true, limit: "400mb" }), route(async (req, res) => {
-  ok(res, await video.addReference(req.body as Buffer, String(req.query.ext ?? "")));
-}));
+app.post(
+  "/api/video/refs",
+  route(async (req, res) => {
+    const ext = String(req.query.ext ?? "");
+    const cleanExt = ext.toLowerCase().replace(/[^a-z0-9]/g, "");
+    if (!ALLOWED_REF_EXTS.has(cleanExt)) throw new UserError("Video mẫu phải là mp4, mov, webm, m4v hoặc mkv.");
+    const declared = Number(req.headers["content-length"]);
+    if (Number.isFinite(declared) && declared > MAX_REF_UPLOAD_BYTES) {
+      return res.status(413).json({ error: "File video mẫu vượt quá giới hạn 400 MB." });
+    }
+    const tmp = path.join(os.tmpdir(), `ref-upload-${randomBytes(8).toString("hex")}.tmp`);
+    const hash = createHash("sha1");
+    let total = 0;
+    let oversized = false;
+    const meter = new Transform({
+      transform(chunk: Buffer, _enc, cb) {
+        total += chunk.length;
+        if (total > MAX_REF_UPLOAD_BYTES) {
+          oversized = true;
+          cb(new Error("LIMIT_EXCEEDED"));
+          return;
+        }
+        hash.update(chunk);
+        cb(null, chunk);
+      },
+    });
+    try {
+      await pipeline(req, meter, createWriteStream(tmp, { flags: "wx" }));
+      const digest = hash.digest("hex");
+      const svc = video as VideoService & {
+        addReferenceFromFile?: (tmpFile: string, ext: string, hashHex?: string) => Promise<{ id: string }>;
+      };
+      const result = svc.addReferenceFromFile
+        ? await svc.addReferenceFromFile(tmp, ext, digest)
+        : await video.addReference(await readFile(tmp), ext);
+      ok(res, result);
+    } catch (err) {
+      if (oversized) return res.status(413).json({ error: "File video mẫu vượt quá giới hạn 400 MB." });
+      throw err;
+    } finally {
+      await unlink(tmp).catch(() => {});
+    }
+  }),
+);
 // rea-video's report on a render, with its pictures.
 app.get(/^\/api\/video\/jobs\/([\w-]+)\/ai-look\/(.+)$/, (req, res) => {
-  const file = video.aiLookFile(req.params[0], decodeURIComponent(req.params[1]));
+  let rel: string;
+  try {
+    rel = decodeURIComponent(req.params[1]);
+  } catch {
+    return res.status(400).json({ error: "Đường dẫn tệp không hợp lệ." });
+  }
+  const file = video.aiLookFile(req.params[0], rel);
   if (!file) return res.status(404).end();
+  res.setHeader("Content-Security-Policy", "default-src 'self' 'unsafe-inline' data:; script-src 'none'; object-src 'none'; base-uri 'none'");
+  res.setHeader("X-Content-Type-Options", "nosniff");
   res.sendFile(file, (err) => err && !res.headersSent && res.status(404).end());
 });
 app.post("/api/video/voices/remove", route(async (req, res) => ok(res, await video.removeVoice(String(req.body?.name ?? "")))));
@@ -369,6 +482,7 @@ app.post("/api/reset", route(async (_req, res) => ok(res, await company.reset())
 
 app.use((err: Error, _req: Request, res: Response, _next: NextFunction) => {
   if (!isUserError(err)) console.error(err);
+  if (res.headersSent) return;
   res.status(isUserError(err) ? 400 : 500).json({ error: err.message });
 });
 
@@ -376,12 +490,23 @@ await company.init();
 await contentSeo?.init();
 await video.init();
 const server = app.listen(PORT, HOST, () => {
-  console.log(`AI Company dashboard: http://${isLoopback(HOST) ? "localhost" : HOST}:${PORT}${AUTH_USER && AUTH_PASSWORD ? " (login required)" : ""}`);
+  console.log(`AI Company dashboard: http://${isLoopback(HOST) ? "localhost" : HOST}:${PORT}${AUTH_ENABLED ? " (login required)" : ""}`);
 });
 
+let shuttingDown = false;
 const shutdown = async () => {
+  if (shuttingDown) return;
+  shuttingDown = true;
+  await phone?.flush?.().catch(() => {});
   server.close();
-  for (const c of clients.keys()) c.end();
+  for (const c of clients.keys()) {
+    try {
+      c.end();
+    } catch {
+      // Ignore already-closed SSE connections.
+    }
+  }
+  clients.clear();
   contentSeo?.close();
   await Promise.all([video.close(), company.close()]);
   process.exit(0);

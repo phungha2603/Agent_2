@@ -384,12 +384,12 @@ export function buildVideoDeps(muse?: MuseAgent): VideoDeps {
     tts,
     renderer: heavy(lock, createRemotionRenderer({ concurrency: Number(process.env.VIDEO_RENDER_CONCURRENCY) || undefined }), "render", "thumbnail"),
     publisher: createPublisher({
-      youtube: ytId && ytSecret ? { clientId: ytId, clientSecret: ytSecret, tokenFile: youtubeTokenFile() } : undefined,
+      youtube: ytId && ytSecret ? { clientId: ytId, clientSecret: ytSecret, tokenFile: youtubeTokenFile(), requireTokenFile: true } : undefined,
       facebook: fbPage && fbToken ? { pageId: fbPage, pageToken: fbToken, graphVersion: process.env.FACEBOOK_GRAPH_VERSION || undefined } : undefined,
     }),
     // English videos have their own channel and page: never the Vietnamese ones.
     publisherEn: createPublisher({
-      youtube: ytId && ytSecret && existsSync(youtubeTokenFile("en")) ? { clientId: ytId, clientSecret: ytSecret, tokenFile: youtubeTokenFile("en") } : undefined,
+      youtube: ytId && ytSecret ? { clientId: ytId, clientSecret: ytSecret, tokenFile: youtubeTokenFile("en"), requireTokenFile: true } : undefined,
       facebook: process.env.FACEBOOK_PAGE_ID_EN && process.env.FACEBOOK_PAGE_TOKEN_EN ? { pageId: process.env.FACEBOOK_PAGE_ID_EN, pageToken: process.env.FACEBOOK_PAGE_TOKEN_EN, graphVersion: process.env.FACEBOOK_GRAPH_VERSION || undefined } : undefined,
     }),
     defaultVoiceEn: process.env.VIDEO_VOICE_EN || undefined,
@@ -414,16 +414,16 @@ export function buildVideoDeps(muse?: MuseAgent): VideoDeps {
     muse: muse?.media ? muse : undefined,
     // Gemini reads every AI picture for stray text before the render; VIDEO_IMAGE_CHECK=off skips it.
     textCheck:
-      provider("GEMINI_PROVIDER") === "real" && process.env.VIDEO_IMAGE_CHECK !== "off"
+      writer === "real" && provider("GEMINI_PROVIDER") === "real" && process.env.VIDEO_IMAGE_CHECK !== "off"
         ? createGeminiTextCheck({ apiKeys: geminiApiKeys(), model: process.env.VIDEO_IMAGE_CHECK_MODEL || process.env.GEMINI_MODEL || "gemini-3.5-flash-lite" })
         : undefined,
     // The cut's pointers are drawn where Gemini finds the named thing in the picture (same keys as the text check).
-    locate: provider("GEMINI_PROVIDER") === "real" ? createGeminiLocate({ apiKeys: geminiApiKeys(), model: process.env.VIDEO_LOCATE_MODEL || process.env.VIDEO_IMAGE_CHECK_MODEL || process.env.GEMINI_MODEL || "gemini-3.5-flash-lite" }) : undefined,
+    locate: writer === "real" && provider("GEMINI_PROVIDER") === "real" ? createGeminiLocate({ apiKeys: geminiApiKeys(), model: process.env.VIDEO_LOCATE_MODEL || process.env.VIDEO_IMAGE_CHECK_MODEL || process.env.GEMINI_MODEL || "gemini-3.5-flash-lite" }) : undefined,
     // Each Muse clip is watched as video for motion no real footage has, by Hydrogen through Antigravity. Measured
     // 03/12/2026: flash-lite flagged whole clips for a moving camera and contradicted itself between runs; Hydrogen named
     // one thing and its seconds (24–54 s a clip through agy, the same findings as through the API).
     clipWatch:
-      geminiStrong() && process.env.VIDEO_CLIP_WATCH !== "off"
+      writer === "real" && geminiStrong() && process.env.VIDEO_CLIP_WATCH !== "off"
         ? createAgyClipWatch({ ask: async (prompt, files, signal) => (await geminiStrong()!.ask(prompt, signal, undefined, { model: clipWatchModel(), files })).text })
         : undefined,
     // LaMa paints out the text the check found; Real-ESRGAN sharpens small pictures (uv runs both). Always on: every
@@ -454,18 +454,21 @@ export function buildVideoDeps(muse?: MuseAgent): VideoDeps {
       reviewRounds: Math.max(0, num("VIDEO_EDIT_REVIEW_ROUNDS", 2)),
       claudeSeesImages: claudeProvider() === "cli",
       // Field research on the web and the picture requests of explainers: one-shot turns through agy (its models search the web). VIDEO_RESEARCH_WEB=off for neither.
-      visualModel: geminiStrong() && process.env.VIDEO_RESEARCH_WEB !== "off" ? process.env.VIDEO_VISUAL_MODEL || "gemini-4-hydrogen-high" : undefined,
+      visualModel: writer === "real" && geminiStrong() && process.env.VIDEO_RESEARCH_WEB !== "off" ? process.env.VIDEO_VISUAL_MODEL || "gemini-4-hydrogen-high" : undefined,
     },
   };
   const geminiWebModel = deps.geminiWeb ? (process.env.GEMINI_WEB_MODEL || process.env.GEMINI_MODEL_STRONG)?.trim() : undefined;
+  const collabReady = Boolean(gemini && claude && deps.muse?.media && deps.collab);
   deps.models = videoModelMap({
     geminiLight: gemini ? process.env.VIDEO_GEMINI_MODEL || process.env.GEMINI_MODEL || "gemini-2.5-pro" : undefined,
     geminiStrong: gemini ? geminiStrong()?.model : undefined,
     geminiWeb: geminiWebModel,
     imageDrawer: deps.geminiWeb?.name,
-    collab: gemini && claude && deps.muse ? { claude: deps.collab!.claudeModel, gemini: deps.collab!.geminiModel } : undefined,
+    geminiWebAttempts: deps.geminiWebAttempts,
+    collab: collabReady ? { claude: deps.collab!.claudeModel, gemini: deps.collab!.geminiModel } : undefined,
     claude: claude ? process.env.VIDEO_CLAUDE_MODEL || process.env.CLAUDE_MODEL || "" : undefined,
     claudeVia: claudeProvider() === "api" ? "api" : "cli",
+    claudeFrameReview: Boolean(deps.collab?.claudeSeesImages && (deps.collab?.reviewRounds ?? 0) > 0),
     muse: Boolean(deps.muse),
     ttsEn: Boolean(tts.langs?.().includes("en")),
     textCheck: deps.textCheck ? process.env.VIDEO_IMAGE_CHECK_MODEL || process.env.GEMINI_MODEL || "gemini-3.5-flash-lite" : undefined,
@@ -476,11 +479,11 @@ export function buildVideoDeps(muse?: MuseAgent): VideoDeps {
     music: { ai: Boolean(deps.music?.ai), stock: Boolean(deps.music?.stock) },
     imageFix: Boolean(deps.imageFix),
     rea: deps.reaVideo ? { vlm: process.env.VIDEO_REA_VLM === "on", model: process.env.VIDEO_REA_MODEL || process.env.VIDEO_IMAGE_CHECK_MODEL || undefined } : undefined,
-    hyperframes: deps.hyperframes?.model,
-    styled: deps.styledFilm?.model,
-    styledReview: deps.styledFilm && deps.strong && (deps.collab?.reviewRounds ?? 0) > 0 ? deps.aiFixModels?.review : undefined,
+    hyperframes: collabReady ? deps.hyperframes?.model : undefined,
+    styled: collabReady ? deps.styledFilm?.model : undefined,
+    styledReview: collabReady && deps.styledFilm && deps.strong && (deps.collab?.reviewRounds ?? 0) > 0 ? deps.aiFixModels?.review : undefined,
     lumreels: deps.lumreels ? deps.lumreelsModel : undefined,
-    aiFix: deps.strong && gemini && claude && deps.muse?.media && deps.collab ? deps.aiFixModels : undefined,
+    aiFix: collabReady && deps.strong ? deps.aiFixModels : undefined,
   });
   return deps;
 }
@@ -503,11 +506,20 @@ function reaVideo() {
   if (process.env.VIDEO_REA === "off") return undefined;
   const bin = process.env.REA_VIDEO_BIN || path.join(os.homedir(), ".local/bin/rea-video");
   if (!existsSync(bin)) return undefined;
+  const wantVlm = process.env.VIDEO_REA_VLM === "on";
+  let geminiKey: string | undefined;
+  if (wantVlm) {
+    try {
+      geminiKey = geminiApiKeys()[0];
+    } catch {
+      console.warn("[video] VIDEO_REA_VLM=on nhưng thiếu GEMINI_API_KEY/GEMINI_API_KEYS — chạy rea-video chỉ phân tích hình ảnh.");
+    }
+  }
   return createReaVideo({
     bin,
-    vlm: process.env.VIDEO_REA_VLM === "on",
+    vlm: Boolean(wantVlm && geminiKey),
     // Only when Gemini is to watch too: without keys (mock mode) the check runs on pixels alone.
-    geminiKey: process.env.VIDEO_REA_VLM === "on" ? geminiApiKeys()[0] : undefined,
+    geminiKey,
     geminiModel: process.env.VIDEO_REA_MODEL || process.env.VIDEO_IMAGE_CHECK_MODEL || undefined,
   });
 }

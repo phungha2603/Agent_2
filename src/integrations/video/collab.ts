@@ -3,7 +3,7 @@ import { looksBlock, motionIssues, AGE_RULE_VI, MOTION_CAMERA, MOTION_LITERAL, M
 import { HOLD_SEC, MAX_HOLDS, SHOT_SEC, autoShots, normalizeShots } from "./shots.js";
 import { briefControls, referenceBlock } from "./brief.js";
 import { COMPARE_EXCEPTION_VI, ONE_SUBJECT_VI, bibleText, lengthOf, extractJson, fieldResearchPrompt, parseScript, researchPrompt, scriptPrompt, styledOf, withLanguage, withSetting } from "./script.js";
-import type { ClipFlag, Script, Series, Shot, VideoFormat, VideoJob } from "./types.js";
+import { langOf, type ClipFlag, type Script, type Series, type Shot, type VideoFormat, type VideoJob } from "./types.js";
 
 /**
  * The "collab" engine: several AIs talk a video through before the CEO
@@ -156,12 +156,23 @@ const CLAUDE_REVIEWS = 3;
 
 export const ASPECT: Record<VideoFormat, string> = { short: "9:16", long: "16:9", square: "1:1" };
 
-const lastMarker = (text: string, re: RegExp): string | undefined => {
-  const all = [...text.matchAll(re)];
-  return all.length ? all[all.length - 1][1].toUpperCase() : undefined;
+const lastMarker = (text: string, keyword: string, values: string): string | undefined => {
+  const tail = text
+    .split(/\r?\n/)
+    .map((l) => l.trim())
+    .filter(Boolean)
+    .slice(-6);
+  const startRe = new RegExp(`^(?:[-*#>]+\\s*)*(?:\\*{1,2}|_{1,2}|\`)?${keyword}(?:\\*{1,2}|_{1,2}|\`)?\\s*:(?:\\*{1,2}|_{1,2}|\`|\\s)*(${values})\\b`, "i");
+  const endRe = new RegExp(`(?:^|[\\s:*_\`])${keyword}(?:\\*{1,2}|_{1,2}|\`)?\\s*:(?:\\*{1,2}|_{1,2}|\`|\\s)*(${values})(?:\\*{1,2}|_{1,2}|\`)?\\.?\\s*$`, "i");
+  for (let i = tail.length - 1; i >= 0; i--) {
+    const line = tail[i];
+    const m = startRe.exec(line) ?? endRe.exec(line);
+    if (m) return m[1].toUpperCase();
+  }
+  return undefined;
 };
-export const agreed = (text: string) => lastMarker(text, /AGREE:\s*\**\s*(YES|NO)\b/gi) === "YES";
-export const approved = (text: string) => lastMarker(text, /VERDICT:\s*\**\s*(APPROVE|REJECT)\b/gi) === "APPROVE";
+export const agreed = (text: string) => lastMarker(text, "AGREE", "YES|NO") === "YES";
+export const approved = (text: string) => lastMarker(text, "VERDICT", "APPROVE|REJECT") === "APPROVE";
 
 const BRIEF_MARK = "=== BẢN NGHIÊN CỨU ===";
 
@@ -195,7 +206,10 @@ async function ask(ctx: CollabCtx, who: CollabWho, prompt: string, title: string
 export const NAME: Record<CollabWho, string> = { claude: "Claude", gemini: "Gemini", muse: "Muse" };
 
 /** What the video is, for the prompts: an explainer, or one episode of a series. */
-const videoOf = (job: VideoJob, series?: Series) => (series ? `episode ${job.episode} of the original Vietnamese animated series "${series.title}"` : "Vietnamese explainer video");
+const videoOf = (job: VideoJob, series?: Series) => {
+  const lang = langOf(job) === "en" ? "English" : "Vietnamese";
+  return series ? `episode ${job.episode} of the original ${lang} animated series "${series.title}"` : `${lang} explainer video`;
+};
 
 /** Latin id of a series character in the picture cast, e.g. "Bé Na" → "be_na". */
 export const castIdOf = (name: string) =>
@@ -252,6 +266,19 @@ ${BRIEF_MARK}
 then the full revised brief with the same sections.`);
 }
 
+/** Compact follow-up for round >= 2 when Gemini already has the full brief and rules in its persistent session. */
+function researchCritiqueFollowup(job: VideoJob, brief: string, answer?: string): string {
+  return `RESEARCH CRITIQUE: Follow-up round for the research brief already discussed above.
+Topic: ${job.topic}
+--- Claude's answer to your last notes ---
+${answer || "(Claude revised the brief without comment)"}
+--- Revised brief ---
+${brief}
+
+If Claude rejected a note with a sound reason, drop it. In Vietnamese, list only important changes still needed, numbered, each with the reason (or say in one sentence that nothing important is left).
+The last line must be exactly AGREE: YES or AGREE: NO.`;
+}
+
 export async function researchDebate(job: VideoJob, ctx: CollabCtx): Promise<{ brief: string; agreed: boolean; rounds: number }> {
   // The field research comes first: what is published and what the things look like, from a model that can search.
   let field: string | undefined;
@@ -278,7 +305,8 @@ export async function researchDebate(job: VideoJob, ctx: CollabCtx): Promise<{ b
   let previous: { notes: string; answer: string } | undefined;
   for (let round = 1; round <= ctx.rounds; round++) {
     ctx.log(`Vòng ${round}: Gemini đọc và góp ý bản nghiên cứu…`);
-    const notes = await ask(ctx, "gemini", researchCritiquePrompt(job, brief, previous), job.topic);
+    const critiquePrompt = round >= 2 && ctx.geminiSession ? researchCritiqueFollowup(job, brief, previous?.answer) : researchCritiquePrompt(job, brief, previous);
+    const notes = await ask(ctx, "gemini", critiquePrompt, job.topic);
     ctx.record({ stage: "research", who: "gemini", text: notes });
     if (agreed(notes)) {
       ctx.log(`Gemini đồng ý bản nghiên cứu ở vòng ${round}.`);
@@ -411,6 +439,17 @@ The last line must be exactly VERDICT: APPROVE or VERDICT: REJECT.`);
 const draftNotes = (script: Script, who: string, notes: string) =>
   `--- Your current draft ---\n${JSON.stringify(script)}\n--- Notes from ${who} (do each required one that is right; keep the draft where a note is wrong; anything under "GỢI Ý" is a suggestion to take or leave) ---\n${notes}`;
 
+/** Compact revision prompt when Gemini already has the full brief, rules and schema in its persistent session. */
+function scriptRevisionFollowup(job: VideoJob, feedback: string, series?: Series): string {
+  const owner = job.feedback.length ? `--- Owner's requests (every one must be done) ---\n${job.feedback.map((f) => `- ${f}`).join("\n")}\n` : "";
+  return `VIDEO SCRIPT: Revise the script using the research brief${series ? ", series bible" : ""}, rules and JSON schema already given above in this conversation.
+Topic: ${job.topic}
+Format: ${lengthOf(job)}
+${owner}${feedback}
+
+Answer with exactly one \`\`\`json block and nothing else.`;
+}
+
 export async function scriptDebate(
   job: VideoJob,
   brief: string,
@@ -423,9 +462,14 @@ export async function scriptDebate(
   // Claude's latest required changes (from the last review, or the last run when the owner asked for a rewrite):
   // Muse is told not to undo them, and Gemini keeps them while answering Muse.
   let claudeNotes: string | undefined = priorNotes;
+  let geminiCalls = 0;
   const write = async (extra?: string, fromMuse = false) => {
+    geminiCalls++;
     const keep = fromMuse && claudeNotes ? `\n--- Claude's decisions, which still stand (keep every one while you answer Muse) ---\n${claudeNotes.slice(0, 4000)}\n` : "";
-    const prompt = scriptPrompt({ job, series, brief, previousScript: job.feedback.length ? previousScript : undefined, extra: extra ? `${extra}${keep}` : undefined });
+    const prompt =
+      geminiCalls >= 2 && ctx.geminiSession && extra
+        ? scriptRevisionFollowup(job, `${extra}${keep}`, series)
+        : scriptPrompt({ job, series, brief, previousScript: job.feedback.length ? previousScript : undefined, extra: extra ? `${extra}${keep}` : undefined });
     const { value, text } = await askJson(ctx, "gemini", prompt, job.topic, (t) => parseScript(t, speakers));
     ctx.record({ stage: "script", who: "gemini", text });
     return value;
@@ -486,7 +530,7 @@ function parseRequests(text: string, want: number[]): { style?: string; cast: Ca
   const cast: CastItem[] = (Array.isArray(o?.cast) ? o.cast : [])
     .map((c: any) => ({ id: String(c?.id ?? "").trim().toLowerCase().replace(/[^a-z0-9_-]/g, ""), what: typeof c?.what === "string" ? c.what.trim() : "" }))
     .filter((c: CastItem) => c.id && c.what)
-    .slice(0, 6);
+    .slice(0, 12);
   const list: SceneRequest[] = (Array.isArray(o?.scenes) ? o.scenes : [])
     .map((x: any) => ({
       scene: Number(x?.scene),
@@ -661,10 +705,17 @@ export async function motionRequests(job: VideoJob, brief: string, script: Scrip
 /** What Muse is sent for a picture: Gemini's request plus the fixed rules. */
 /** refs = recurring subjects whose reference pictures are attached, in the order attached. */
 /** `realism` = an explainer's photographic look; off for a series, which keeps its own art style. */
-export const museImagePrompt = (request: string, style: string | undefined, format: VideoFormat, refs: CastItem[] = [], realism = true) =>
-  `Tạo đúng 1 ảnh, tỉ lệ ${ASPECT[format]}.\n${request}\n${style ? `Phong cách ảnh: ${style}.\n` : ""}${
-    refs.length ? `Ảnh đính kèm là ảnh tham chiếu của: ${refs.map((r) => r.what).join("; ")}. Giữ đúng hình dạng, màu sắc, chi tiết và độ cũ của chúng như trong ảnh đính kèm; chỉ bố cục, góc máy và bối cảnh theo yêu cầu ở trên. Không chép nguyên ảnh đính kèm.\n` : ""
-  }${realism ? REALISM_AVOID : SINGLE_FRAME_VI}\n${AGE_RULE_VI}\n${NO_TEXT_VI} Không hỏi lại, tạo luôn.`;
+export const museImagePrompt = (request: string, style: string | undefined, format: VideoFormat, refs: CastItem[] = [], realism = true, editMode?: boolean) => {
+  const isEdit = editMode ?? /bản sửa ảnh đính kèm thứ nhất/i.test(request);
+  const refBlock = isEdit
+    ? refs.length
+      ? `Ảnh đính kèm thứ nhất là ảnh gốc cần sửa: giữ nguyên bố cục, góc máy, ánh sáng và mọi chi tiết không yêu cầu đổi; chỉ sửa đúng phần đã nêu ở trên. Các ảnh đính kèm từ thứ hai trở đi chỉ là ảnh tham chiếu ngoại hình của: ${refs.map((r) => r.what).join("; ")} — giữ đúng hình dạng, màu sắc và chi tiết của chúng theo ảnh tham chiếu.\n`
+      : `Ảnh đính kèm là ảnh gốc cần sửa: giữ nguyên bố cục, góc máy, ánh sáng và mọi chi tiết không yêu cầu đổi; chỉ sửa đúng phần đã nêu ở trên.\n`
+    : refs.length
+      ? `Ảnh đính kèm là ảnh tham chiếu của: ${refs.map((r) => r.what).join("; ")}. Giữ đúng hình dạng, màu sắc, chi tiết và độ cũ của chúng như trong ảnh đính kèm; chỉ bố cục, góc máy và bối cảnh theo yêu cầu ở trên. Không chép nguyên ảnh đính kèm.\n`
+      : "";
+  return `Tạo đúng 1 ảnh, tỉ lệ ${ASPECT[format]}.\n${request}\n${style ? `Phong cách ảnh: ${style}.\n` : ""}${refBlock}${realism ? REALISM_AVOID : SINGLE_FRAME_VI}\n${AGE_RULE_VI}\n${NO_TEXT_VI} Không hỏi lại, tạo luôn.`;
+};
 
 /**
  * `face`: who the second attached picture is a portrait of. Measured
@@ -790,19 +841,47 @@ export function parseEditPlan(
   const list: any[] = Array.isArray(o?.scenes) ? o.scenes : [];
   if (list.length < scenes.length) throw new Error(`"scenes" needs ${scenes.length} entries, got ${list.length}`);
   const num = (v: unknown, d: number) => (typeof v === "number" && Number.isFinite(v) ? v : d);
-  let holds = 0;
-  for (const x of list)
-    for (const s of Array.isArray(x?.shots) ? x.shots : []) {
-      if (s?.hold !== true || s.source !== "clip") continue;
-      if (++holds > MAX_HOLDS) s.hold = false;
-      // Slow motion belongs to the main takeaway only.
-      else if (x.key !== true && Number(s.rate) < 0.9) s.rate = 0.9;
+  // Match each scene by explicit scene number first; only fall back positionally to unnumbered entries.
+  const used = new Set<any>();
+  const matched = scenes.map((_, i) => {
+    const byNum = list.find((s) => Number(s?.scene) === i + 1);
+    if (byNum) {
+      used.add(byNum);
+      return byNum;
     }
-  const out = scenes.map(({ seconds: sec, breaks, clips = [CLIP_SEC], words = "" }, i): PlanScene => {
-    const x = list.find((s) => Number(s?.scene) === i + 1) ?? list[i];
-    const lens = clips.map((c) => (typeof c === "number" ? { sec: c } : c));
-    const shots = Array.isArray(x?.shots) && x.shots.length ? normalizeShots(x.shots, sec, lens, { format, breaks }) : autoShots({ audio: "", image: "", durationSec: sec, captions: [], clips: lens.map((c, k) => ({ file: String(k), ...c })) }, format);
+    const pos = list[i];
+    if (pos && !used.has(pos) && (pos.scene === undefined || pos.scene === null)) {
+      used.add(pos);
+      return pos;
+    }
+    throw new Error(`missing scene ${i + 1}`);
+  });
+  // Deduplicate key: true (one main takeaway only) before enforcing MAX_HOLDS and slow-motion rules.
+  let seenKey = false;
+  const prepared = matched.map((x) => {
     const ost = typeof x?.onScreenText === "string" ? takeawayText(x.onScreenText) : "";
+    let isKey = Boolean(ost && x?.key === true);
+    if (isKey) {
+      if (seenKey) isKey = false;
+      else seenKey = true;
+    }
+    return { x, ost, isKey };
+  });
+  let holds = 0;
+  const out = scenes.map(({ seconds: sec, breaks, clips = [CLIP_SEC], words = "" }, i): PlanScene => {
+    const { x, ost, isKey } = prepared[i];
+    const rawShots = Array.isArray(x?.shots)
+      ? x.shots.map((s: any) => {
+          if (s?.hold !== true || s?.source !== "clip") return s;
+          const copy = { ...s };
+          if (++holds > MAX_HOLDS) copy.hold = false;
+          // Slow motion belongs to the main takeaway only.
+          else if (!isKey && Number(copy.rate) < 0.9) copy.rate = 0.9;
+          return copy;
+        })
+      : [];
+    const lens = clips.map((c) => (typeof c === "number" ? { sec: c } : c));
+    const shots = rawShots.length ? normalizeShots(rawShots, sec, lens, { format, breaks }) : autoShots({ audio: "", image: "", durationSec: sec, captions: [], clips: lens.map((c, k) => ({ file: String(k), ...c })) }, format);
     const transition = TRANSITIONS.includes(x?.transition) && i > 0 ? (x.transition as PlanScene["transition"]) : "cut";
     const lower = words.toLowerCase();
     // Only words the narration really says can be highlighted.
@@ -817,13 +896,10 @@ export function parseEditPlan(
       onScreenText: ost || undefined,
       textAt: ost ? (i === 0 ? 0 : Math.round(Math.min(Math.max(0, sec - 1.5), Math.max(0, num(x?.textAt, 0.3))) * 10) / 10) : undefined,
       emphasis: emphasis.length ? emphasis : undefined,
-      key: ost && x?.key === true ? true : undefined,
+      key: isKey ? true : undefined,
       ...soundsOf(x, sec),
     };
   });
-  // One main takeaway only: the first marked scene keeps it.
-  let seen = false;
-  for (const sc of out) if (sc.key) seen ? (sc.key = undefined) : (seen = true);
   const t = o?.thumbnail ?? {};
   const scene = Math.min(scenes.length, Math.max(1, Math.round(num(t.scene, 1))));
   const thumbText = typeof t.text === "string" && t.text.trim() ? t.text.trim().split(/\s+/).slice(0, 5).join(" ") : fallbackThumb;
@@ -865,7 +941,17 @@ Otherwise answer the full corrected plan as one \`\`\`json block, then a short V
 }
 
 /** What a review says it changed: the text after its JSON block, without the verdict line. */
-export const reviewChanges = (text: string) => text.slice(text.lastIndexOf("```") + 3).replace(/VERDICT:\s*\w+\s*$/i, "").trim().slice(0, 1500);
+export function reviewChanges(text: string): string {
+  const fence = text.lastIndexOf("```");
+  let after = "";
+  if (fence !== -1) {
+    after = text.slice(fence + 3);
+  } else {
+    const close = text.lastIndexOf("}");
+    if (close !== -1) after = text.slice(close + 1);
+  }
+  return after.replace(/(?:\*{1,2})?VERDICT(?:\*{1,2})?:\s*(?:\*{1,2})?\w+(?:\*{1,2})?\s*$/i, "").trim().slice(0, 1500);
+}
 
 /** Claude looks at frames of the render (Read tool) and answers the plan again, or approves it. */
 export async function reviewEdit(

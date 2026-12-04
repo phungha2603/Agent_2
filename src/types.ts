@@ -68,6 +68,8 @@ export interface SendOptions {
   wantUsage?: boolean;
   /** Gemini strong calls: calls with the same key continue one Antigravity conversation (e.g. "video-<id>"). */
   session?: string;
+  /** macOS sandbox-exec profile string for unattended Claude CLI builds (styledFilm, hyperframes). */
+  sandboxProfile?: string;
 }
 
 export interface Agent {

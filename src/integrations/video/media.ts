@@ -1,4 +1,5 @@
 import { deflateSync } from "node:zlib";
+import { alignWordsToWav } from "./align.js";
 
 /**
  * WAV helpers for the voice track. The TTS returns LINEAR16 as a
@@ -14,7 +15,7 @@ export interface Pcm {
 }
 
 export function parseWav(buf: Buffer): Pcm {
-  if (buf.toString("ascii", 0, 4) !== "RIFF" || buf.toString("ascii", 8, 12) !== "WAVE") throw new Error("not a WAV file");
+  if (buf.length < 12 || buf.toString("ascii", 0, 4) !== "RIFF" || buf.toString("ascii", 8, 12) !== "WAVE") throw new Error("not a WAV file");
   let off = 12;
   let fmt: Omit<Pcm, "data"> | undefined;
   while (off + 8 <= buf.length) {
@@ -22,7 +23,14 @@ export function parseWav(buf: Buffer): Pcm {
     const size = buf.readUInt32LE(off + 4);
     const body = off + 8;
     if (id === "fmt ") {
-      fmt = { channels: buf.readUInt16LE(body + 2), sampleRate: buf.readUInt32LE(body + 4), bitsPerSample: buf.readUInt16LE(body + 14) };
+      if (size < 16 || body + 16 > buf.length) throw new Error("WAV fmt chunk is truncated");
+      const audioFormat = buf.readUInt16LE(body);
+      if (audioFormat !== 1) throw new Error(`unsupported WAV audioFormat ${audioFormat} (expected PCM = 1)`);
+      const channels = buf.readUInt16LE(body + 2);
+      const sampleRate = buf.readUInt32LE(body + 4);
+      const bitsPerSample = buf.readUInt16LE(body + 14);
+      if (!(sampleRate > 0 && channels > 0 && bitsPerSample > 0)) throw new Error("invalid WAV fmt parameters");
+      fmt = { channels, sampleRate, bitsPerSample };
     } else if (id === "data") {
       if (!fmt) throw new Error("WAV data before fmt chunk");
       // Some encoders write 0 or 0xFFFFFFFF for a streamed data size.
@@ -219,6 +227,25 @@ export function captionChunks(text: string, start: number, duration: number, max
 }
 
 /**
+ * Like `captionChunks`, but aligns words against real speech pauses in `wav`
+ * when available; falls back to `captionChunks` when `wav` is omitted or flat.
+ */
+export function captionChunksAligned(text: string, start: number, duration: number, maxWords = 7, wav?: Pcm): Caption[] {
+  const words = text.trim().split(/\s+/).filter(Boolean);
+  if (!words.length) return [];
+  if (!wav) return captionChunks(text, start, duration, maxWords);
+  const groups = captionGroups(words, maxWords);
+  const aligned = alignWordsToWav(wav, words, start, start + duration);
+  const timed: CaptionWord[] = aligned.map((w) => ({ start: w.start, end: w.end, text: w.word }));
+  let k = 0;
+  return groups.map((g) => {
+    const ws = timed.slice(k, k + g.length);
+    k += g.length;
+    return { start: ws[0].start, end: ws[ws.length - 1].end, text: g.join(" "), words: ws };
+  });
+}
+
+/**
  * Where the voice really is in a clip: TTS files carry silence at both
  * ends, and captions timed over the whole file run early and late. 20 ms
  * windows; voiced = louder than 6 % of the loudest window.
@@ -253,7 +280,7 @@ const round = (n: number) => Math.round(n * 1000) / 1000;
  * sweep), so the video carries no sound effect that belongs to anyone else.
  * Seeded: every render gets the same file.
  */
-export function whooshWav(sampleRate = 44100, seconds = 0.42): Buffer {
+export function whooshWav(sampleRate = 48000, seconds = 0.42): Buffer {
   const n = Math.round(sampleRate * seconds);
   const data = Buffer.alloc(n * 2);
   let seed = 7;

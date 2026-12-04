@@ -1,4 +1,5 @@
 import { AUDIENCE } from "./brief.js";
+import { sanitizeYoutubeTags } from "./publish.js";
 import { extractJson, lengthOf, withLanguage } from "./script.js";
 import type { Language, Script, SeoPack, VideoJob } from "./types.js";
 
@@ -38,6 +39,7 @@ Answer with exactly one \`\`\`json block:
 }
 
 const str = (v: unknown) => (typeof v === "string" ? v.trim() : "");
+const cleanYt = (s: string) => s.replace(/[<>]/g, "").trim();
 const list = (v: unknown, max: number, len: number) =>
   (Array.isArray(v) ? v : [])
     .map(str)
@@ -54,8 +56,10 @@ export function clickbaitIssues(title: string): string[] {
   const lower = title.toLowerCase();
   const bait = BAIT.filter((w) => lower.includes(w));
   if (bait.length) issues.push(`từ giật gân: ${bait.join(", ")}`);
-  const caps = title.split(/\s+/).filter((w) => w.length > 2 && /\p{Lu}/u.test(w) && w === w.toUpperCase() && /\p{L}/u.test(w));
-  if (caps.length > 1) issues.push("viết hoa toàn bộ");
+  // Ignore short 2–4 letter acronyms (NASA, GPS, DNA) unless 3+ ALL CAPS words appear.
+  const allCaps = title.split(/\s+/).filter((w) => w.length > 2 && /\p{Lu}/u.test(w) && w === w.toUpperCase() && /\p{L}/u.test(w));
+  const longCaps = allCaps.filter((w) => w.replace(/[^\p{L}]/gu, "").length >= 5);
+  if (longCaps.length > 1 || allCaps.length > 2) issues.push("viết hoa toàn bộ");
   if ((title.match(/[!?]/g) ?? []).length > 1) issues.push("nhiều dấu ! hoặc ?");
   if (/\p{Extended_Pictographic}/u.test(title)) issues.push("có emoji");
   if (title.length > 70) issues.push(`dài ${title.length} ký tự (nên ≤ 70)`);
@@ -64,29 +68,23 @@ export function clickbaitIssues(title: string): string[] {
 
 export function parseSeo(text: string): SeoDraft {
   const o = extractJson(text) as any;
-  const titles = list(o?.titles, 3, 100);
-  if (!titles.length && str(o?.title)) titles.push(str(o.title).slice(0, 100));
+  const titles = list(o?.titles, 3, 100).map(cleanYt).filter(Boolean);
+  if (!titles.length && str(o?.title)) titles.push(cleanYt(str(o.title)).slice(0, 100));
   if (!titles.length) throw new Error('missing "titles"');
-  const description = str(o?.description).slice(0, 4500);
+  const description = cleanYt(str(o?.description)).slice(0, 4500);
   if (!description) throw new Error('missing "description"');
   const titleOptions = titles.map((t) => ({ title: t, issues: clickbaitIssues(t) }));
   const hashtags = list(o?.hashtags, 8, 40)
-    .map((h) => h.replace(/\s+/g, ""))
+    .map((h) => h.replace(/\s+/g, "").replace(/[<>]/g, ""))
+    .filter(Boolean)
     .map((h) => (h.startsWith("#") ? h : `#${h}`));
-  const tags: string[] = [];
-  let room = 450; // YouTube's limit on all keywords together
-  for (const t of list(o?.tags, 30, 60)) {
-    const v = t.replace(/[<>,]/g, "");
-    if (!v || tags.includes(v) || v.length + 1 > room) continue;
-    tags.push(v);
-    room -= v.length + 1;
-  }
+  const tags = sanitizeYoutubeTags(list(o?.tags, 30, 60));
   return {
     // The first variant without issues is the default; the CEO can pick another.
     title: (titleOptions.find((t) => !t.issues.length) ?? titleOptions[0]).title,
     titleOptions,
     description,
-    keyPoints: list(o?.keyPoints, 3, 200),
+    keyPoints: list(o?.keyPoints, 3, 200).map(cleanYt),
     followUps: list(o?.followUps, 5, 120),
     hashtags,
     tags,
@@ -94,15 +92,15 @@ export function parseSeo(text: string): SeoDraft {
   };
 }
 
-export function mockSeo(script: Script): SeoDraft {
+export function mockSeo(script: Script, lang: Language = "vi"): SeoDraft {
   return {
-    title: script.title,
-    titleOptions: [{ title: script.title, issues: clickbaitIssues(script.title) }],
-    description: script.description,
+    title: cleanYt(script.title),
+    titleOptions: [{ title: cleanYt(script.title), issues: clickbaitIssues(script.title) }],
+    description: cleanYt(script.description),
     keyPoints: [],
     followUps: [],
-    hashtags: ["#GiaiThich", "#KienThuc"],
-    tags: script.tags,
+    hashtags: lang === "en" ? ["#Explainer", "#Science"] : ["#GiaiThich", "#KienThuc"],
+    tags: sanitizeYoutubeTags(script.tags),
     thumbnailText: script.thumbnailText,
   };
 }
@@ -118,7 +116,12 @@ export function mergeSeo(old: SeoDraft, fresh: SeoDraft, part: SeoPart): SeoDraf
 /** What each part of the video is made from, and whether it is safe to publish as is. */
 export function rightsChecks(
   job: VideoJob & { engine?: string; voice?: string },
-  ctx: { clonedVoices: string[]; voicesUsed: string[]; music?: { source: "acestep" | "openverse" | "folder"; title?: string; creator?: string; license: string; url?: string } },
+  ctx: {
+    clonedVoices: string[];
+    voicesUsed: string[];
+    music?: { source: "acestep" | "openverse" | "folder"; title?: string; creator?: string; license: string; url?: string };
+    sfxCount?: number;
+  },
 ): { ok: boolean; text: string }[] {
   const checks: { ok: boolean; text: string }[] = [];
   if (job.engine === "lumreels") checks.push({ ok: true, text: "Hình: LumReels tự dựng bằng code (không dùng ảnh của người khác)." });
@@ -128,7 +131,9 @@ export function rightsChecks(
   checks.push(
     cloned.length
       ? { ok: false, text: `Giọng nhái: ${cloned.join(", ")}. Chỉ đăng nếu chủ giọng đã đồng ý.` }
-      : { ok: true, text: "Giọng: giọng có sẵn của VieNeu-TTS (Apache-2.0)." },
+      : job.language === "en"
+        ? { ok: true, text: "Giọng: giọng tiếng Anh có sẵn của Kokoro-82M (Apache-2.0)." }
+        : { ok: true, text: "Giọng: giọng có sẵn của VieNeu-TTS (Apache-2.0)." },
   );
   checks.push(
     job.engine === "lumreels"
@@ -137,6 +142,7 @@ export function rightsChecks(
         ? musicCheck(ctx.music)
         : { ok: true, text: "Âm nhạc: không dùng nhạc nền; tiếng chuyển cảnh do hệ thống tự tạo (không có nguy cơ Content ID)." },
   );
+  if (ctx.sfxCount) checks.push({ ok: true, text: `Tiếng động (${ctx.sfxCount}): tự tổng hợp hoặc Openverse CC0 (đã lưu file .license.txt trong data/video/sfx/).` });
   if (job.sources) checks.push({ ok: true, text: "Nội dung: dựa trên tài liệu tham khảo bạn đưa — nên ghi nguồn trong mô tả nếu lấy số liệu từ đó." });
   checks.push({ ok: true, text: "YouTube: tự khai báo nội dung tạo bằng AI (containsSyntheticMedia)." });
   return checks;
@@ -144,16 +150,25 @@ export function rightsChecks(
 
 type MusicCredit = NonNullable<Parameters<typeof rightsChecks>[1]["music"]>;
 
+function formatLicense(license: string, lang: Language): string {
+  const trimmed = license.trim();
+  if (/^cc0\s*\(/i.test(trimmed)) return lang === "en" ? "CC0 (Public Domain)" : "CC0 (miền công cộng)";
+  return trimmed;
+}
+
 function musicCheck(m: MusicCredit): { ok: boolean; text: string } {
   if (m.source === "acestep") return { ok: true, text: "Nhạc nền: AI sáng tác riêng cho video này (ACE-Step 1.5, MIT) — không lấy từ bài có sẵn. Tiếng chuyển cảnh do hệ thống tự tạo." };
-  if (m.source === "openverse") return { ok: true, text: `Nhạc nền: "${m.title ?? "không tên"}"${m.creator ? ` — ${m.creator}` : ""}, ${m.license}${m.url ? ` (${m.url})` : ""}. Đã ghi nguồn cuối mô tả.` };
+  if (m.source === "openverse") return { ok: true, text: `Nhạc nền: "${m.title ?? "không tên"}"${m.creator ? ` — ${m.creator}` : ""}, ${formatLicense(m.license, "vi")}${m.url ? ` (${m.url})` : ""}. Đã ghi nguồn cuối mô tả.` };
   return m.license
     ? { ok: true, text: `Nhạc nền: ${m.title} — giấy phép: ${m.license}. Tiếng chuyển cảnh do hệ thống tự tạo.` }
     : { ok: false, text: `Nhạc nền: ${m.title} — chưa có file giấy phép (${m.title}.license.txt). Chỉ đăng nếu bạn chắc chắn có quyền dùng bài này.` };
 }
 
 /** A courtesy credit line for music someone else made (CC0 needs none, but it is fair to give). */
-export const musicCreditLine = (m?: MusicCredit, lang: Language = "vi") => (m?.source === "openverse" ? `${lang === "en" ? "Music" : "Nhạc nền"}: "${m.title ?? (lang === "en" ? "untitled" : "không tên")}"${m.creator ? ` — ${m.creator}` : ""} (${m.license}${m.url ? `, ${m.url}` : ""})` : "");
+export const musicCreditLine = (m?: MusicCredit, lang: Language = "vi") =>
+  m?.source === "openverse"
+    ? `${lang === "en" ? "Music" : "Nhạc nền"}: "${m.title ?? (lang === "en" ? "untitled" : "không tên")}"${m.creator ? ` — ${m.creator}` : ""} (${formatLicense(m.license, lang)}${m.url ? `, ${m.url}` : ""})`
+    : "";
 
 /** The three key points as a block for a description or a post. */
 export const keyPointsBlock = (points: string[] = [], lang: Language = "vi") => (points.length ? `${lang === "en" ? "Key points" : "Ý chính"}:\n${points.map((p) => `• ${p}`).join("\n")}` : "");
@@ -161,11 +176,21 @@ export const keyPointsBlock = (points: string[] = [], lang: Language = "vi") => 
 /** Title, description and keywords to upload: the SEO pack when there is one, else the script's own. */
 export function publishText(script: Script, seo?: SeoPack, music?: MusicCredit, lang: Language = "vi"): Script {
   const credit = musicCreditLine(music, lang);
-  if (!seo) return credit ? { ...script, description: `${script.description}\n\n${credit}` } : script;
+  if (!seo) {
+    const base = cleanYt(script.description);
+    const full = credit ? `${base}\n\n${credit}` : base;
+    return { ...script, title: cleanYt(script.title).slice(0, 100), description: full.slice(0, 5000), tags: sanitizeYoutubeTags(script.tags) };
+  }
+  const tail = [keyPointsBlock(seo.keyPoints, lang), credit, seo.hashtags.join(" ")].filter(Boolean).map(cleanYt);
+  const tailText = tail.join("\n\n");
+  // Keep total description within YouTube's 5,000-char hard limit without clipping credits or hashtags.
+  const room = Math.max(0, 5000 - (tailText ? tailText.length + 2 : 0));
+  const body = cleanYt(seo.description).slice(0, room);
+  const description = [body, ...tail].filter(Boolean).join("\n\n").slice(0, 5000);
   return {
     ...script,
-    title: seo.title,
-    description: [seo.description, keyPointsBlock(seo.keyPoints, lang), credit, seo.hashtags.join(" ")].filter(Boolean).join("\n\n"),
-    tags: seo.tags.length ? seo.tags : script.tags,
+    title: cleanYt(seo.title).slice(0, 100),
+    description,
+    tags: sanitizeYoutubeTags(seo.tags.length ? seo.tags : script.tags),
   };
 }

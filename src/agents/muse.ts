@@ -1,5 +1,7 @@
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { StdioClientTransport } from "@modelcontextprotocol/sdk/client/stdio.js";
+import path from "node:path";
+import { childEnv } from "../integrations/video/env.js";
 import type { Agent, AgentResponse, SendOptions, TaskContext } from "../types.js";
 import { formatContext } from "./context.js";
 
@@ -41,6 +43,13 @@ export function createMuseAgent(opts: { serverPath: string; profileDir?: string;
   // erroring. getClient() below waits on this so the handoff is sequential.
   let closing: Promise<void> = Promise.resolve();
 
+  function scheduleClose(pending: Promise<Client> | null): Promise<void> {
+    if (!pending) return closing;
+    const next = pending.then((old) => old.close()).catch(() => {});
+    closing = closing.then(() => next);
+    return closing;
+  }
+
   function getClient(): Promise<Client> {
     if (!clientPromise) {
       clientPromise = closing
@@ -53,11 +62,10 @@ export function createMuseAgent(opts: { serverPath: string; profileDir?: string;
             // orchestrator never uses — and with an account pool, every
             // server after the first failed to bind it and crashed, so all
             // but one account answered "Connection closed".
-            env: {
-              ...processEnvSnapshot(),
+            env: museChildEnv({
               MUSE_SHIM_PORT: "0",
               ...(opts.profileDir ? { MUSE_PROFILE_DIR: opts.profileDir } : {}),
-            },
+            }),
           });
           const c = new Client({ name: "ai-company-orchestrator", version: "0.1.0" });
           await c.connect(transport);
@@ -85,7 +93,7 @@ export function createMuseAgent(opts: { serverPath: string; profileDir?: string;
     async close(): Promise<void> {
       const pending = clientPromise;
       clientPromise = null;
-      if (pending) await (await pending.catch(() => null))?.close();
+      await scheduleClose(pending);
     },
     async media(prompt: string, mopts: MuseMediaOptions): Promise<MuseMediaResult> {
       const clientRef = getClient();
@@ -116,6 +124,7 @@ export function createMuseAgent(opts: { serverPath: string; profileDir?: string;
         if (!files.length && !chat.timedOut && Date.now() - began < timeoutSec * 500) {
           // Muse sometimes asks to confirm before generating: confirm once (not when most of the wait is already spent).
           chat = await call("muse_chat", { prompt: "Đồng ý. Tạo ngay đúng như mô tả trên, không cần hỏi thêm.", timeout_sec: chatSec }, chatSec);
+          if (mopts.want === "video" && !chat.timedOut && VIDEO_BLOCKED.test(String(chat.reply ?? ""))) throw new MuseVideoBlocked(String(chat.reply).split("\n")[0].slice(0, 300));
           files = await collectMedia(call, prompt, thread, mopts.dir, mopts.signal, { totalMs: chat.timedOut ? left() : MEDIA_WAIT_MS, want: mopts.want, wantMs: left(), marker });
         }
         if (!files.length && chat.timedOut) throw new Error(`Muse chưa tạo xong sau ${Math.round((Date.now() - began) / 1000)} giây.`);
@@ -125,7 +134,7 @@ export function createMuseAgent(opts: { serverPath: string; profileDir?: string;
       } catch (err) {
         if (clientPromise === clientRef && !(err instanceof MuseVideoBlocked)) {
           clientPromise = null;
-          closing = clientRef.then((old) => old.close()).catch(() => {});
+          scheduleClose(clientRef);
         }
         throw err;
       }
@@ -161,7 +170,7 @@ export function createMuseAgent(opts: { serverPath: string; profileDir?: string;
         // failure may already have replaced it).
         if (clientPromise === clientRef) {
           clientPromise = null;
-          closing = clientRef.then((old) => old.close()).catch(() => {});
+          scheduleClose(clientRef);
         }
         throw err;
       }
@@ -176,7 +185,7 @@ export function createMuseAgent(opts: { serverPath: string; profileDir?: string;
         // fresh server and browser on the next call is what clears it.
         if (clientPromise === clientRef) {
           clientPromise = null;
-          closing = clientRef.then((old) => old.close()).catch(() => {});
+          scheduleClose(clientRef);
         }
         throw new Error(toolError(rawText));
       }
@@ -299,7 +308,14 @@ const MEDIA_WAIT_MS = 240_000;
 const CHAT_WAIT_SEC = 180;
 const MEDIA_POLL_MS = 3_000;
 const MEDIA_RETRY_MS = 20_000;
+const OBVIOUS_IMAGE_URL = /\.(?:webp|png|jpe?g|gif)(?:[?#]|$)/i;
 const squash = (t: string) => t.replace(/\s+/g, " ").trim();
+
+function abortError(): Error {
+  const err = new Error("stopped by the CEO");
+  err.name = "AbortError";
+  return err;
+}
 
 /**
  * The media Muse attached after `prompt`. Muse keeps one conversation per
@@ -325,7 +341,19 @@ export async function collectMedia(
 ): Promise<MuseMediaFile[]> {
   const { readFile, unlink } = await import("node:fs/promises");
   const head = squash(prompt).slice(0, 120);
-  const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
+  const sleep = (ms: number) =>
+    new Promise<void>((resolve) => {
+      if (signal?.aborted) return resolve();
+      const t = setTimeout(() => {
+        signal?.removeEventListener("abort", onAbort);
+        resolve();
+      }, ms);
+      const onAbort = () => {
+        clearTimeout(t);
+        resolve();
+      };
+      signal?.addEventListener("abort", onAbort, { once: true });
+    });
   const ownMedia = async () => {
     const chat = await call("muse_read_chat", { max: 60 }, 120);
     const msgs: { role?: string; text?: string; media?: string[] }[] = Array.isArray(chat?.messages) ? chat.messages : [];
@@ -346,6 +374,11 @@ export async function collectMedia(
       await sleep(wait.pollMs ?? MEDIA_POLL_MS);
     }
   };
+  // Track URLs and filenames already inspected and confirmed not to match `wait.want`
+  // so subsequent poll passes skip re-downloading the whole thread when nothing new appeared.
+  const checkedNonMatchUrls = new Set<string>();
+  const seenOnPage = new Set<string>();
+  const seenFileNames = new Set<string>();
   const download = async (ours: Set<string>) => {
     const res = await call("muse_media", { download: true, dir }, 300);
     const urls: string[] = Array.isArray(res?.urls) ? res.urls : [];
@@ -354,10 +387,28 @@ export async function collectMedia(
     // saved[i] is the download of urls[i].
     for (const [i, s] of saved.entries()) {
       if (!s.file) continue;
-      const head = await readFile(s.file).then((b) => b.subarray(0, 16), () => Buffer.alloc(0));
-      const type = sniffMedia(head);
-      if (ours.has(urls[i]) && type && (s.bytes ?? 0) > 10_000) out.push({ path: s.file, bytes: s.bytes ?? 0, ...type });
-      else await unlink(s.file).catch(() => {});
+      const url = urls[i];
+      if (!url || !ours.has(url)) {
+        await unlink(s.file).catch(() => {});
+        continue;
+      }
+      const base = path.basename(s.file);
+      if (wait.want && seenFileNames.has(base)) {
+        await unlink(s.file).catch(() => {});
+        continue;
+      }
+      const hdr = await readFile(s.file).then((b) => b.subarray(0, 16), () => Buffer.alloc(0));
+      const type = sniffMedia(hdr);
+      if (type && (s.bytes ?? 0) > 10_000) {
+        if (wait.want && type.kind !== wait.want) {
+          if (url.startsWith("blob:")) seenOnPage.add(url);
+          else checkedNonMatchUrls.add(url);
+          seenFileNames.add(base);
+        }
+        out.push({ path: s.file, bytes: s.bytes ?? 0, ...type });
+      } else {
+        await unlink(s.file).catch(() => {});
+      }
     }
     return out;
   };
@@ -367,9 +418,17 @@ export async function collectMedia(
   for (let pass = 0; ; pass++) {
     // A reloaded page shows a clip's poster some seconds before the clip itself: every other pass reads the
     // page as it stands instead of reloading, or each look would come just too early again.
-    if (pass % 2 === 0) await call("muse_open_chat", { target: thread || "https://muse.ai/" }, 120);
+    if (pass % 2 === 0) {
+      await call("muse_open_chat", { target: thread || "https://muse.ai/" }, 120);
+      seenOnPage.clear();
+    }
     const ours = pass % 2 === 0 ? await until((n) => n >= previews.size) : await ownMedia();
-    const out = ours.size ? await download(ours) : [];
+    const hasCandidate = [...ours].some((u) => {
+      if (checkedNonMatchUrls.has(u) || seenOnPage.has(u)) return false;
+      if (wait.want === "video" && !u.startsWith("blob:") && OBVIOUS_IMAGE_URL.test(u)) return false;
+      return true;
+    });
+    const out = hasCandidate ? await download(ours) : [];
     if (!wait.want || out.some((f) => f.kind === wait.want) || Date.now() >= wantBy || signal?.aborted) return out;
     await Promise.all(out.map((f) => unlink(f.path).catch(() => {})));
     await sleep(wait.retryMs ?? MEDIA_RETRY_MS);
@@ -453,12 +512,46 @@ export function createMusePoolAgent(pool: PoolAccount[], opts: { cooldownMs?: nu
     busyViewers.add(viewerOf.get(pick) ?? `#${pick}`);
     return pick;
   }
-  async function acquire(usable?: (i: number) => boolean): Promise<number> {
-    await probe(pool.map((_, i) => i).filter((i) => usable?.(i) ?? true));
+  async function acquire(usable?: (i: number) => boolean, signal?: AbortSignal): Promise<number> {
+    if (signal?.aborted) throw abortError();
+    const waitProbe = probe(pool.map((_, i) => i).filter((i) => usable?.(i) ?? true));
+    if (signal) {
+      await new Promise<void>((resolve, reject) => {
+        if (signal.aborted) return reject(abortError());
+        const onAbort = () => reject(abortError());
+        signal.addEventListener("abort", onAbort, { once: true });
+        waitProbe.then(
+          () => {
+            signal.removeEventListener("abort", onAbort);
+            resolve();
+          },
+          (err) => {
+            signal.removeEventListener("abort", onAbort);
+            reject(err);
+          },
+        );
+      });
+    } else {
+      await waitProbe;
+    }
     for (;;) {
+      if (signal?.aborted) throw abortError();
       const i = tryTake(usable);
       if (i !== undefined) return i;
-      await new Promise<void>((resolve) => waiters.push(resolve));
+      await new Promise<void>((resolve, reject) => {
+        if (signal?.aborted) return reject(abortError());
+        const onAbort = () => {
+          const idx = waiters.indexOf(wake);
+          if (idx !== -1) waiters.splice(idx, 1);
+          reject(abortError());
+        };
+        const wake = () => {
+          signal?.removeEventListener("abort", onAbort);
+          resolve();
+        };
+        waiters.push(wake);
+        signal?.addEventListener("abort", onAbort, { once: true });
+      });
     }
   }
   function release(index: number): void {
@@ -467,8 +560,8 @@ export function createMusePoolAgent(pool: PoolAccount[], opts: { cooldownMs?: nu
     for (const wake of waiters.splice(0)) wake();
   }
 
-  async function onAccount<T>(run: (account: PoolAccount) => Promise<T>, usable?: (i: number) => boolean): Promise<T> {
-    const index = await acquire(usable);
+  async function onAccount<T>(run: (account: PoolAccount) => Promise<T>, usable?: (i: number) => boolean, signal?: AbortSignal): Promise<T> {
+    const index = await acquire(usable, signal);
     try {
       const res = await run(pool[index]);
       failedAt.delete(index);
@@ -492,10 +585,10 @@ export function createMusePoolAgent(pool: PoolAccount[], opts: { cooldownMs?: nu
 
   /** A clip goes to the next account when one says it can't make videos; when none can, that answer is thrown — and all are asked afresh next time. */
   async function media(prompt: string, mopts: MuseMediaOptions): Promise<MuseMediaResult> {
-    if (mopts.want !== "video") return onAccount((a) => a.media!(prompt, mopts), makes);
+    if (mopts.want !== "video") return onAccount((a) => a.media!(prompt, mopts), makes, mopts.signal);
     for (;;) {
       try {
-        return await onAccount((a) => a.media!(prompt, mopts), (i) => !neverVideo.has(i) && !noVideo.has(i));
+        return await onAccount((a) => a.media!(prompt, mopts), (i) => !neverVideo.has(i) && !noVideo.has(i), mopts.signal);
       } catch (err) {
         if (!(err instanceof MuseVideoBlocked)) throw err;
         if (pool.every((_, i) => excluded.has(i) || neverVideo.has(i) || noVideo.has(i))) {
@@ -508,7 +601,7 @@ export function createMusePoolAgent(pool: PoolAccount[], opts: { cooldownMs?: nu
 
   return {
     role: "muse",
-    send: (prompt: string, context: TaskContext, sendOpts?: SendOptions) => onAccount((a) => a.send(prompt, context, sendOpts), sendOpts?.talkOnly ? talks : undefined),
+    send: (prompt: string, context: TaskContext, sendOpts?: SendOptions) => onAccount((a) => a.send(prompt, context, sendOpts), sendOpts?.talkOnly ? talks : undefined, sendOpts?.signal),
     ...(pool.every((a) => a.media) ? { media, parallel: pool.length - neverVideo.size, clipParallel: pool.length - neverVideo.size } : {}),
     async close(): Promise<void> {
       await Promise.all(pool.map((account) => account.close?.()));
@@ -516,9 +609,10 @@ export function createMusePoolAgent(pool: PoolAccount[], opts: { cooldownMs?: nu
   };
 }
 
-function processEnvSnapshot(): Record<string, string> {
+function museChildEnv(extra: Record<string, string>): Record<string, string> {
+  const raw = childEnv(extra, { keep: ["MUSE_PROXY", "MUSE_PROXY_USER", "MUSE_PROXY_PASS"] });
   const env: Record<string, string> = {};
-  for (const [k, v] of Object.entries(process.env)) {
+  for (const [k, v] of Object.entries(raw)) {
     if (v !== undefined) env[k] = v;
   }
   return env;

@@ -1,5 +1,6 @@
-import { readFile, writeFile, mkdir } from "node:fs/promises";
+import { readFile, mkdir } from "node:fs/promises";
 import path from "node:path";
+import { writeFileAtomic } from "../../store/atomicWrite.js";
 
 /**
  * awesome-opus5-5-videos (github.com/yihui-dev/awesome-opus5-5-videos, MIT):
@@ -47,13 +48,13 @@ export async function loadPromptLibrary(repoDir: string, outDir: string): Promis
   ].join("\n");
   await mkdir(outDir, { recursive: true });
   const file = path.join(outDir, "prompt-library.md");
-  await writeFile(file, md);
+  await writeFileAtomic(file, md);
   const index = list.map((p) => ({ p, words: new Set(tokens(p.prompt)) }));
   return {
     file,
     count: list.length,
     pick(words, n = 4) {
-      const want = tokens(words);
+      const want = [...new Set(tokens(words))];
       return index
         .map(({ p, words: w }) => ({ p, score: want.reduce((s, x) => s + (w.has(x) ? 1 : 0), 0) + (p.category === "explainer" ? 1.5 : p.category === "motion" ? 1 : 0) }))
         .sort((a, b) => b.score - a.score)

@@ -30,7 +30,7 @@ src/
     video/             tab Auto Video (service.ts là máy trạng thái; ~35 file theo chủ đề)
   scripts/        đăng nhập Muse / Gemini web / YouTube, thiết lập Telegram
 playbooks/        AG-01.md … AG-16.md, nhúng vào prompt theo vị trí
-test/             vitest, ~385 test
+test/             vitest, ~430 test
 data/             dữ liệu chạy (KHÔNG commit)
 deploy/, DEPLOY.md   triển khai
 docs/             tài liệu chi tiết (xem bên dưới)
@@ -65,9 +65,9 @@ docs/             tài liệu chi tiết (xem bên dưới)
 ## Lệnh
 
 - `npx tsc -p . --noEmit` — kiểm tra kiểu (phải sạch).
-- `npx vitest run test/<file>.test.ts` — chạy file liên quan. Cả bộ (`npx vitest run`, ~385 test) chỉ chạy trước khi commit, và chỉ commit khi nó qua.
+- `npx vitest run test/<file>.test.ts` — chạy file liên quan. Cả bộ (`npx vitest run`, ~430 test; 5 test mở cổng 127.0.0.1 — `auth.test.ts`, 2 test ACE-Step/VieNeu trong `video.test.ts` — chỉ chạy được ngoài sandbox) chỉ chạy trước khi commit, và chỉ commit khi nó qua.
 - `node --check src/dashboard/public/app.js` — cú pháp giao diện (tương tự cho `video.js`…).
-- Test Auto Video: `test/video.test.ts`, `videoEnglish.test.ts`, `videoTools.test.ts`, `styledUsage.test.ts`. Agent giả không chạy được tab Auto Video, nên luồng thật cần Claude/Gemini/Muse thật.
+- Test Auto Video: `test/video.test.ts`, `videoEnglish.test.ts`, `videoTools.test.ts`, `videoHardening.test.ts`, `styledUsage.test.ts`. Agent giả không chạy được tab Auto Video, nên luồng thật cần Claude/Gemini/Muse thật.
 - `MOCK_DELAY_MS=1200 npm run dashboard` — chạy thử bằng agent giả (provider = mock). Tab Auto Video không còn kiểu dựng chạy được bằng agent giả.
 - `npm run muse:accounts` — tình trạng các tài khoản Muse. `npm run gemini-web:login` — đăng nhập gemini.google.com (Chrome thường, thoát bằng ⌘Q).
 

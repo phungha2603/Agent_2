@@ -1,7 +1,7 @@
-import { extractJson } from "./script.js";
+import { extractJson, withLanguage } from "./script.js";
 import type { AiLookShot } from "./aiLook.js";
 import type { CollabState } from "./collab.js";
-import type { ClipFlag, Shot, VideoJob } from "./types.js";
+import { langOf, type ClipFlag, type Shot, type VideoJob } from "./types.js";
 
 /** A collab video: its script, scenes and what each scene was made from. */
 type FixJob = VideoJob & { collab?: CollabState };
@@ -90,7 +90,8 @@ const sceneFacts = (job: FixJob, scene?: number) => {
 
 /** The light model's look at a few shots; their frames are in its folder. */
 export function reviewPrompt(job: FixJob, shots: { n: number; s: AiLookShot }[]): string {
-  return `AI-LOOK REVIEW: You review shots of a finished Vietnamese video (${job.format === "short" ? "vertical 9:16" : job.format === "long" ? "16:9" : "1:1"}, title "${job.script?.title ?? job.topic}"). A pixel-statistics tool (rea-video) scored each shot but nobody has looked at the pictures. Open every image file listed below (they are in your current folder) and look at them before you answer.
+  const what = langOf(job) === "en" ? "a finished English video" : "a finished Vietnamese video";
+  return withLanguage(job, `AI-LOOK REVIEW: You review shots of ${what} (${job.format === "short" ? "vertical 9:16" : job.format === "long" ? "16:9" : "1:1"}, title "${job.script?.title ?? job.topic}"). A pixel-statistics tool (rea-video) scored each shot but nobody has looked at the pictures. Open every image file listed below (they are in your current folder) and look at them before you answer.
 Most pictures and clips are AI-made on purpose (Gemini pictures, Muse clips); HyperFrames scenes are motion graphics drawn in code on purpose. The question is what an ordinary viewer on a phone would notice as fake.
 
 ${shots
@@ -108,7 +109,7 @@ For each shot report, in Vietnamese:
 - mismatch: if the picture does not show what the narration says (a bicycle where the narration is about a motorbike), say so; else ""
 - reaWrong: if rea-video's label is clearly wrong for this shot, say why in one sentence; else ""
 Answer with exactly one \`\`\`json block:
-{"shots": [{"shot": ${shots[0]?.n ?? 1}, "verdict": "minor", "tells": ["..."], "mismatch": "", "reaWrong": ""}]}`;
+{"shots": [{"shot": ${shots[0]?.n ?? 1}, "verdict": "minor", "tells": ["..."], "mismatch": "", "reaWrong": ""}]}`);
 }
 
 export function parseReview(text: string, want: { n: number; s: AiLookShot }[]): ShotReview[] {
@@ -142,7 +143,8 @@ export function proposePrompt(job: FixJob, review: ShotReview[], common: string[
   clip moves: ${(st?.motions ?? (st?.motion ? [st.motion] : [])).join(" | ") || "—"}
   review: ${shots.length ? shots.map((r) => `shot ${r.shot} ${r.verdict}${r.tells.length ? `: ${r.tells.join("; ")}` : ""}${r.mismatch ? `; mismatch: ${r.mismatch}` : ""}${r.reaWrong ? `; rea-video wrong: ${r.reaWrong}` : ""}`).join(" / ") : "no shot reviewed"}`;
   });
-  return `AI-LOOK FIX PLAN: You fix what gives away a finished Vietnamese video as AI-made, before the owner publishes it. A reviewer looked at the frames of every shot; its findings are below with what each scene was made from.
+  const what = langOf(job) === "en" ? "a finished English video" : "a finished Vietnamese video";
+  return withLanguage(job, `AI-LOOK FIX PLAN: You fix what gives away ${what} as AI-made, before the owner publishes it. A reviewer looked at the frames of every shot; its findings are below with what each scene was made from.
 Title: ${job.script?.title ?? job.topic}
 ${common.length ? `Whole-video signs from the pixel tool (usually encoding, not something a picture or clip fix changes): ${common.join("; ")}\n` : ""}
 ${scenes.join("\n")}
@@ -156,12 +158,13 @@ For each real problem, choose the cheapest fix that removes it:
 Skip shots judged "ok", HyperFrames diagrams, rea-video labels the reviewer called wrong, and the whole-video encoding signs. At most one fix per scene and kind. Never propose a fix only to raise a score.
 Write "problem" and "fix" in Vietnamese; "fix" is the note itself, concrete enough to act on with no other context.
 Answer with "summary" (two or three Vietnamese sentences: how AI-looking the video is and what matters most) and exactly one \`\`\`json block:
-{"summary": "...", "items": [{"scene": 1, "kind": "image_edit", "severity": "major", "problem": "...", "fix": "...", "from": null, "to": null}]}`;
+{"summary": "...", "items": [{"scene": 1, "kind": "image_edit", "severity": "major", "problem": "...", "fix": "...", "from": null, "to": null}]}`);
 }
 
 export function parseProposal(text: string, sceneCount: number): { summary: string; items: FixItem[] } {
   const o = extractJson(text) as any;
-  const raw: any[] = Array.isArray(o?.items) ? o.items : [];
+  if (!o || !Array.isArray(o.items)) throw new Error('missing "items"');
+  const raw: any[] = o.items;
   const seen = new Set<string>();
   const items: FixItem[] = [];
   for (const x of raw) {

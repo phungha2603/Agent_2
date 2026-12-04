@@ -68,20 +68,36 @@ def chatterbox(text, ref, expr):
     words = max(1, len(text.split()))
     expected = words / WORDS_PER_SEC
     best = None
+    last_err = None
     for _ in range(TRIES):
-        audio = collect(m.generate(text, ref_audio=ref, exaggeration=expr, verbose=False))
+        try:
+            audio = collect(m.generate(text, ref_audio=ref, exaggeration=expr, verbose=False))
+        except Exception as e:
+            # Keep an earlier valid attempt if a retry fails transiently.
+            last_err = e
+            continue
         sec = len(audio) / m.sample_rate
+        if sec <= 0:
+            last_err = RuntimeError("empty audio")
+            continue
         off = abs(sec - expected) / expected
         if best is None or off < best[0]:
             best = (off, audio)
-        # Short lines vary more per word, so they get more room.
-        if 0.5 - min(0.2, 1 / words) <= sec / expected <= 1.8 + min(1.0, 4 / words):
+        # Short lines vary more per word, so they get more room; allow slow 1-word reads without accepting runaway hallucinations.
+        lo = max(0.25, 0.5 - min(0.2, 1 / words))
+        hi = 1.8 + min(1.0, 4 / words)
+        max_sec = max(2.0, expected * hi) if words == 1 else expected * hi
+        if expected * lo <= sec <= max_sec:
             break
+    if best is None:
+        raise last_err or RuntimeError("no audio")
     return best[1], m.sample_rate
 
 
 def speak(req):
     text = " ".join(str(req["text"]).split())
+    if not text:
+        raise ValueError("empty text")
     if req.get("ref"):
         audio, rate = chatterbox(text, req["ref"], float(req.get("expr", 0.5)))
     else:

@@ -1,6 +1,10 @@
 import { spawn, type ChildProcess } from "node:child_process";
-import { mkdir, readFile, writeFile } from "node:fs/promises";
+import { createWriteStream } from "node:fs";
+import { mkdir, readFile, unlink, writeFile } from "node:fs/promises";
 import path from "node:path";
+import { Readable } from "node:stream";
+import { pipeline } from "node:stream/promises";
+import { childEnv } from "./env.js";
 import type { Scene, Script } from "./types.js";
 
 /**
@@ -34,15 +38,20 @@ export interface LumreelsJob {
 
 export interface LumreelsClient {
   readonly baseUrl: string;
-  templates(): Promise<LumreelsTemplate[]>;
-  voices(): Promise<string[]>;
-  createJob(input: { templateId: string; content: string; durationS: number; voice: string; model: string }): Promise<LumreelsJob>;
-  job(id: string): Promise<LumreelsJob>;
-  download(id: string, outPath: string): Promise<void>;
-  thumb(templateId: string): Promise<Response>;
+  templates(signal?: AbortSignal): Promise<LumreelsTemplate[]>;
+  voices(signal?: AbortSignal): Promise<string[]>;
+  createJob(input: { templateId: string; content: string; durationS: number; voice: string; model: string }, signal?: AbortSignal): Promise<LumreelsJob>;
+  job(id: string, signal?: AbortSignal): Promise<LumreelsJob>;
+  download(id: string, outPath: string, signal?: AbortSignal): Promise<void>;
+  thumb(templateId: string, signal?: AbortSignal): Promise<Response>;
   /** The narration lines LumReels wrote for a job, when its folder is on this machine. */
   narration(id: string): Promise<string[] | undefined>;
   close(): void;
+}
+
+function reqSignal(timeoutMs: number, signal?: AbortSignal): AbortSignal {
+  const t = AbortSignal.timeout(timeoutMs);
+  return signal ? AbortSignal.any([signal, t]) : t;
 }
 
 export function createLumreels(opts: { baseUrl?: string; dir?: string; python?: string; fetchImpl?: typeof fetch; startTimeoutSec?: number }): LumreelsClient {
@@ -54,36 +63,85 @@ export function createLumreels(opts: { baseUrl?: string; dir?: string; python?: 
 
   const healthy = () => f(`${base}/api/config`, { signal: AbortSignal.timeout(2000) }).then((r) => r.ok, () => false);
 
-  async function ensureServer(): Promise<void> {
+  const killChild = (proc: ChildProcess | null) => {
+    if (!proc) return;
+    proc.kill("SIGTERM");
+    const kt = setTimeout(() => {
+      if (proc.exitCode === null && proc.signalCode === null) proc.kill("SIGKILL");
+    }, 5000);
+    kt.unref();
+    proc.once("exit", () => clearTimeout(kt));
+  };
+
+  async function ensureServer(signal?: AbortSignal): Promise<void> {
+    if (signal?.aborted) throw new Error("đã dừng");
     if (await healthy()) return;
     if (!opts.dir) throw new Error(`LumReels không chạy ở ${base}. Đặt LUMREELS_DIR để dashboard tự bật, hoặc chạy: cd <lumreels> && LUMREELS_SKIP_UPDATE=1 node server/server.mjs`);
     starting ??= (async () => {
       const url = new URL(base);
-      child = spawn(process.execPath, ["server/server.mjs"], {
+      let stderrTail = "";
+      const spawned = spawn(process.execPath, ["server/server.mjs"], {
         cwd: opts.dir,
-        env: {
-          ...process.env,
-          PORT: url.port || "4400",
-          LUMREELS_SKIP_UPDATE: "1",
-          ...(opts.python ? { LUMREELS_PYTHON: opts.python } : {}),
-        },
-        stdio: "ignore",
+        env: childEnv(
+          {
+            PORT: url.port || "4400",
+            LUMREELS_SKIP_UPDATE: "1",
+            ...(opts.python ? { LUMREELS_PYTHON: opts.python } : {}),
+          },
+          { keep: ["ANTHROPIC_API_KEY", "CLAUDE_CODE_OAUTH_TOKEN"] },
+        ),
+        stdio: ["ignore", "ignore", "pipe"],
       });
-      child.on("exit", () => (child = null));
+      child = spawned;
+      spawned.stderr?.setEncoding("utf8");
+      spawned.stderr?.on("data", (chunk: string) => {
+        stderrTail = (stderrTail + chunk).slice(-1500);
+      });
+      spawned.on("exit", () => {
+        if (child === spawned) child = null;
+      });
       const until = Date.now() + (opts.startTimeoutSec ?? 60) * 1000;
       while (Date.now() < until) {
         if (await healthy()) return;
-        if (!child) throw new Error("LumReels thoát ngay khi khởi động — chạy tay `node server/server.mjs` trong thư mục lumreels để xem lỗi.");
+        if (!child) {
+          const detail = stderrTail.trim().split("\n").slice(-3).join(" ");
+          throw new Error(
+            detail
+              ? `LumReels thoát ngay khi khởi động: ${detail}`
+              : "LumReels thoát ngay khi khởi động — chạy tay `node server/server.mjs` trong thư mục lumreels để xem lỗi.",
+          );
+        }
         await new Promise((r) => setTimeout(r, 1000));
       }
-      throw new Error("LumReels không sẵn sàng sau thời gian chờ.");
+      killChild(spawned);
+      const detail = stderrTail.trim().split("\n").slice(-3).join(" ");
+      throw new Error(detail ? `LumReels không sẵn sàng sau thời gian chờ: ${detail}` : "LumReels không sẵn sàng sau thời gian chờ.");
     })().finally(() => (starting = null));
-    await starting;
+    if (signal) {
+      await new Promise<void>((resolve, reject) => {
+        if (signal.aborted) return reject(new Error("đã dừng"));
+        const onAbort = () => reject(new Error("đã dừng"));
+        signal.addEventListener("abort", onAbort, { once: true });
+        starting!.then(
+          () => {
+            signal.removeEventListener("abort", onAbort);
+            resolve();
+          },
+          (err) => {
+            signal.removeEventListener("abort", onAbort);
+            reject(err);
+          },
+        );
+      });
+    } else {
+      await starting;
+    }
   }
 
-  async function json<T>(p: string, init?: RequestInit): Promise<T> {
-    await ensureServer();
-    const res = await f(`${base}${p}`, init);
+  async function json<T>(p: string, init?: RequestInit, signal?: AbortSignal, timeoutMs = 30_000): Promise<T> {
+    const effSignal = signal ?? init?.signal ?? undefined;
+    await ensureServer(effSignal);
+    const res = await f(`${base}${p}`, { ...init, signal: reqSignal(timeoutMs, effSignal) });
     const body = (await res.json().catch(() => ({}))) as T & { error?: string };
     if (!res.ok) throw new Error(`LumReels ${res.status}: ${body.error ?? "lỗi không rõ"}`);
     return body;
@@ -91,43 +149,57 @@ export function createLumreels(opts: { baseUrl?: string; dir?: string; python?: 
 
   return {
     baseUrl: base,
-    async templates() {
-      cachedTemplates ??= (await json<any[]>("/api/templates"))
+    async templates(signal) {
+      cachedTemplates ??= (await json<any[]>("/api/templates", undefined, signal))
         .filter((t) => t.hasGuidance !== false)
         .map((t) => ({ id: t.id, name: t.name, blurb: t.blurb ?? "", category: t.category ?? "", genre: t.genre ?? "", technique: t.technique ?? [], narration: Boolean(t.narration) }));
       return cachedTemplates;
     },
-    async voices() {
-      const o = await json<{ voices?: { id: string; engine?: string }[] }>("/api/audio/options");
+    async voices(signal) {
+      const o = await json<{ voices?: { id: string; engine?: string }[] }>("/api/audio/options", undefined, signal);
       return (o.voices ?? []).filter((v) => v.engine === "vieneu").map((v) => v.id);
     },
-    async createJob(input) {
-      return json<LumreelsJob>("/api/jobs", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          templateId: input.templateId,
-          content: input.content,
-          durationS: input.durationS,
-          model: input.model,
-          source: "agent2",
-          audio: { music: "auto", voice: input.voice, sfx: true },
-        }),
-      });
+    async createJob(input, signal) {
+      return json<LumreelsJob>(
+        "/api/jobs",
+        {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            templateId: input.templateId,
+            content: input.content,
+            durationS: input.durationS,
+            model: input.model,
+            source: "agent2",
+            audio: { music: "auto", voice: input.voice, sfx: true },
+          }),
+        },
+        signal,
+      );
     },
-    job(id) {
-      return json<LumreelsJob>(`/api/jobs/${encodeURIComponent(id)}`);
+    job(id, signal) {
+      return json<LumreelsJob>(`/api/jobs/${encodeURIComponent(id)}`, undefined, signal);
     },
-    async download(id, outPath) {
-      await ensureServer();
-      const res = await f(`${base}/jobs/${encodeURIComponent(id)}/out.mp4`);
+    async download(id, outPath, signal) {
+      await ensureServer(signal);
+      const sig = reqSignal(5 * 60_000, signal);
+      const res = await f(`${base}/jobs/${encodeURIComponent(id)}/out.mp4`, { signal: sig });
       if (!res.ok) throw new Error(`Không tải được video từ LumReels (${res.status})`);
       await mkdir(path.dirname(outPath), { recursive: true });
-      await writeFile(outPath, Buffer.from(await res.arrayBuffer()));
+      if (res.body) {
+        try {
+          await pipeline(Readable.fromWeb(res.body as any), createWriteStream(outPath), { signal: sig });
+        } catch (err) {
+          await unlink(outPath).catch(() => {});
+          throw err;
+        }
+      } else {
+        await writeFile(outPath, Buffer.from(await res.arrayBuffer()));
+      }
     },
-    async thumb(templateId) {
-      await ensureServer();
-      return f(`${base}/thumbs/${encodeURIComponent(templateId)}.webp`);
+    async thumb(templateId, signal) {
+      await ensureServer(signal);
+      return f(`${base}/thumbs/${encodeURIComponent(templateId)}.webp`, { signal: reqSignal(15_000, signal) });
     },
     async narration(id) {
       if (!opts.dir || !/^[\w-]+$/.test(id)) return undefined;
@@ -139,24 +211,40 @@ export function createLumreels(opts: { baseUrl?: string; dir?: string; python?: 
       }
     },
     close() {
-      child?.kill("SIGTERM");
+      killChild(child);
     },
   };
+}
+
+const MAX_CONTENT_CHARS = 4000;
+
+function trimToBoundary(text: string, limit: number): string {
+  if (text.length <= limit) return text;
+  const slice = text.slice(0, limit);
+  const lastNl = slice.lastIndexOf("\n");
+  if (lastNl >= limit * 0.5) return slice.slice(0, lastNl).trimEnd();
+  let lastSentence = -1;
+  for (const m of slice.matchAll(/[.!?…](?=\s|$)/g)) {
+    if (m.index !== undefined) lastSentence = m.index + 1;
+  }
+  if (lastSentence >= limit * 0.5) return slice.slice(0, lastSentence).trimEnd();
+  const lastSpace = slice.lastIndexOf(" ");
+  if (lastSpace >= limit * 0.5) return slice.slice(0, lastSpace).trimEnd();
+  return slice.trimEnd();
 }
 
 /** What LumReels gets: the approved lines to read verbatim, numbered, plus the on-screen words. */
 export function lumreelsContent(script: Script): string {
   const lines = script.scenes.flatMap((s) => s.lines.map((l) => l.text.trim())).filter(Boolean);
   const words = script.scenes.map((s) => s.onScreenText).filter(Boolean);
-  return [
+  const full = [
     `Tiêu đề: ${script.title}`,
     "",
     "LỜI ĐỌC — đọc NGUYÊN VĂN từng câu dưới đây, đúng thứ tự, không thêm, không bớt, không đổi chữ. Mỗi câu là một dòng trong voice.lines. Chữ và hình trên màn hình minh hoạ đúng câu đang đọc:",
     ...lines.map((t, i) => `${i + 1}. ${t}`),
     ...(words.length ? ["", `Chữ nổi bật trên màn hình (tuỳ chọn): ${words.join(" · ")}`] : []),
-  ]
-    .join("\n")
-    .slice(0, 4000); // LumReels' limit
+  ].join("\n");
+  return trimToBoundary(full, MAX_CONTENT_CHARS); // LumReels' limit
 }
 
 /**

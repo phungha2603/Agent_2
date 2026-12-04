@@ -93,6 +93,9 @@ const HAND_WORK = /\b(grip(s|ping)?|twist(s|ing)?|turn(s|ing)? (a|the) (knob|val
 export function scriptLint(script: Script, target?: { format: VideoFormat; duration?: VideoDuration; language?: Language }): ScriptIssue[] {
   const issues: ScriptIssue[] = [];
   const en = langOf(target) === "en";
+  const hookWords = en ? 18 : HOOK_WORDS;
+  const noPauseWords = en ? 18 : NO_PAUSE_WORDS;
+  const longSentence = en ? 28 : LONG_SENTENCE;
   const rate = en ? 3.4 * EN_WORDS : 3.4;
   if (target) {
     const [lo, hi] = wordsFor(durationOf(target), langOf(target));
@@ -101,7 +104,7 @@ export function scriptLint(script: Script, target?: { format: VideoFormat; durat
     if (n < lo * 0.95 || n > hi * 1.05) issues.push({ scene: 0, text: `Kịch bản ${n} từ, mục tiêu ${lo}–${hi} từ (khoảng ${Math.round(n / rate)} giây so với ${Math.round(lo / rate)}–${Math.round(hi / rate)} giây).` });
   }
   const first = script.scenes[0]?.lines[0]?.text ?? "";
-  if (words(first) > HOOK_WORDS) issues.push({ scene: 1, text: `Câu mở đầu dài ${words(first)} từ (nên ≤ ${HOOK_WORDS}, khoảng 3 giây).` });
+  if (words(first) > hookWords) issues.push({ scene: 1, text: `Câu mở đầu dài ${words(first)} từ (nên ≤ ${hookWords}, khoảng 3 giây).` });
   if ((en ? GREETING_EN : GREETING).test(script.scenes[0]?.lines.map((l) => l.text).join(" ") ?? "")) issues.push({ scene: 1, text: "Cảnh 1 chào hỏi hoặc giới thiệu chủ đề thay vì vào thẳng điểm chạm." });
   for (const [i, sc] of script.scenes.entries()) {
     const text = sc.lines.map((l) => l.text).join(" ");
@@ -116,9 +119,9 @@ export function scriptLint(script: Script, target?: { format: VideoFormat; durat
     }
     for (const c of en ? CLICHES_EN : CLICHES) if (lower.includes(c)) issues.push({ scene: i + 1, text: `Cụm sáo rỗng: "${c}".` });
     for (const sentence of text.split(/(?<=[.!?…])\s+/)) {
-      if (words(sentence) > LONG_SENTENCE) issues.push({ scene: i + 1, text: `Câu dài ${words(sentence)} từ, khó nghe: "${sentence.slice(0, 60)}…"` });
+      if (words(sentence) > longSentence) issues.push({ scene: i + 1, text: `Câu dài ${words(sentence)} từ, khó nghe: "${sentence.slice(0, 60)}…"` });
       // Vietnamese words are single syllables: a dozen in one breath is natural, more reads as a rush.
-      const run = sentence.split(/[,;:–—]/).find((part) => words(part) >= NO_PAUSE_WORDS);
+      const run = sentence.split(/[,;:–—]/).find((part) => words(part) >= noPauseWords);
       if (run) issues.push({ scene: i + 1, text: `${words(run)} từ liền không có dấu câu, giọng đọc sẽ dồn: "${run.trim().slice(0, 60)}…" — thêm dấu phẩy ở chỗ lấy hơi hoặc tách câu.` });
       if ((sentence.match(/,/g) ?? []).length >= LIST_COMMAS) issues.push({ scene: i + 1, text: `Câu liệt kê nhiều vế, giọng máy dễ đọc dồn: "${sentence.slice(0, 60)}…" — giữ nếu mỗi vế ngắn; vế nào dài thì cho thành câu riêng.` });
     }
@@ -126,11 +129,12 @@ export function scriptLint(script: Script, target?: { format: VideoFormat; durat
   return issues;
 }
 
-/** Rough timing of the narration, for the retention editor: VieNeu reads ~4.5 syllables (words) a second. */
-export function sceneTiming(script: Script): { scene: number; start: number; end: number }[] {
+/** Rough timing of the narration, for the retention editor: VieNeu reads ~4.5 syllables (words) a second, English ~3.0 words a second. */
+export function sceneTiming(script: Script, lang: Language = "vi"): { scene: number; start: number; end: number }[] {
+  const wps = lang === "en" ? 3.0 : 4.5;
   let t = 0;
   return script.scenes.map((sc, i) => {
-    const sec = sc.lines.reduce((n, l) => n + words(l.text) / 4.5 + 0.3, 0.45);
+    const sec = sc.lines.reduce((n, l) => n + words(l.text) / wps + 0.3, 0.45);
     const out = { scene: i + 1, start: Math.round(t * 10) / 10, end: Math.round((t + sec) * 10) / 10 };
     t += sec;
     return out;
@@ -139,7 +143,7 @@ export function sceneTiming(script: Script): { scene: number; start: number; end
 
 /** Claude as a scrolling viewer: where would people leave, and the script fixed there (plus what the checker found). */
 export function polishPrompt(job: VideoJob, script: Script, brief: string, issues: ScriptIssue[], reviewerNotes?: string): string {
-  return withLanguage(job, `SCRIPT POLISH: You are the retention editor of a Vietnamese explainer channel. Read the script below as a viewer scrolling Shorts, Reels or YouTube: at every moment they decide whether to stay.
+  return withSetting(job, withLanguage(job, `SCRIPT POLISH: You are the retention editor of a Vietnamese explainer channel. Read the script below as a viewer scrolling Shorts, Reels or YouTube: at every moment they decide whether to stay.
 Topic: ${job.topic}
 Format: ${lengthOf(job)}
 ${briefControls(job, "script")}${job.feedback.length ? `--- Owner's requests (they must stay done) ---\n${job.feedback.map((f) => `- ${f}`).join("\n")}\n` : ""}--- Research brief (the only source of facts) ---
@@ -147,7 +151,7 @@ ${brief}
 --- Script (JSON) ---
 ${JSON.stringify(script)}
 --- Estimated timing ---
-${sceneTiming(script).map((t) => `Scene ${t.scene}: ${t.start}–${t.end} s`).join("\n")}
+${sceneTiming(script, langOf(job)).map((t) => `Scene ${t.scene}: ${t.start}–${t.end} s`).join("\n")}
 ${issues.length ? `--- What a word-counting checker flagged (it cannot hear: fix what really hurts when read aloud, leave a flagged line that already sounds natural) ---\n${issues.map((x) => `- ${x.scene ? `Scene ${x.scene}` : "Whole script"}: ${x.text}`).join("\n")}\n` : ""}${reviewerNotes ? `--- The final reviewer's notes, not yet done (every numbered required change must be done first; where a fix is given word for word, use it unless it breaks a rule below; anything under "GỢI Ý" is a suggestion to take or leave) ---\n${reviewerNotes.slice(0, 6000)}\n` : ""}
 Tasks:
 1. Read it through as that viewer and mark only the places where you would really leave: a slow setup, a line that only repeats, an idea explained before anything concrete, a long stretch with nothing new. The rules below are goals, not a checklist: a line that breaks a rule of thumb and still holds the viewer stays as it is.
@@ -161,12 +165,25 @@ ${styledOf(job) ? ONE_BEAT_RULE : `${ONE_SUBJECT_RULE}${script.scenes.some((s) =
 
 Answer in two parts:
 NOTES: up to 6 Vietnamese bullet points — where viewers would leave and what you changed${reviewerNotes ? ", and one line per reviewer change saying it is done" : ""}.
-Then exactly one \`\`\`json block: the full revised script in the same JSON shape.`);
+Then exactly one \`\`\`json block: the full revised script in the same JSON shape.`));
 }
 
 export function parsePolish(text: string, speakers?: string[]): { notes: string; script: Script } {
-  const at = text.search(/\`\`\`/);
-  const notes = (at === -1 ? "" : text.slice(0, at)).replace(/^\s*NOTES:\s*/i, "").trim();
+  let cut = text.search(/```/);
+  if (cut === -1) {
+    const spans = findBalancedObjects(text);
+    for (let i = spans.length - 1; i >= 0; i--) {
+      try {
+        JSON.parse(spans[i].raw);
+        cut = spans[i].start;
+        break;
+      } catch {
+        // keep looking for the JSON object that parses
+      }
+    }
+    if (cut === -1) cut = text.indexOf("{");
+  }
+  const notes = (cut <= 0 ? "" : text.slice(0, cut)).replace(/^\s*NOTES:\s*/i, "").trim();
   return { notes, script: parseScript(text, speakers) };
 }
 
@@ -376,29 +393,97 @@ Answer with exactly one \`\`\`json block and nothing else:
 }
 
 export function biblePrompt(input: { premise: string; genre: string; style?: string; voices: string[]; language?: Language }): string {
-  return `SERIES BIBLE: Create the bible of an original Vietnamese AI-animated series.
+  const en = langOf(input) === "en";
+  return `SERIES BIBLE: Create the bible of an original ${en ? "English" : "Vietnamese"} AI-animated series.
 Premise from the owner: ${input.premise}
 Genre: ${input.genre}
 ${input.style ? `Visual style wanted: ${input.style}\n` : ""}Available voices (name — gender): ${input.voices.join("; ")}
 
 Rules:
-- 2–5 main characters with ${langOf(input) === "en" ? "names that fit the premise and are easy to say in English" : "Vietnamese names"}. "look" in English, precise and stable enough to draw the same person in every episode: age, face, hair, build, signature clothes and colours.
+- 2–5 main characters with ${en ? "names that fit the premise and are easy to say in English" : "Vietnamese names"}. "look" in English, precise and stable enough to draw the same person in every episode: age, face, hair, build, signature clothes and colours.
 - personality in Vietnamese, one sentence. voice: one name from the list that fits the character's gender and age; give different characters different voices where possible.
 - style in English: one art style for every frame (e.g. "2D anime, soft cel shading, warm muted palette"). Pick a style a still-image model draws consistently.
-- title in ${langOf(input) === "en" ? "English" : "Vietnamese"}, at most 40 characters.
+- title in ${en ? "English" : "Vietnamese"}, at most 40 characters.
 - ${SAFETY}
 
 Answer with exactly one \`\`\`json block:
 {"title": "...", "style": "...", "narratorVoice": "...", "characters": [{"name": "...", "look": "...", "personality": "...", "voice": "..."}]}`;
 }
 
-/** The JSON object in a model's reply: a ```json fence if present, otherwise the outermost braces. */
-export function extractJson(text: string): unknown {
-  const fence = text.match(/```(?:json)?\s*\n([\s\S]*?)```/);
-  const raw = fence ? fence[1] : text.slice(text.indexOf("{"), text.lastIndexOf("}") + 1);
-  if (!raw.trim()) throw new Error("the reply has no JSON");
-  return JSON.parse(raw);
+function findBalancedObjects(text: string): { start: number; raw: string }[] {
+  const out: { start: number; raw: string }[] = [];
+  let i = 0;
+  while (i < text.length) {
+    const start = text.indexOf("{", i);
+    if (start === -1) break;
+    let depth = 0;
+    let inStr = false;
+    let esc = false;
+    let end = -1;
+    for (let j = start; j < text.length; j++) {
+      const ch = text[j];
+      if (inStr) {
+        if (esc) esc = false;
+        else if (ch === "\\") esc = true;
+        else if (ch === '"') inStr = false;
+      } else {
+        if (ch === '"') inStr = true;
+        else if (ch === "{") depth++;
+        else if (ch === "}") {
+          depth--;
+          if (depth === 0) {
+            end = j;
+            break;
+          }
+        }
+      }
+    }
+    if (end !== -1) {
+      out.push({ start, raw: text.slice(start, end + 1) });
+      i = end + 1;
+    } else {
+      i = start + 1;
+    }
+  }
+  return out;
 }
+
+/** The JSON value in a model's reply: scans fenced blocks last-to-first, then balanced {...} objects last-to-first. */
+export function extractJson(text: string): unknown {
+  let firstErr: unknown;
+  const fences = [...text.matchAll(/```(?:json)?[ \t]*(?:\r?\n|(?=[{\[]))([\s\S]*?)```/gi)];
+  for (let i = fences.length - 1; i >= 0; i--) {
+    const raw = fences[i][1].trim();
+    if (!raw) continue;
+    try {
+      return JSON.parse(raw);
+    } catch (err) {
+      firstErr ??= err;
+    }
+  }
+  const objs = findBalancedObjects(text);
+  for (let i = objs.length - 1; i >= 0; i--) {
+    try {
+      return JSON.parse(objs[i].raw);
+    } catch (err) {
+      firstErr ??= err;
+    }
+  }
+  if (firstErr) throw firstErr;
+  throw new Error("the reply has no JSON");
+}
+
+const normTriggerWords = (t: string) =>
+  t
+    .normalize("NFC")
+    .toLowerCase()
+    .replace(/[^\p{L}\p{N}]+/gu, " ")
+    .trim();
+
+const matchesTriggerWord = (spoken: string, trigger: string): boolean => {
+  const t = normTriggerWords(trigger);
+  return Boolean(t) && ` ${normTriggerWords(spoken)} `.includes(` ${t} `);
+};
 
 const s = (v: unknown) => (typeof v === "string" ? v.trim() : "");
 
@@ -436,8 +521,8 @@ export function parseScript(text: string, speakers?: string[]): Script {
     const shotType = shotTypeOf(sc?.shotType ?? sc?.shot_type);
     // A diagram is drawn from what it compares or steps through.
     if (shotType === "diagram" && kind !== "compare" && kind !== "process") kind = "process";
-    const spoken = lines.map((l: { text: string }) => l.text).join(" ").toLowerCase();
-    const trigger = s(sc?.triggerWord ?? sc?.trigger_word).replace(/[.,!?;:…]+$/u, "");
+    const spoken = lines.map((l: { text: string }) => l.text).join(" ");
+    const trigger = s(sc?.triggerWord ?? sc?.trigger_word).normalize("NFC").replace(/[.,!?;:…]+$/u, "");
     const anchor = sc?.realityAnchor ?? sc?.reality_anchor;
     const truth = s(anchor?.truth ?? anchor?.physical_truth).slice(0, 300);
     const setting = s(anchor?.setting ?? anchor?.setting_locale).slice(0, 200);
@@ -449,7 +534,7 @@ export function parseScript(text: string, speakers?: string[]): Script {
       kind,
       ...(shotType ? { shotType } : {}),
       // Only words the narration really says can be waited for.
-      ...(trigger && spoken.includes(trigger.toLowerCase()) ? { triggerWord: trigger } : {}),
+      ...(trigger && matchesTriggerWord(spoken, trigger) ? { triggerWord: trigger } : {}),
       ...(truth ? { realityAnchor: { truth, ...(setting ? { setting } : {}) } } : {}),
       ...(callout ? { callout } : {}),
     };

@@ -1,5 +1,5 @@
 import { readFile } from "node:fs/promises";
-import { HttpStatusError, createKeyPool, withKeyRotation, withRetry } from "../../agents/retry.js";
+import { HttpStatusError, createKeyPool, isTransientApiError, withKeyRotation, withRetry } from "../../agents/retry.js";
 import { extractJson } from "./script.js";
 
 /**
@@ -12,7 +12,7 @@ import { extractJson } from "./script.js";
 
 export type Box = { x: number; y: number; w: number; h: number };
 /** One answer per name, in order; undefined = not clearly in the picture. Boxes are in percent of the picture. */
-export type Locate = (imagePath: string, things: string[]) => Promise<(Box | undefined)[]>;
+export type Locate = (imagePath: string, things: string[], signal?: AbortSignal) => Promise<(Box | undefined)[]>;
 
 export const locatePrompt = (things: string[]) => `Find these things in the picture. Each is named in Vietnamese, the way a narrator pointing at the picture would name it:
 ${things.map((t, i) => `${i + 1}. ${t}`).join("\n")}
@@ -35,29 +35,61 @@ export function parseLocated(raw: string, count: number): (Box | undefined)[] {
   });
 }
 
-const mime = (p: string) => (/\.jpe?g$/i.test(p) ? "image/jpeg" : /\.webp$/i.test(p) ? "image/webp" : "image/png");
+const REQUEST_TIMEOUT_MS = 45_000;
+
+function detectMime(p: string, buf: Buffer): string {
+  if (buf.length >= 4 && buf[0] === 0x89 && buf[1] === 0x50 && buf[2] === 0x4e && buf[3] === 0x47) return "image/png";
+  if (buf.length >= 3 && buf[0] === 0xff && buf[1] === 0xd8 && buf[2] === 0xff) return "image/jpeg";
+  if (buf.length >= 12 && buf.toString("ascii", 0, 4) === "RIFF" && buf.toString("ascii", 8, 12) === "WEBP") return "image/webp";
+  if (/\.jpe?g$/i.test(p)) return "image/jpeg";
+  if (/\.webp$/i.test(p)) return "image/webp";
+  if (/\.png$/i.test(p)) return "image/png";
+  return "image/png";
+}
 
 export function createGeminiLocate(opts: { apiKeys: string[]; model: string; fetchImpl?: typeof fetch }): Locate {
   const pool = createKeyPool(opts.apiKeys);
   const f = opts.fetchImpl ?? fetch;
-  return async (imagePath, things) => {
+  return async (imagePath, things, signal) => {
     if (!things.length) return [];
-    const data = (await readFile(imagePath)).toString("base64");
-    const body = await withRetry(() =>
-      withKeyRotation(pool, async (apiKey) => {
-        const res = await f(`https://generativelanguage.googleapis.com/v1beta/models/${opts.model}:generateContent`, {
-          method: "POST",
-          headers: { "Content-Type": "application/json", "x-goog-api-key": apiKey },
-          body: JSON.stringify({
-            contents: [{ role: "user", parts: [{ inlineData: { mimeType: mime(imagePath), data } }, { text: locatePrompt(things) }] }],
-            generationConfig: { temperature: 0, responseMimeType: "application/json" },
+    if (signal?.aborted) throw new Error("đã dừng");
+    const buf = await readFile(imagePath);
+    const data = buf.toString("base64");
+    const mimeType = detectMime(imagePath, buf);
+    const callOnce = async (): Promise<(Box | undefined)[]> => {
+      const body = await withRetry(
+        () =>
+          withKeyRotation(pool, async (apiKey) => {
+            if (signal?.aborted) throw new Error("đã dừng");
+            const reqSignal = signal ? AbortSignal.any([AbortSignal.timeout(REQUEST_TIMEOUT_MS), signal]) : AbortSignal.timeout(REQUEST_TIMEOUT_MS);
+            const res = await f(`https://generativelanguage.googleapis.com/v1beta/models/${opts.model}:generateContent`, {
+              method: "POST",
+              headers: { "Content-Type": "application/json", "x-goog-api-key": apiKey },
+              signal: reqSignal,
+              body: JSON.stringify({
+                contents: [{ role: "user", parts: [{ inlineData: { mimeType, data } }, { text: locatePrompt(things) }] }],
+                generationConfig: { temperature: 0, responseMimeType: "application/json" },
+              }),
+            });
+            if (!res.ok) throw new HttpStatusError(res.status, `Gemini định vị trong ảnh lỗi ${res.status}: ${(await res.text()).slice(0, 300)}`);
+            return (await res.json()) as any;
           }),
-        });
-        if (!res.ok) throw new HttpStatusError(res.status, `Gemini định vị trong ảnh lỗi ${res.status}: ${(await res.text()).slice(0, 300)}`);
-        return (await res.json()) as any;
-      }),
-    );
-    const text = (body?.candidates?.[0]?.content?.parts ?? []).map((p: any) => p?.text ?? "").join("");
-    return parseLocated(text, things.length);
+        { shouldRetry: (err) => !signal?.aborted && isTransientApiError(err) },
+      );
+      const text = (body?.candidates?.[0]?.content?.parts ?? []).map((p: any) => p?.text ?? "").join("");
+      return parseLocated(text, things.length);
+    };
+    return withRetry(callOnce, {
+      retries: 1,
+      baseDelayMs: 1000,
+      shouldRetry: (err) => {
+        if (signal?.aborted) return false;
+        const status = (err as { status?: number } | undefined)?.status;
+        if (typeof status === "number" && status >= 500 && status < 600 && !isTransientApiError(err)) return true;
+        if (err instanceof SyntaxError) return true;
+        if (err instanceof Error && /JSON/i.test(err.message)) return true;
+        return false;
+      },
+    });
   };
 }

@@ -9,6 +9,7 @@ File này mô tả **trạng thái hiện hành**. Số đo và lý do lịch s�
 `service.ts` là máy trạng thái: nghiên cứu → kịch bản → **CEO duyệt** → giọng + hình → [duyệt ảnh] → dựng → [Claude xem bản dựng] → SEO → **CEO xem** → đăng.
 
 - Hàng đợi một video mỗi lúc; tạm dừng/tiếp tục; chạy lại từng cảnh hoặc từ bước trước (`retryFrom`); file đặt tên theo hash.
+- **Độ bền (04/12/2026).** Dữ liệu qua `store.ts` (`VideoStore`): chỉ `ENOENT` mới coi là trống; JSON hỏng thì sao lưu `jobs.json.corrupt-<giờ>` rồi báo lỗi thay vì ghi đè; `close()` chờ ghi xong. Khởi động lại: job đang chạy chuyển `failed` qua `setStage` (có ghi `stageLog`, `eta.ts` bỏ qua thời gian tắt máy) rồi lưu. `setStage` ra khỏi `failed` xoá `error`/`sceneErrors` (trừ khi đang chạy lại riêng cảnh: `retryOnly`). `remove()` chờ worker dừng rồi xoá `data/video/jobs/<id>/`. `stop`/`remove`/`decideFinal` huỷ việc nền của video (`bgTasks`: `aiLookCheck`, `analyzeAiLook`, `aiFixRecheck`, `makePortraits`) và kết quả của bản dựng cũ bị bỏ (`aiLookGen`). `publishJob` nhận `AbortSignal`, kiểm tra lại `publishAt` (≥ 11 phút Facebook, ≥ 2 phút YouTube) lúc đăng thật; dừng giữa chừng không bị ghi đè thành `published`. `capabilities.ts` (`videoCapabilities`) là nguồn duy nhất cho "sẵn sàng" (snapshot, cài đặt, `modelMap`); `clipSlots.ts` cắt bảy mảng clip của một cảnh cùng lúc.
 - `job.engine` bắt buộc, ba kiểu dựng: `lumreels.ts` · `styledFilm.ts` · `collab.ts` (AI phối hợp, cũng là kiểu của mọi phim dài tập). Các kiểu cũ (ảnh + chuyển động mflux, ảnh thật Openverse, sơ đồ Remotion) đã gỡ 01/12/2026.
 - Tệp theo chủ đề: `collab.ts` · `lumreels.ts` · `styledFilm.ts` · `script.ts` `brief.ts` (kịch bản) · `realism.ts` `textCheck.ts` `shots.ts` `aiFix.ts` (hình) · `remotion/` (dựng) · `providers.ts` `voiceFx.ts` `music.ts` `sfx.ts` (âm thanh) · `seo.ts` `publish.ts` `eta.ts` (xuất bản).
 - **Thời lượng** (`VideoDuration`): 30 giây, 60 giây, 1–2 phút, 2–3 phút, 3–5 phút; `6-8m` chỉ còn ở video cũ. Số từ theo `WORDS` (VieNeu ~3,4 từ/giây gồm nhịp ngừng); các mốc 1–2 và 2–3 phút suy ra từ con số này, chưa đo trên video thật.
@@ -29,13 +30,13 @@ File này mô tả **trạng thái hiện hành**. Số đo và lý do lịch s�
 - `realityAnchor` (`truth` + `setting`): vật thật trông ra sao, lấy từ mục 6, đưa vào yêu cầu vẽ.
 - `callout` (chỉ cảnh `still`): `what` + `kind` ring/arrow/loupe + nhãn.
 
-`parseScript` nhận cả tên kiểu Gemini (`shot_type`, `[VIDEO_AI]`, `ANH_TINH`, `SO_DO`…) và bỏ `triggerWord` không có trong lời đọc. `scriptLint` cảnh báo thiếu trường và cảnh clip có bàn tay thao tác. `wantsClip`/`asGraphic` theo `shotType`; kịch bản cũ không có trường này thì theo `kind` (cảnh 1 + `motion` có clip; `compare`/`process` là sơ đồ). Biểu mẫu: "Mọi cảnh đều có clip Muse" (`clips: "all"`) và tắt sơ đồ (`graphics: "none"`); phim dài tập không đổi.
+`parseScript` (so `triggerWord` theo NFC, bỏ dấu câu, đúng ranh giới từ; `extractJson` thử các khối rào từ cuối lên đầu) nhận cả tên kiểu Gemini (`shot_type`, `[VIDEO_AI]`, `ANH_TINH`, `SO_DO`…) và bỏ `triggerWord` không có trong lời đọc. `scriptLint` cảnh báo thiếu trường và cảnh clip có bàn tay thao tác. `wantsClip`/`asGraphic` theo `shotType`; kịch bản cũ không có trường này thì theo `kind` (cảnh 1 + `motion` có clip; `compare`/`process` là sơ đồ). Biểu mẫu: "Mọi cảnh đều có clip Muse" (`clips: "all"`) và tắt sơ đồ (`graphics: "none"`); phim dài tập không đổi.
 
 ### Vẽ ảnh
 
 Chọn máy vẽ bằng `VIDEO_COLLAB_IMAGES`; không đặt biến thì Muse vẽ. **Đã đặt biến thì Muse không bao giờ vẽ thay** (`drawPicture`; `DrawerDown` dừng cả bước).
 
-**`iphone`** (đang dùng) → `iphoneGemini.ts`: app Gemini trên iPhone XR cắm USB, điều khiển bằng WebDriverAgent (WDA) qua HTTP, cổng 8100 chuyển bằng `pymobiledevice3 usbmux forward`. Module tự bật WDA bằng `xcodebuild test-without-building`; chữ ký Personal Team hết hạn 7 ngày thì tự build ký lại bằng `IPHONE_TEAM_ID`.
+**`iphone`** (đang dùng) → `iphoneGemini.ts` (04/12/2026: luôn xoá phiên WDA, báo lỗi WDA thật, diệt `xcodebuild`/`pymobiledevice3` bằng SIGTERM→SIGKILL, dán prompt bằng `setPasteboard`, nhãn Việt + Anh, chỉ quét thư mục DCIM mới nhất, đổi `.heic` sang png; máy vẽ đơn nên `produceCollab` chỉ gửi một cảnh một lúc): app Gemini trên iPhone XR cắm USB, điều khiển bằng WebDriverAgent (WDA) qua HTTP, cổng 8100 chuyển bằng `pymobiledevice3 usbmux forward`. Module tự bật WDA bằng `xcodebuild test-without-building`; chữ ký Personal Team hết hạn 7 ngày thì tự build ký lại bằng `IPHONE_TEAM_ID`.
 - Mỗi ảnh: trò chuyện tạm thời → đọc nhãn chế độ khớp `GEMINI_WEB_MODEL` ("Neon Cao") → Tạo hình ảnh → ảnh tham chiếu ghi vào bộ nhớ tạm của iPhone rồi Dán (chỉ ghi được khi app WDA ở trước) → gửi → Lưu → kéo file mới trong DCIM về bằng `afc`.
 - Đừng dùng nút Chia sẻ (tạo link công khai) hoặc nút Sao chép (chỉ ra ảnh 572 px). Ảnh lưu nằm lại trong app Ảnh của iPhone, CEO tự xoá tay; code không đụng thư viện Ảnh. iPhone đặt Tự động khoá = Không bao giờ.
 - Lỗi thiết bị (`DrawerUnavailable`: rút cáp, WDA không chạy, chưa tin cậy chứng chỉ, máy khoá, app sai chế độ) → video dừng ở "Lỗi" kèm lý do + thông báo macOS; sửa xong bấm Chạy lại, chỉ vẽ ảnh còn thiếu. Trước ảnh đầu tiên `check()` hỏi WDA một lần.
@@ -45,7 +46,7 @@ Chọn máy vẽ bằng `VIDEO_COLLAB_IMAGES`; không đặt biến thì Muse v�
 **`gemini-web`** (dự phòng, không dùng vì hay treo/mất đăng nhập) → `geminiWeb.ts`: Playwright + Chrome thật, profile `data/gemini-web/profile`, đăng nhập bằng `npm run gemini-web:login`; trò chuyện tạm thời; chọn và kiểm tra chế độ + tư duy theo `GEMINI_WEB_MODEL` (để trống = `GEMINI_MODEL_STRONG`); `GEMINI_WEB_TIMEOUT_SEC` mặc định 360. Trả lời xong (hiện nút "Sao chép") mà không có ảnh = bị từ chối → lỗi ngay. Chi tiết đăng nhập và bẫy: [operations.md](operations.md).
 
 **Quy tắc chung của ảnh**
-- Ảnh có logo Gemini ở góc → dò chữ + LaMa xoá (xem `imageFix.ts` ở [external-repos.md](external-repos.md)); logo ngôi sao của app Gemini còn được xoá theo vị trí ngay sau khi vẽ (`drawerLogoBox`, `eraseDrawerLogo`).
+- Ảnh có logo Gemini ở góc → dò chữ + LaMa xoá (xem `imageFix.ts` ở [external-repos.md](external-repos.md)); logo ngôi sao của app Gemini còn được xoá theo vị trí ngay sau khi vẽ (`drawerLogoBox` có hộp cho 9:16, 16:9 và 1:1; `imageSize` đọc PNG/JPEG/WebP; `eraseDrawerLogo`). LaMa/Real-ESRGAN chạy trong một worker giữ ấm (`imagefix_worker.py serve`, tắt sau 3 phút), Real-ESRGAN chia ô 512 px.
 - Đồ vật/người lặp lại trong `cast`: vẽ cảnh đầu trước, các cảnh sau đính kèm ảnh đó.
 - Cảnh nhiều clip: clip thứ hai trở đi thường bắt đầu từ ảnh góc máy riêng (`angles` trong yêu cầu chuyển động). Gemini vẽ lại ảnh đã duyệt từ vị trí máy khác (ảnh đã duyệt đính kèm; dò chữ + LaMa như ảnh chính). Không vẽ được hoặc còn chữ → bỏ clip đó, không dừng video. Chỉ có khi có máy vẽ Gemini; ảnh góc phụ không qua màn duyệt ảnh.
 
@@ -87,6 +88,14 @@ Dùng chung các bước bàn bạc của AI phối hợp. Sơ đồ `lemo-opusc
 
 Trạng thái kiểm chứng: mới có một phim (Brick Toy) làm trước các bước này; phần chọn phong cách đã chạy với model thật, phần xem bản dựng mới chạy bằng agent giả.
 
+## Bảo mật và an toàn (04/12/2026)
+
+- Tên giọng đi qua `safeVoiceName` (`env.ts`) + kiểm tra đường dẫn nằm trong thư mục giọng ở `providers.ts`/`englishTts.ts`; không còn đọc/xoá file ngoài `voices/`.
+- Tiến trình con (`claude`, `lumreels`, `rea-video`, `hyperframes`, `muse`, `uv`…) chạy với `childEnv()` (bỏ token Facebook/YouTube/Telegram/Dashboard/Gemini; giữ `ANTHROPIC_API_KEY`, `CLAUDE_CODE_OAUTH_TOKEN`, `MUSE_PROXY*` khi cần). `styledFilm` và `hyperframes` chạy Claude có công cụ trong `sandbox-exec` (`sandbox.ts`; `VIDEO_CLAUDE_SANDBOX=off` để tắt).
+- `fetchSources` (`brief.ts`) chặn IP nội bộ/loopback/metadata (kể cả sau chuyển hướng), giới hạn 2 MB, thực thể HTML sai không gây lỗi.
+- Server: CSP chặn script cho `ai-look/report.html`, kiểm tra `Origin`/`Referer` với `Host` ở mọi POST, upload video mẫu ghi thẳng ra file (trần 400 MB, `addReferenceFromFile`), cảnh báo/ép mật khẩu (`DASHBOARD_REQUIRE_AUTH=1`) khi có `DASHBOARD_PUBLIC_URL`.
+- Telegram: bỏ nút khi địa chỉ không hợp lệ/loopback, gửi lại không nút khi 400, thử lại 429, `flush()` lúc tắt.
+
 ## Kịch bản (`script.ts`, `brief.ts`)
 
 **Luật** (viết thành mục tiêu kèm lý do, không ép một khuôn):
@@ -120,6 +129,8 @@ Trạng thái kiểm chứng: mới có một phim (Brick Toy) làm trước cá
 
 ## Âm thanh
 
+- **Căn mốc từ** (`align.ts`, `captionChunksAligned`): phụ đề chia từ theo khoảng lặng thật của sóng giọng (đoạn nói liền, dấu câu ưu tiên chỗ ngắt, trọng số âm tiết); sóng phẳng/giả thì rơi về cách chia cũ. `VIDEO_ALIGNER_CMD` (tuỳ chọn) gọi aligner ngoài.
+- **Nhạc**: âm lượng nhạc nền tính theo LUFS của bài so với giọng (`measureLufs` ở `music.ts`, `musicVolume` 0,04–0,25), `MUSIC_VOLUME` chỉ là mức dự phòng. Tiếng nền `sfx.ts` ở 48 kHz, lặp liền mạch (crossfade 1,5 giây), tải về có giới hạn dung lượng và ghi nguyên tử.
 - `providers.ts` (VieNeu), `voiceFx.ts` (tốc độ/cao độ qua ffmpeg, biểu cảm = temperature); câu then chốt đọc chậm + nhịp ngừng.
 - `englishTts.ts` (bật bằng `VIDEO_TTS_EN=mlx`): giọng tiếng Anh qua `english_tts_worker.py` (`uv run --script`; một tiến trình nhận từng dòng JSON qua stdin, giữ model trong lúc đọc, 5 phút không dùng thì tắt; ~4,2 GB khi đã nạp Chatterbox; câu đọc bằng giọng nhái đi qua khoá `heavy`, câu Kokoro thì không). Kokoro đọc 27 giọng có sẵn (`af_*`/`am_*` Mỹ, `bf_*`/`bm_*` Anh); Chatterbox đọc giọng nhái (`data/video/voices-en/<tên>.wav`; thanh "Biểu cảm" 0,5–1,2 → `exaggeration` 0,2–0,9; đọc lệch quá xa độ dài mà số từ cần thì đọc lại, tối đa 3 lần). `createBilingualTts` gộp với VieNeu: tên giọng quyết định máy nào đọc (`kind` giữ là `vieneu` nên tên file các câu tiếng Việt không đổi), mỗi giọng có `lang`. VieNeu đọc tiếng Anh rất tệ nên không dùng cho tiếng Anh.
 - `music.ts`: ACE-Step → Openverse CC0 → `data/video/music/` + `.license.txt`.
@@ -136,6 +147,8 @@ Trạng thái kiểm chứng: mới có một phim (Brick Toy) làm trước cá
 - Chưa chạy video tiếng Anh thật nào; sơ đồ ở /flows chưa ghi bước giọng tiếng Anh.
 
 ## Xuất bản và đo lường
+
+Đăng (`publish.ts`): YouTube tải theo mảnh 8 MB (`Content-Range`, thử lại lỗi 5xx), làm mới token khi 401; Facebook trên 16 MB dùng tải 3 pha (`start/transfer/finish`), token đi trong header `Authorization`; `unlisted` → `UNLISTED`. Tiêu đề/mô tả bỏ `<`/`>`, mô tả ≤ 5.000 ký tự, tag ≤ 500 ký tự (`sanitizeYoutubeTags`); `youtubeReady` kiểm file token mỗi lần hỏi. `youtube-auth` ghi mã kênh và từ chối nối trùng kênh VI/EN. Lượt xem: `youtubeViewsBatch` gộp 50 video/lần, lỗi API không ghi điểm giả vào `viewsLog`. `rea-video` (`aiLookCheck`) chạy **sau** bước SEO để không tranh khoá `heavy` với ảnh bìa.
 
 `seo.ts` (3 tiêu đề có chặn giật tít, 3 ý chính, gợi ý tập tiếp, kiểm tra bản quyền) · `publish.ts` (YouTube + Facebook, hẹn giờ `publishAt`; đăng nhập YouTube `npm run video:youtube-auth`; lượt xem theo ngày `viewsLog`) · `stageTimes` (từ `stageLog`) · `eta.ts`.
 

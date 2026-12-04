@@ -38,13 +38,14 @@ export function MarkView({ mark, t, scale, focus, image, captionTop }: Props) {
   const box = mark.box;
   const since = t - (mark.at ?? 0.3);
   if (!box || since < 0) return null;
-  const unit = W / 100;
+  const unit = Math.min(W, H) / 100;
+  const wUnit = W / 100;
   const L = layoutOf(W, H);
   const px = (x: number) => (W * (focus.x + (x - focus.x) * scale)) / 100;
   const py = (y: number) => (H * (focus.y + (y - focus.y) * scale)) / 100;
   // Where captions and the platforms' buttons are not.
-  const captionBlock = unit * L.caption * 3.4;
-  const safe = { left: unit * 5, right: W - unit * L.right, top: unit * L.label + (captionTop ? captionBlock : 0), bottom: H - unit * L.edge - (captionTop ? 0 : captionBlock) };
+  const captionBlock = wUnit * L.caption * 3.4;
+  const safe = { left: wUnit * 5, right: W - wUnit * L.right, top: wUnit * L.label + (captionTop ? captionBlock : 0), bottom: H - wUnit * L.edge - (captionTop ? 0 : captionBlock) };
   const pad = Math.max(unit * 1.2, 0.08 * Math.min(px(box.x + box.w) - px(box.x), py(box.y + box.h) - py(box.y)));
   // A thing that runs to the edge of the frame is outlined just inside it, so the outline closes.
   const inset = unit * 1.5;
@@ -58,8 +59,9 @@ export function MarkView({ mark, t, scale, focus, image, captionTop }: Props) {
   const drawn = ease(since / DRAW_SEC);
   const shown = ease((since - 0.2) / 0.2);
 
-  const font = unit * L.caption * 0.85;
-  const chipW = mark.label ? mark.label.length * font * 0.58 + unit * 2.8 : 0;
+  const font = wUnit * L.caption * 0.85;
+  const maxChipW = Math.max(unit * 20, (safe.right - safe.left) * 0.72);
+  const chipW = mark.label ? Math.min(mark.label.length * font * 0.58 + unit * 2.8, maxChipW) : 0;
   const chipH = mark.label ? font * 1.3 + unit * 1.4 : 0;
   const chip = (x: number, y: number) =>
     mark.label ? (
@@ -69,7 +71,10 @@ export function MarkView({ mark, t, scale, focus, image, captionTop }: Props) {
           left: x - chipW / 2,
           top: y - chipH / 2,
           width: chipW,
+          maxWidth: maxChipW,
           height: chipH,
+          padding: `0 ${unit * 1.2}px`,
+          boxSizing: "border-box",
           display: "flex",
           alignItems: "center",
           justifyContent: "center",
@@ -80,10 +85,12 @@ export function MarkView({ mark, t, scale, focus, image, captionTop }: Props) {
           fontWeight: 600,
           fontSize: font,
           whiteSpace: "nowrap",
+          overflow: "hidden",
+          textOverflow: "ellipsis",
           opacity: shown,
         }}
       >
-        {mark.label}
+        <span style={{ overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap", maxWidth: "100%" }}>{mark.label}</span>
       </div>
     ) : null;
   const stroke = unit * 0.55;
@@ -124,22 +131,30 @@ export function MarkView({ mark, t, scale, focus, image, captionTop }: Props) {
     const len = Math.hypot(cx - tx, cy - ty) || 1;
     const ux = (cx - tx) / len;
     const uy = (cy - ty) / len;
-    // From the label's edge to just inside the thing.
-    const sx = tx + ux * (chipH / 2 + unit);
-    const sy = ty + uy * (chipH / 2 + unit);
+    // Exit distance from the label chip along (ux, uy), clamped so the arrow never inverts on tight targets.
+    const exit = mark.label
+      ? Math.min(Math.abs(ux) > 1e-4 ? chipW / 2 / Math.abs(ux) : Infinity, Math.abs(uy) > 1e-4 ? chipH / 2 / Math.abs(uy) : Infinity)
+      : 0;
+    const startDist = exit + (mark.label ? unit * 0.8 : 0);
     const stop = Math.max(0, len - Math.min(bw, bh) * 0.3);
+    const head = unit * 2.2;
+    const hasArrow = stop > startDist + head * 0.4;
+    const sx = tx + ux * startDist;
+    const sy = ty + uy * startDist;
+    const shaftEnd = Math.max(startDist, stop - head * 0.6);
     const ex = tx + ux * stop;
     const ey = ty + uy * stop;
-    const head = unit * 2.2;
     const tip = `${ex},${ey} ${ex - ux * head - uy * head * 0.55},${ey - uy * head + ux * head * 0.55} ${ex - ux * head + uy * head * 0.55},${ey - uy * head - ux * head * 0.55}`;
     return (
       <>
-        {svg(
-          <>
-            {line(sx, sy, ex - ux * head * 0.6, ey - uy * head * 0.6, drawn)}
-            {drawn > 0.85 ? <polygon points={tip} fill={ACCENT} stroke={UNDER} strokeWidth={stroke * 0.5} /> : null}
-          </>,
-        )}
+        {hasArrow
+          ? svg(
+              <>
+                {line(sx, sy, tx + ux * shaftEnd, ty + uy * shaftEnd, drawn)}
+                {drawn > 0.85 ? <polygon points={tip} fill={ACCENT} stroke={UNDER} strokeWidth={stroke * 0.5} /> : null}
+              </>,
+            )
+          : null}
         {chip(tx, ty)}
       </>
     );
@@ -181,7 +196,7 @@ export function MarkView({ mark, t, scale, focus, image, captionTop }: Props) {
             transform: `scale(${grow.toFixed(3)})`,
           }}
         >
-          <Img src={staticFile(image)} style={{ position: "absolute", width: W * S, height: H * S, maxWidth: "none", left: D / 2 - stroke - (W * S * mx) / 100, top: D / 2 - stroke - (H * S * my) / 100, objectFit: "cover" }} />
+          <Img src={staticFile(image)} style={{ position: "absolute", width: W * S, height: H * S, maxWidth: "none", left: D / 2 - stroke - (W * S * mx) / 100, top: D / 2 - stroke - (H * S * my) / 100, objectFit: "cover", objectPosition: `${focus.x}% ${focus.y}%` }} />
         </div>
         {chip(lx, clamp(over ? ly - D / 2 : ly + D / 2, safe.top + chipH / 2, safe.bottom - chipH / 2))}
       </>

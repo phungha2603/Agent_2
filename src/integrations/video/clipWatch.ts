@@ -13,7 +13,7 @@ import type { ClipFlag } from "./types.js";
  * text in it, so no shot is cut from it and the picture is shown there.
  */
 
-export type ClipWatch = (file: string, request?: string) => Promise<ClipFlag[]>;
+export type ClipWatch = (file: string, request?: string, signal?: AbortSignal) => Promise<ClipFlag[]>;
 
 /** A watch that does not answer is given up: the clip is used with the frame checks alone. */
 const WATCH_TIMEOUT_MS = 180_000;
@@ -35,9 +35,10 @@ export function parseWatched(raw: string, sec: number): ClipFlag[] {
   if (!Array.isArray(o?.problems)) throw new Error('no "problems" in the answer');
   return (o.problems as any[])
     .map((p) => ({ from: Number(p?.from), to: Number(p?.to), note: typeof p?.what === "string" ? p.what.trim().slice(0, 160) : "" }))
-    .filter((p) => Number.isFinite(p.from) && Number.isFinite(p.to) && p.to > p.from && p.from < sec && p.note)
+    .filter((p) => Number.isFinite(p.from) && Number.isFinite(p.to) && p.from >= 0 && p.to > 0 && p.to > p.from && p.from < sec && p.note)
     // A stretch is avoided with a little room around it: the model's seconds are approximate.
     .map((p) => ({ from: Math.max(0, Math.round((p.from - 0.3) * 10) / 10), to: Math.min(sec, Math.round((p.to + 0.3) * 10) / 10), note: `Chuyển động lộ AI: ${p.note}` }))
+    .filter((p) => p.to > p.from)
     .slice(0, 6);
 }
 
@@ -48,14 +49,16 @@ export function parseWatched(raw: string, sec: number): ClipFlag[] {
 export function createAgyClipWatch(opts: { ask: (prompt: string, files: string[], signal: AbortSignal) => Promise<string>; ffmpeg?: string }): ClipWatch {
   const ffmpeg = opts.ffmpeg ?? "ffmpeg";
   const ffprobe = ffmpeg.includes("/") ? path.join(path.dirname(ffmpeg), "ffprobe") : "ffprobe";
-  return async (file, request) => {
+  return async (file, request, signal) => {
+    if (signal?.aborted) throw new Error("đã dừng");
+    const sig = signal ? AbortSignal.any([AbortSignal.timeout(WATCH_TIMEOUT_MS), signal]) : AbortSignal.timeout(WATCH_TIMEOUT_MS);
     const dir = await mkdtemp(path.join(tmpdir(), "clipwatch-"));
     try {
       // A small copy is enough to judge motion and is quick to hand over (a Muse clip is 10–18 MB).
       const small = path.join(dir, "clip.mp4");
-      await run(ffmpeg, ["-v", "error", "-y", "-i", file, "-an", "-vf", "scale=-2:640,fps=12", "-c:v", "libx264", "-preset", "veryfast", "-crf", "30", "-movflags", "+faststart", small]);
-      const sec = Number((await run(ffprobe, ["-v", "error", "-show_entries", "format=duration", "-of", "csv=p=0", small])).trim()) || 10;
-      const text = await opts.ask(`Open the video file clip.mp4 in this folder and watch it as a video, from start to end.\n${clipWatchPrompt(sec, request)}`, [small], AbortSignal.timeout(WATCH_TIMEOUT_MS));
+      await run(ffmpeg, ["-v", "error", "-y", "-i", file, "-an", "-vf", "scale=-2:640,fps=12", "-c:v", "libx264", "-preset", "veryfast", "-crf", "30", "-movflags", "+faststart", small], 800, { signal: sig });
+      const sec = Number((await run(ffprobe, ["-v", "error", "-show_entries", "format=duration", "-of", "csv=p=0", small], 800, { signal: sig })).trim()) || 10;
+      const text = await opts.ask(`Open the video file clip.mp4 in this folder and watch it as a video, from start to end.\n${clipWatchPrompt(sec, request)}`, [small], sig);
       return parseWatched(text, sec);
     } finally {
       await rm(dir, { recursive: true, force: true });

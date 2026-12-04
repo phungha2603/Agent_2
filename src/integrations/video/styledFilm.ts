@@ -3,8 +3,9 @@ import path from "node:path";
 import type { Agent, TokenUsage } from "../../types.js";
 import type { CollabCtx, CollabWho } from "./collab.js";
 import type { PromptLibrary } from "./promptLibrary.js";
-import { extractJson, lengthOf, withLanguage } from "./script.js";
-import type { Language, Script, VideoFormat, VideoJob } from "./types.js";
+import { extractJson, lengthOf, withLanguage, withSetting } from "./script.js";
+import { claudeWorkSandboxProfile } from "./sandbox.js";
+import { langOf, type Language, type Script, type VideoFormat, type VideoJob } from "./types.js";
 
 /**
  * Films in one of the code-made styles of Lemo-Opuscar
@@ -34,6 +35,8 @@ export interface FilmStyle {
   uses: string[];
 }
 
+const SAFE_SLUG = /^[a-z0-9-]+$/;
+
 /** The styles of the library, minus those that need an outside image generator (✦). */
 export async function listStyles(lib: string): Promise<FilmStyle[]> {
   const dirs = await readdir(path.join(lib, "styles")).catch(() => [] as string[]);
@@ -43,7 +46,9 @@ export async function listStyles(lib: string): Promise<FilmStyle[]> {
     try {
       const j = JSON.parse(await readFile(path.join(lib, "styles", d, "style.json"), "utf8"));
       if (Array.isArray(j.needs) && j.needs.includes("image-generation")) continue;
-      out.push({ slug: String(j.slug ?? d), name: String(j.en ?? d), category: String(j.category_en ?? ""), line: String(j.line ?? ""), uses: Array.isArray(j.uses) ? j.uses.map(String) : [] });
+      const slug = String(j.slug ?? d);
+      if (!SAFE_SLUG.test(slug)) continue;
+      out.push({ slug, name: String(j.en ?? d), category: String(j.category_en ?? ""), line: String(j.line ?? ""), uses: Array.isArray(j.uses) ? j.uses.map(String) : [] });
     } catch {
       // a folder without style.json is not a style
     }
@@ -57,7 +62,7 @@ export interface StyledUsage {
   /** Calls whose tokens are known / calls the CLI could not tell (an aborted or failed call). */
   calls: number;
   unmeasured: number;
-  byStep: Record<string, TokenUsage & { calls: number }>;
+  byStep: Record<string, TokenUsage & { calls: number; unmeasured?: number }>;
 }
 
 const NO_USE: TokenUsage = { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, turns: 0 };
@@ -66,14 +71,15 @@ const plus = (a: TokenUsage, b: TokenUsage): TokenUsage => ({ input: a.input + b
 /** Adds one Claude call to a film's usage; `used` undefined = the call ended without the CLI reporting tokens. */
 export function addUsage(st: StyledState, step: string, used: TokenUsage | undefined): void {
   const u = (st.usage ??= { total: { ...NO_USE }, calls: 0, unmeasured: 0, byStep: {} });
+  const was = u.byStep[step] ?? { ...NO_USE, calls: 0 };
   if (!used) {
     u.unmeasured++;
+    u.byStep[step] = { ...was, unmeasured: (was.unmeasured ?? 0) + 1 };
     return;
   }
   u.total = plus(u.total, used);
   u.calls++;
-  const was = u.byStep[step] ?? { ...NO_USE, calls: 0 };
-  u.byStep[step] = { ...plus(was, used), calls: was.calls + 1 };
+  u.byStep[step] = { ...was, ...plus(was, used), calls: was.calls + 1 };
 }
 
 /** Claude as the styled film uses it: every call asks for its tokens and is added to the film's usage under `step()`. */
@@ -90,6 +96,7 @@ export function countingClaude(claude: Agent, st: () => StyledState | undefined,
       } catch (err) {
         const s = st();
         if (s) addUsage(s, step(), undefined);
+        changed?.();
         throw err;
       }
     },
@@ -156,7 +163,7 @@ const ROLE: Record<"claude" | "gemini", string> = { claude: "the director who wi
 
 /** The first turn, blind: each side chooses without seeing the other. `fixed` = the owner chose the style, only the look is open. */
 export function stylePickPrompt(o: { job: VideoJob; brief: string; styles: FilmStyle[]; who: "claude" | "gemini"; fixed?: FilmStyle; guide?: string }): string {
-  return withLanguage(o.job, `STYLE PICK: ${head(o.job, o.brief, ROLE[o.who])}${
+  return withSetting(o.job, withLanguage(o.job, `STYLE PICK: ${head(o.job, o.brief, ROLE[o.who])}${
     o.fixed
       ? `--- The style, chosen by the owner (not open) ---\n${catalog([o.fixed])}\n${o.guide ? `--- Its guide (excerpt) ---\n${o.guide}\n` : ""}
 Say how this film will look in that style.`
@@ -165,7 +172,7 @@ Say how this film will look in that style.`
 Choose the style that explains THIS topic best, and say how the film will look in it. Judge by what the topic has to show (a mechanism, a comparison, a sequence, numbers, a place, a story), by the audience, by the frame, and by whether it stays readable on a phone for the whole length — not by which is the most striking.`
   }
 Answer with exactly one \`\`\`json block:
-{"style": "${o.fixed?.slug ?? "<slug>"}",${o.fixed ? "" : ' "alternates": ["<second choice slug>", "<third>"],'} "why": "2–3 Vietnamese sentences: why this ${o.fixed ? "look" : "style"} for this topic", "idea": "${IDEA_FIELD}"}`);
+{"style": "${o.fixed?.slug ?? "<slug>"}",${o.fixed ? "" : ' "alternates": ["<second choice slug>", "<third>"],'} "why": "2–3 Vietnamese sentences: why this ${o.fixed ? "look" : "style"} for this topic", "idea": "${IDEA_FIELD}"}`));
 }
 
 const proposalText = (p: Proposal, styles: FilmStyle[]) => `Style: ${p.style} (${styles.find((s) => s.slug === p.style)?.name ?? p.style})\nWhy: ${p.why}\nVisual direction: ${p.idea}`;
@@ -173,7 +180,7 @@ const proposalText = (p: Proposal, styles: FilmStyle[]) => `Style: ${p.style} ($
 /** A later turn: accept the other side's proposal as written, or answer with one of your own. */
 export function styleAnswerPrompt(o: { job: VideoJob; brief: string; styles: FilmStyle[]; who: "claude" | "gemini"; mine: Proposal; theirs: Proposal; guides: string; turnsLeft: number; fixed?: FilmStyle }): string {
   const other = o.who === "claude" ? "Gemini, the art director" : "Claude, the director who will build the film";
-  return withLanguage(o.job, `STYLE DEBATE: ${head(o.job, o.brief, ROLE[o.who])}--- ${o.fixed ? "The style, chosen by the owner (not open)" : "Styles (slug · name [category] — its demo film. Suited to)"} ---
+  return withSetting(o.job, withLanguage(o.job, `STYLE DEBATE: ${head(o.job, o.brief, ROLE[o.who])}--- ${o.fixed ? "The style, chosen by the owner (not open)" : "Styles (slug · name [category] — its demo film. Suited to)"} ---
 ${catalog(o.fixed ? [o.fixed] : o.styles)}
 --- Your proposal so far ---
 ${proposalText(o.mine, o.styles)}
@@ -185,19 +192,19 @@ Compare the two proposals on what the viewer will understand, not on whose it is
 - "agree": true — the film is made ${o.fixed ? "with" : "in their style with"} their visual direction exactly as written above. Repeat their style; "idea" may be "".
 - "agree": false — your new proposal: ${o.fixed ? "" : "their style, yours or a third from the list, with "}the full visual direction (their idea with your changes worked in counts as a new proposal, and is the quickest way to meet).
 Answer with exactly one \`\`\`json block:
-{"agree": false, "style": "${o.fixed?.slug ?? "<slug>"}", "why": "2–3 Vietnamese sentences", "idea": "${IDEA_FIELD}"}`);
+{"agree": false, "style": "${o.fixed?.slug ?? "<slug>"}", "why": "2–3 Vietnamese sentences", "idea": "${IDEA_FIELD}"}`));
 }
 
 /** No agreement within the turns: Gemini rules between the two proposals as they last stood. */
 export function styleRulingPrompt(o: { job: VideoJob; brief: string; styles: FilmStyle[]; claude: Proposal; gemini: Proposal; guides: string; fixed?: FilmStyle }): string {
-  return withLanguage(o.job, `STYLE RULING: ${head(o.job, o.brief, "the art director")}--- Proposal A: Claude, the director who will build the film ---
+  return withSetting(o.job, withLanguage(o.job, `STYLE RULING: ${head(o.job, o.brief, "the art director")}--- Proposal A: Claude, the director who will build the film ---
 ${proposalText(o.claude, o.styles)}
 --- Proposal B: yours ---
 ${proposalText(o.gemini, o.styles)}
 ${o.guides ? `--- The library's guide of the style${o.fixed ? "" : "s in question"} (excerpt${o.fixed ? "" : "s"}) ---\n${o.guides}\n` : ""}
 After ${STYLE_TURNS} turns each the two of you did not meet, and the decision is now yours alone. Rule as a judge would, not as the author of B: the film is made with exactly one of the two proposals as written — the one with which a viewer on a phone understands this topic best, and that code can really draw.
 Answer with exactly one \`\`\`json block:
-{"choice": "A" or "B", "why": "2–3 Vietnamese sentences: what decided it"}`);
+{"choice": "A" or "B", "why": "2–3 Vietnamese sentences: what decided it"}`));
 }
 
 /**
@@ -260,7 +267,8 @@ export async function styleDebate(o: {
   const { ctx, job, styles } = o;
   const pool = o.fixed ? [o.fixed] : styles;
   if (!pool.length) throw new Error("Lemo-Opuscar không còn phong cách nào dùng được.");
-  const guideOf = async (slug: string) => (await readFile(path.join(o.lib, "styles", slug, "STYLE.md"), "utf8").catch(() => "")).slice(0, GUIDE_CHARS);
+  const guideOf = async (slug: string) =>
+    SAFE_SLUG.test(slug) ? (await readFile(path.join(o.lib, "styles", slug, "STYLE.md"), "utf8").catch(() => "")).slice(0, GUIDE_CHARS) : "";
   const send = async (who: "claude" | "gemini", prompt: string): Promise<string> => {
     const text =
       who === "claude"
@@ -343,32 +351,46 @@ const filmScenes = (script: Script) => script.scenes.map((s, i) => ({ scene: i +
 
 type FilmBrief = { language?: Language; lib: string; style: FilmStyle; project: string; script: Script; format: VideoFormat; seconds: number; idea?: string; /** The owner's notes on earlier versions of this video. */ notes?: string[]; library?: PromptLibrary };
 
-export function styledFilmPrompt(o: FilmBrief): string {
-  return withLanguage(o, `STYLED FILM: Make a finished short film in the "${o.style.name}" style of the Lemo-Opuscar library (${o.lib}) for a Vietnamese explainer channel. You work alone: the brief below is complete, nobody answers questions — never ask, never wait for a storyboard approval.
+/** Quote paths containing spaces or shell metacharacters so shell commands stay safe. */
+const q = (p: string) => (/[\s"'$`\\]/.test(p) ? JSON.stringify(p) : p);
 
-Read first: ${o.lib}/AGENTS.md, ${o.lib}/DIRECTOR.md, ${o.lib}/TECHNIQUE.md, ${o.lib}/core/README.md and ${o.lib}/styles/${o.style.slug}/STYLE.md. Follow them (treatment, look frames, produce, self-check), except where this brief already answers their questions. Never edit anything inside ${o.lib}; work only in ${o.project} (LIB=${o.lib}).
+export function styledFilmPrompt(o: FilmBrief): string {
+  if (!SAFE_SLUG.test(o.style.slug)) throw new Error(`Invalid style slug: "${o.style.slug}"`);
+  const en = langOf(o) === "en";
+  const srt = en ? "subtitles_en.srt" : "subtitles_vi.srt";
+  const langLine = en
+    ? `- Language: English. Every word on screen is natural English in a clean, readable font matching STYLE.md; no Vietnamese or Chinese lines even where STYLE.md shows two languages.`
+    : `- Language: Vietnamese. Every word on screen is Vietnamese with full diacritics, in a font that has them (e.g. Be Vietnam Pro, Noto Sans, Noto Serif); no Chinese or English lines even where STYLE.md shows two languages.`;
+  return withLanguage(o, `STYLED FILM: Make a finished short film in the "${o.style.name}" style of the Lemo-Opuscar library (${q(o.lib)}) for ${en ? "an English" : "a Vietnamese"} explainer channel. You work alone: the brief below is complete, nobody answers questions — never ask, never wait for a storyboard approval.
+
+Read first: ${q(`${o.lib}/AGENTS.md`)}, ${q(`${o.lib}/DIRECTOR.md`)}, ${q(`${o.lib}/TECHNIQUE.md`)}, ${q(`${o.lib}/core/README.md`)} and ${q(`${o.lib}/styles/${o.style.slug}/STYLE.md`)}. Follow them (treatment, look frames, produce, self-check), except where this brief already answers their questions. Never edit anything inside ${q(o.lib)}; work only in ${q(o.project)} (LIB=${JSON.stringify(o.lib)}).
 
 Brief:
 - Story: the approved script below. Keep its scenes and the order of the narration; the picture follows what is said. Facts, numbers and names only from the script; no logos, brands or real people.
-${o.idea ? `- Visual direction, settled with the art director before the script was written (the script's pictures were written to it — your treatment starts from it): ${o.idea}\n` : ""}${o.notes?.length ? `- The owner's notes on earlier versions of this video (the script already follows them; do every one that concerns the picture, the sound or the subtitles):\n${o.notes.map((n) => `  · ${n.slice(0, 600)}`).join("\n")}\n` : ""}- Language: Vietnamese. Every word on screen is Vietnamese with full diacritics, in a font that has them (e.g. Be Vietnam Pro, Noto Sans, Noto Serif); no Chinese or English lines even where STYLE.md shows two languages.
-- Voice: already recorded — ${o.project}/narration.wav (${o.seconds.toFixed(1)} s). Do not synthesize another voice and do not transcribe it: line and word timings are in ${o.project}/narration.json (seconds from the start). The film lasts the narration plus about one second.
+${o.idea ? `- Visual direction, settled with the art director before the script was written (the script's pictures were written to it — your treatment starts from it): ${o.idea}\n` : ""}${o.notes?.length ? `- The owner's notes on earlier versions of this video (the script already follows them; do every one that concerns the picture, the sound or the subtitles):\n${o.notes.map((n) => `  · ${n.slice(0, 600)}`).join("\n")}\n` : ""}${langLine}
+- Voice: already recorded — ${q(`${o.project}/narration.wav`)} (${o.seconds.toFixed(1)} s). Do not synthesize another voice and do not transcribe it: line and word timings are in ${q(`${o.project}/narration.json`)} (seconds from the start). The film lasts the narration plus about one second.
 - Timing: narration.json also lists "scenes" — when each scene's narration starts and ends, and for most a "trigger": the words that name what the scene shows ("showsWhenSaid" below) and the second they are said. Each scene's picture runs over its own stretch, and the thing those words name is on screen — drawn, or arriving — at that second: never before its scene starts, never more than half a second late.
-- Subtitles: burned in, Vietnamese, timed from narration.json, styled as STYLE.md says, never covering the key action; also write subtitles_vi.srt.
+- Subtitles: burned in, ${en ? "English" : "Vietnamese"}, timed from narration.json, styled as STYLE.md says, never covering the key action; also write ${srt}.
 - Frame: ${SIZE[o.format]} — pass --size to every render tool and lay the page out from innerWidth × innerHeight. 24 fps.
 - Music and sound: score and foley in the style's sound palette, the voice on top (duck under it); loudness about −14 LUFS as TECHNIQUE.md says. Only samples the library fetches (record them in CREDITS).
-- Deliver: ${o.project}/film.mp4. Before rendering the whole film, look at stills from every scene and fix what does not match STYLE.md or this brief.
-${o.library ? `- Ideas: a library of ${o.library.count} prompts for videos Claude wrote as code is at ${o.library.file}; Grep it for motion or explainer ideas when useful (adapt, never copy).\n` : ""}
+- Deliver: ${q(`${o.project}/film.mp4`)}. Before rendering the whole film, look at stills from every scene and fix what does not match STYLE.md or this brief.
+${o.library ? `- Ideas: a library of ${o.library.count} prompts for videos Claude wrote as code is at ${q(o.library.file)}; Grep it for motion or explainer ideas when useful (adapt, never copy).\n` : ""}
 Script (JSON): ${JSON.stringify({ title: o.script.title, scenes: filmScenes(o.script) })}
 
-Finish with one line: FILM: ${o.project}/film.mp4`);
+Finish with one line: FILM: ${q(`${o.project}/film.mp4`)}`);
 }
 
 const BUILD = { tools: "Read,Write,Edit,Bash,Glob,Grep", permitTools: true } as const;
 const missing = (film: string) => access(film).then(() => false, () => true);
+const filmSandbox = (o: FilmBrief) =>
+  claudeWorkSandboxProfile({
+    workDir: o.project,
+    readDirs: [o.lib, ...(o.library ? [path.dirname(o.library.file)] : [])],
+  });
 
 /** Builds the film; returns its path. The project folder stays, so a retry continues from what was built. */
 export async function buildStyledFilm(claude: Agent, o: FilmBrief & { model?: string }, signal?: AbortSignal): Promise<string> {
-  await claude.send(styledFilmPrompt(o), { title: `${o.script.title} · ${o.style.name}` }, { cwd: o.project, ...BUILD, maxTurns: 400, timeoutSec: 3 * 3600, model: o.model, signal });
+  await claude.send(styledFilmPrompt(o), { title: `${o.script.title} · ${o.style.name}` }, { cwd: o.project, ...BUILD, sandboxProfile: filmSandbox(o), maxTurns: 400, timeoutSec: 3 * 3600, model: o.model, signal });
   const film = path.join(o.project, "film.mp4");
   if (await missing(film)) throw new Error("Claude chưa dựng ra film.mp4 — xem nhật ký, chạy lại để làm tiếp từ thư mục dự án.");
   return film;
@@ -403,8 +425,19 @@ export function reviewTimes(scenes: { start: number; end: number; triggerAt?: nu
   const out: { scene: number; at: number; trigger: boolean }[] = [];
   for (const [i, sc] of scenes.entries()) {
     const len = sc.end - sc.start;
-    const first = sc.triggerAt !== undefined ? Math.min(sc.end - 0.2, sc.triggerAt + 0.6) : sc.start + len * 0.35;
-    out.push({ scene: i + 1, at: +first.toFixed(2), trigger: sc.triggerAt !== undefined });
+    let first: number;
+    let trigger = false;
+    if (sc.triggerAt !== undefined) {
+      const hi = Math.max(sc.start, sc.end - 0.1);
+      const lo = Math.max(sc.start, sc.triggerAt);
+      first = Math.min(hi, Math.max(lo, sc.triggerAt + 0.6));
+      const at = +first.toFixed(2);
+      trigger = first >= sc.triggerAt && at >= sc.triggerAt;
+      out.push({ scene: i + 1, at, trigger });
+    } else {
+      first = sc.start + len * 0.35;
+      out.push({ scene: i + 1, at: +first.toFixed(2), trigger: false });
+    }
     const late = sc.start + len * 0.85;
     if (scenes.length <= many && late - first >= 1.5) out.push({ scene: i + 1, at: +late.toFixed(2), trigger: false });
   }
@@ -412,14 +445,15 @@ export function reviewTimes(scenes: { start: number; end: number; triggerAt?: nu
 }
 
 export function filmReviewPrompt(o: { language?: Language; title: string; style: FilmStyle; format: VideoFormat; idea?: string; frames: FilmFrame[]; /** Earlier rounds: what was reported and what the builder answered. */ earlier?: { issues: FilmIssue[]; answer: string }[] }): string {
-  return withLanguage(o, `FILM REVIEW: You are the second pair of eyes on a finished Vietnamese explainer film (${SIZE[o.format]}, title "${o.title}"). It was drawn entirely in code, in the "${o.style.name}" style (${o.style.line || o.style.category}), by one builder who has only checked its own work. Open every image file listed below (they are in your current folder) and look at each before you answer.
+  const en = langOf(o) === "en";
+  return withLanguage(o, `FILM REVIEW: You are the second pair of eyes on a finished ${en ? "English" : "Vietnamese"} explainer film (${SIZE[o.format]}, title "${o.title}"). It was drawn entirely in code, in the "${o.style.name}" style (${o.style.line || o.style.category}), by one builder who has only checked its own work. Open every image file listed below (they are in your current folder) and look at each before you answer.
 ${o.idea ? `Agreed visual direction: ${o.idea}\n` : ""}
 ${o.frames
   .map((f) => `${path.basename(f.file)} — scene ${f.scene}, ${f.at.toFixed(1)} s\n  heard and subtitled now: "${f.said}"\n  the scene should show: ${f.picture}${f.trigger ? `\n  the words "${f.trigger}" have just been said: what they name must be visible in this frame` : ""}`)
   .join("\n")}
 
 Report only what a viewer on a phone would see as a mistake:
-- Vietnamese on screen that is wrong: a missing or misplaced diacritic, a misspelt word, boxes or question marks in place of letters, a line in another language, a subtitle that says something else than what is heard.
+${en ? "- English on screen that is wrong: a misspelt word, boxes or question marks in place of letters, a line in another language, a subtitle that says something else than what is heard." : "- Vietnamese on screen that is wrong: a missing or misplaced diacritic, a misspelt word, boxes or question marks in place of letters, a line in another language, a subtitle that says something else than what is heard."}
 - Text cut off by the frame, running over other text or over the drawing, or too small to read on a phone.
 - A subtitle that covers the thing the scene is about, or no subtitle at all while the narration runs.
 - A picture that does not show what the narration says — and, on a frame marked with trigger words, the thing they name not on screen yet.
@@ -433,29 +467,32 @@ Answer in Vietnamese with exactly one \`\`\`json block ("issues": [] when nothin
 export function parseFilmReview(text: string, frames: FilmFrame[]): FilmIssue[] {
   const o = extractJson(text) as any;
   if (!Array.isArray(o?.issues)) throw new Error('"issues" must be an array');
-  const by = new Map(frames.map((f) => [path.basename(f.file), f]));
+  const by = new Map(frames.map((f) => [path.basename(f.file).toLowerCase(), f]));
   return o.issues.flatMap((x: any) => {
-    const f = by.get(path.basename(str(x?.file)));
+    const raw = str(x?.file).replace(/\\/g, "/");
+    const f = by.get(path.basename(raw).toLowerCase());
     const problem = str(x?.problem).slice(0, 400);
     return f && problem ? [{ scene: f.scene, at: f.at, problem, fix: str(x?.fix).slice(0, 400) }] : [];
   });
 }
 
 export function filmFixPrompt(o: FilmBrief & { issues: FilmIssue[]; /** Your closing notes of the earlier fix rounds. */ earlier?: string[] }): string {
-  return withLanguage(o, `STYLED FILM FIX: You built the film ${o.project}/film.mp4 in the "${o.style.name}" style of the Lemo-Opuscar library (${o.lib}); its sources are in ${o.project}, where you are. A second reviewer looked at frames of it and found the problems below. You work alone: never ask.
+  const en = langOf(o) === "en";
+  const srt = en ? "subtitles_en.srt" : "subtitles_vi.srt";
+  return withLanguage(o, `STYLED FILM FIX: You built the film ${q(`${o.project}/film.mp4`)} in the "${o.style.name}" style of the Lemo-Opuscar library (${q(o.lib)}); its sources are in ${q(o.project)}, where you are. A second reviewer looked at frames of it and found the problems below. You work alone: never ask.
 
 ${o.issues.map((x, k) => `${k + 1}. Scene ${x.scene}, at ${x.at.toFixed(1)} s — ${x.problem}${x.fix ? ` → ${x.fix}` : ""}`).join("\n")}
 
-For each: grab that frame of film.mp4 and look at it yourself first. The reviewer saw single frames, so a note can be wrong (a drawing caught mid-animation, a subtitle between two lines): fix what is really there, leave what is not, and where one note points at a cause that affects other scenes (a font without Vietnamese diacritics, a subtitle band over the action), fix it everywhere.
-${o.earlier?.length ? `What you answered in the earlier round${o.earlier.length > 1 ? "s" : ""} (a fix made then stays made; a note you declined then and that is back needs a second look):\n${o.earlier.map((a, k) => `Round ${k + 1}: ${a.slice(-1200)}`).join("\n")}\n` : ""}Keep everything else as it is: the narration (${o.project}/narration.wav and narration.json are not yours to change), the style, the scenes that have no note, ${SIZE[o.format]}, 24 fps, the loudness. Never edit anything inside ${o.lib}.
-Render the film again to ${o.project}/film.mp4, look at the frames you fixed, and update subtitles_vi.srt if a subtitle changed.
+For each: grab that frame of film.mp4 and look at it yourself first. The reviewer saw single frames, so a note can be wrong (a drawing caught mid-animation, a subtitle between two lines): fix what is really there, leave what is not, and where one note points at a cause that affects other scenes (a font ${en ? "with missing glyphs" : "without Vietnamese diacritics"}, a subtitle band over the action), fix it everywhere.
+${o.earlier?.length ? `What you answered in the earlier round${o.earlier.length > 1 ? "s" : ""} (a fix made then stays made; a note you declined then and that is back needs a second look):\n${o.earlier.map((a, k) => `Round ${k + 1}: ${a.slice(-1200)}`).join("\n")}\n` : ""}Keep everything else as it is: the narration (${q(`${o.project}/narration.wav`)} and narration.json are not yours to change), the style, the scenes that have no note, ${SIZE[o.format]}, 24 fps, the loudness. Never edit anything inside ${q(o.lib)}.
+Render the film again to ${q(`${o.project}/film.mp4`)}, look at the frames you fixed, and update ${srt} if a subtitle changed.
 
-Finish with one line per note — "1. Đã sửa — …" or "1. Không sửa — …" (why) — then: FILM: ${o.project}/film.mp4`);
+Finish with one line per note — "1. Đã sửa — …" or "1. Không sửa — …" (why) — then: FILM: ${q(`${o.project}/film.mp4`)}`);
 }
 
 /** Claude continues in the project folder and fixes what the reviewer found; returns its closing notes. */
 export async function fixStyledFilm(claude: Agent, o: FilmBrief & { issues: FilmIssue[]; earlier?: string[]; model?: string }, signal?: AbortSignal): Promise<string> {
-  const res = await claude.send(filmFixPrompt(o), { title: `${o.script.title} · sửa theo góp ý` }, { cwd: o.project, ...BUILD, maxTurns: 150, timeoutSec: 3600, model: o.model, signal });
+  const res = await claude.send(filmFixPrompt(o), { title: `${o.script.title} · sửa theo góp ý` }, { cwd: o.project, ...BUILD, sandboxProfile: filmSandbox(o), maxTurns: 150, timeoutSec: 3600, model: o.model, signal });
   if (await missing(path.join(o.project, "film.mp4"))) throw new Error("Sau khi sửa không còn film.mp4 — xem nhật ký, chạy lại để làm tiếp từ thư mục dự án.");
   return res.content.trim();
 }

@@ -1,20 +1,19 @@
 import { createHash } from "node:crypto";
 import { EventEmitter } from "node:events";
-import { access, copyFile, mkdir, open, readFile, readdir, rename, rm, stat, writeFile } from "node:fs/promises";
+import { access, copyFile, mkdir, readFile, readdir, rename, rm, stat, writeFile } from "node:fs/promises";
 import path from "node:path";
 import type { Agent } from "../../types.js";
 import type { MuseAgent } from "../../agents/muse.js";
 import { MORE_MOTION, lockedOff, sanitizePrompt } from "./realism.js";
 import { autoShots, clipsOf, addCallout, normalizeShots, saidAt, speechBreaks, timeMarks } from "./shots.js";
-import type { MusicProvider } from "./music.js";
+import { measureLufs, type MusicProvider } from "./music.js";
 import type { GeminiWebImages } from "./geminiWeb.js";
 import { CLIP_SEC, anglePicturePrompt, castIdOf, turnsFace, editPlan, imageRequests, motionRequests, museClipPrompt, museImagePrompt, researchDebate, reviewScript, reviewEdit, scriptDebate, type CastItem, type CollabCtx, type CollabState, type EditPlan, type EditScene } from "./collab.js";
 import { STILL_SCORE, STILL_SCORE_LOCKED, createClipTools, type ClipTools } from "./clipTools.js";
 import { UserError } from "../../orchestrator/scheduler.js";
-import { writeFileAtomic } from "../../store/atomicWrite.js";
-import { captionChunks, concatPcm, encodeWav, parseWav, voicedRange, wavDurationSec, whooshWav, type Pcm } from "./media.js";
+import { captionChunksAligned, concatPcm, encodeWav, parseWav, voicedRange, wavDurationSec, whooshWav, type Pcm } from "./media.js";
 import type { TtsProvider, Voice } from "./providers.js";
-import type { Publisher } from "./publish.js";
+import { sanitizeYoutubeTags, type Publisher } from "./publish.js";
 import type { Renderer } from "./render.js";
 import { lumreelsContent, lumreelsDuration, narrationMatch, type LumreelsClient, type LumreelsTemplate } from "./lumreels.js";
 import { spawn } from "node:child_process";
@@ -26,7 +25,11 @@ import { MAX_SOURCES, fetchSources, linksIn, parseAudience, parseHook } from "./
 import type { TextCheck, TextVerdict } from "./textCheck.js";
 import type { Locate } from "./locate.js";
 import type { ClipWatch } from "./clipWatch.js";
-import { drawerLogoBox, pngSize, type ImageFix } from "./imageFix.js";
+import { drawerLogoBox, imageSize, type ImageFix } from "./imageFix.js";
+import { videoCapabilities } from "./capabilities.js";
+import { clearClipSlots, removeClipSlot } from "./clipSlots.js";
+import { safeVoiceName } from "./env.js";
+import { VideoStore } from "./store.js";
 import { BED_LUFS, BED_UNDER_VOICE_DB, SPOT_MEAN_DB, SPOT_UNDER_VOICE_DB, gainUnder, voiceDb, type SfxKind, type SfxLibrary } from "./sfx.js";
 import { parseBreakdown, referenceBrief, type ReaVideo } from "./aiLook.js";
 import type { ModelRow } from "./modelMap.js";
@@ -256,11 +259,14 @@ const exists = (p: string) => access(p).then(() => true, () => false);
 
 export class VideoService extends EventEmitter {
   readonly dataDir: string;
+  private readonly store: VideoStore;
   private jobs: JobWithSource[] = [];
   private series: Series[] = [];
   private queue: string[] = [];
-  private running: { id: string; abort: AbortController } | null = null;
+  private running: { id: string; abort: AbortController; done?: Promise<void> } | null = null;
   private busySeries = new Set<string>();
+  private bgTasks = new Map<string, Set<AbortController>>();
+  private aiLookGen = new Map<string, number>();
   /** Tracks in the music folder, as of the last look (refreshed on init and when the tab asks). */
   private musicCache: { name: string; license?: string }[] = [];
   /** Speed and pitch per voice name; absent = as spoken. */
@@ -269,50 +275,75 @@ export class VideoService extends EventEmitter {
   constructor(private readonly deps: VideoDeps) {
     super();
     this.dataDir = deps.dataDir ?? path.resolve(process.cwd(), "data", "video");
+    this.store = new VideoStore(this.dataDir);
+  }
+
+  private trackBg(key: string): { ac: AbortController; done: () => void } {
+    const ac = new AbortController();
+    let set = this.bgTasks.get(key);
+    if (!set) this.bgTasks.set(key, (set = new Set()));
+    set.add(ac);
+    return {
+      ac,
+      done: () => {
+        set?.delete(ac);
+        if (set?.size === 0) this.bgTasks.delete(key);
+      },
+    };
+  }
+
+  private cancelBg(key: string): void {
+    const set = this.bgTasks.get(key);
+    if (!set) return;
+    for (const ac of set) ac.abort();
+    this.bgTasks.delete(key);
   }
 
   // ---------------- storage ----------------
 
   async init(): Promise<void> {
-    this.jobs = await this.readJson("jobs.json", []);
-    this.series = await this.readJson("series.json", []);
-    this.voiceFx = await this.readJson("voice-settings.json", {});
+    this.jobs = await this.store.readJson("jobs.json", []);
+    this.series = await this.store.readJson("series.json", []);
+    this.voiceFx = await this.store.readJson("voice-settings.json", {});
     if (this.deps.promptLibraryDir) this.library = await loadPromptLibrary(this.deps.promptLibraryDir, this.dataDir).catch(() => undefined);
     await mkdir(this.musicDir(), { recursive: true }).catch(() => {});
     this.musicCache = await this.musicTracks();
+    let recovered = false;
     for (const j of this.jobs) {
       // Work beside the queue died with the process: say so instead of showing it running forever.
-      j.aiLookRunning = false;
-      if (j.aiFix?.status === "analyzing") Object.assign(j.aiFix, { status: "failed", error: "Dashboard đã dừng giữa lúc phân tích." });
-      if (j.aiFix?.status === "rechecking") Object.assign(j.aiFix, { status: "done", error: "Dashboard đã dừng giữa lúc kiểm tra lại." });
-      if (AUTO_STAGES.includes(j.stage)) Object.assign(j, { failedStage: j.stage, stage: "failed", error: "Dashboard đã dừng khi video này đang xử lý. Bấm Chạy lại để tiếp tục từ bước đó." });
+      if (j.aiLookRunning) {
+        j.aiLookRunning = false;
+        recovered = true;
+      }
+      if (j.aiFix?.status === "analyzing") {
+        Object.assign(j.aiFix, { status: "failed", error: "Dashboard đã dừng giữa lúc phân tích." });
+        recovered = true;
+      }
+      if (j.aiFix?.status === "rechecking") {
+        Object.assign(j.aiFix, { status: "done", error: "Dashboard đã dừng giữa lúc kiểm tra lại." });
+        recovered = true;
+      }
+      if (AUTO_STAGES.includes(j.stage)) {
+        j.failedStage = j.stage;
+        j.error = "Dashboard đã dừng khi video này đang xử lý. Bấm Chạy lại để tiếp tục từ bước đó.";
+        this.setStage(j, "failed");
+        recovered = true;
+      }
     }
+    if (recovered) await this.save();
+    // Clean up orphaned reference uploads older than 7 days in the background.
+    const activeRefs = new Set(this.jobs.map((j) => j.reference).filter((r): r is string => Boolean(r)));
+    void this.store.pruneOrphanRefs(activeRefs).catch(() => undefined);
   }
 
-  private async readJson<T>(name: string, fallback: T): Promise<T> {
-    try {
-      return JSON.parse(await readFile(path.join(this.dataDir, name), "utf8"));
-    } catch {
-      return fallback;
-    }
-  }
-
-  private saving: Promise<void> = Promise.resolve();
-
-  /** Saves one after another: the worker and a dashboard request can save at the same moment, and two writes would share a temp file name. */
   /** awesome-opus5-5-videos, written to data/video/prompt-library.md for Claude to search. */
   private library?: PromptLibrary;
 
   private save(): Promise<void> {
-    const next = this.saving.then(async () => {
-      await mkdir(this.dataDir, { recursive: true });
-      await writeFileAtomic(path.join(this.dataDir, "jobs.json"), JSON.stringify(this.jobs, null, 2));
-      await writeFileAtomic(path.join(this.dataDir, "series.json"), JSON.stringify(this.series, null, 2));
-      await writeFileAtomic(path.join(this.dataDir, "voice-settings.json"), JSON.stringify(this.voiceFx, null, 2));
-      this.emit("change");
-    });
-    this.saving = next.catch(() => {});
-    return next;
+    return this.store.saveAll(
+      { "jobs.json": this.jobs, "series.json": this.series, "voice-settings.json": this.voiceFx },
+      () => this.emit("change"),
+    );
   }
 
   jobDir(id: string): string {
@@ -348,6 +379,25 @@ export class VideoService extends EventEmitter {
     return { id };
   }
 
+  /** Streaming variant for HTTP uploads: moves/copies a pre-hashed temp file without buffering 400 MB in RAM. */
+  async addReferenceFromFile(tmpFile: string, ext: string, sha1Hex: string): Promise<{ id: string }> {
+    const e = ext.toLowerCase().replace(/[^a-z0-9]/g, "");
+    if (!["mp4", "mov", "webm", "m4v", "mkv"].includes(e)) throw new UserError("Video mẫu phải là mp4, mov, webm, m4v hoặc mkv.");
+    const st = await stat(tmpFile).catch(() => undefined);
+    if (!st || st.size < 10_000) throw new UserError("File video mẫu trống hoặc hỏng.");
+    const digest = sha1Hex.toLowerCase().replace(/[^a-f0-9]/g, "").slice(0, 16);
+    if (digest.length < 16) throw new UserError("Mã kiểm tra file video mẫu không hợp lệ.");
+    const id = `${digest}.${e}`;
+    await mkdir(this.refsDir(), { recursive: true });
+    const file = path.join(this.refsDir(), id);
+    if (!(await exists(file))) {
+      await rename(tmpFile, file).catch(async () => {
+        await copyFile(tmpFile, file);
+      });
+    }
+    return { id };
+  }
+
   private async referenceFile(id: string): Promise<string | undefined> {
     if (!/^[a-f0-9]{16}\.[a-z0-9]+$/.test(id)) return undefined;
     const file = path.join(this.refsDir(), id);
@@ -375,18 +425,26 @@ export class VideoService extends EventEmitter {
    */
   private async aiLookCheck(job: JobWithSource): Promise<void> {
     const rea = this.deps.reaVideo;
-    if (!rea || !job.output || job.aiLookRunning) {
+    if (!rea || !job.output) {
       if (job.aiFix?.status === "rechecking") Object.assign(job.aiFix, { status: "done", error: "Không kiểm tra lại được: rea-video không chạy được lúc này." });
       return;
     }
+    // Cancel any stale check from an earlier render of the same job before starting the new one.
+    this.cancelBg(`ailook:${job.id}`);
+    const gen = (this.aiLookGen.get(job.id) ?? 0) + 1;
+    this.aiLookGen.set(job.id, gen);
+    const { ac, done } = this.trackBg(`ailook:${job.id}`);
     const dir = this.jobDir(job.id);
     const out = path.join(dir, "ai-look");
+    const outputFile = job.output;
+    const isCurrent = () => !ac.signal.aborted && this.aiLookGen.get(job.id) === gen && this.jobs.includes(job);
     job.aiLookRunning = true;
     job.aiLookError = undefined;
     this.emit("change");
     try {
       await rm(out, { recursive: true, force: true });
-      await rea.decompose(path.join(dir, job.output), out);
+      await rea.decompose(path.join(dir, outputFile), out, { signal: ac.signal });
+      if (!isCurrent()) return;
       const starts: number[] = [];
       let at = 0;
       for (const a of job.scenes ?? []) {
@@ -394,28 +452,33 @@ export class VideoService extends EventEmitter {
         at += a.durationSec;
       }
       const b = JSON.parse(await readFile(path.join(out, "breakdown.json"), "utf8"));
+      if (!isCurrent()) return;
       job.aiLook = { ...parseBreakdown(b, starts), at: now(), report: (await exists(path.join(out, "report.html"))) ? "ai-look/report.html" : undefined };
       const worst = job.aiLook.shots.filter((s) => s.ai >= 0.75).length;
       this.log(job, `rea-video xem bản dựng: ${worst ? `${worst} đoạn lộ AI rõ (≥ 75 %)` : "không đoạn nào lộ AI rõ"}${job.aiLook.common.length ? `; dấu hiệu chung: ${job.aiLook.common[0]}` : ""}.`);
       if (job.aiFix?.status === "rechecking") void this.aiFixRecheck(job).catch((e) => console.error("AI-look recheck:", e));
     } catch (e) {
+      if (!isCurrent()) return;
       job.aiLookError = (e as Error).message;
       this.log(job, `⚠ rea-video không xem được bản dựng: ${job.aiLookError}`);
       if (job.aiFix?.status === "rechecking") Object.assign(job.aiFix, { status: "done", error: `Không kiểm tra lại được: rea-video lỗi (${job.aiLookError}).` });
     } finally {
-      job.aiLookRunning = false;
-      await this.save();
+      done();
+      if (this.aiLookGen.get(job.id) === gen && this.jobs.includes(job)) {
+        job.aiLookRunning = false;
+        await this.save();
+      }
     }
   }
 
   // ---------------- AI-look fix (Gemini reads rea-video's report and proposes; the CEO picks) ----------------
 
   aiFixReady(): boolean {
-    return Boolean(this.deps.strong && this.deps.aiFixModels && this.collabReady());
+    return videoCapabilities(this.deps).aiFix;
   }
 
   /** The light model looks at each shot's frames, in groups of four (fewer images per turn keep its attention). */
-  private async reviewShots(job: JobWithSource, numbers: number[]): Promise<ShotReview[]> {
+  private async reviewShots(job: JobWithSource, numbers: number[], signal?: AbortSignal): Promise<ShotReview[]> {
     const strong = this.deps.strong!;
     const look = path.join(this.jobDir(job.id), "ai-look", "shots");
     const all = job.aiLook!.shots.map((s, k) => ({ n: k + 1, s })).filter((x) => numbers.includes(x.n));
@@ -430,12 +493,13 @@ export class VideoService extends EventEmitter {
       groups.map(async (group) => {
         const files = group.flatMap((g) => shotFrames(g.n).map((f) => path.join(look, f)));
         const prompt = reviewPrompt(job, group);
-        let res = await strong.ask(prompt, undefined, undefined, { model: this.deps.aiFixModels!.review, files });
+        let res = await strong.ask(prompt, signal, undefined, { model: this.deps.aiFixModels!.review, files });
         let review: ShotReview[];
         try {
           review = parseReview(res.text, group);
         } catch (err) {
-          res = await strong.ask(`${prompt}\n\nYour previous answer could not be used: ${(err as Error).message}. Answer again with only the corrected \`\`\`json block.`, undefined, undefined, { model: this.deps.aiFixModels!.review, files });
+          if (signal?.aborted) throw err;
+          res = await strong.ask(`${prompt}\n\nYour previous answer could not be used: ${(err as Error).message}. Answer again with only the corrected \`\`\`json block.`, signal, undefined, { model: this.deps.aiFixModels!.review, files });
           review = parseReview(res.text, group);
         }
         this.log(job, `Gemini ${this.deps.aiFixModels!.review} xem xong đoạn ${group.map((g) => g.n).join(", ")}.`);
@@ -460,30 +524,49 @@ export class VideoService extends EventEmitter {
     const lookAt = job.aiLook.at;
     this.emit("change");
     await this.save();
+    const { ac, done } = this.trackBg(`aifix:${job.id}`);
+    const stillValid = () => !ac.signal.aborted && this.jobs.includes(job) && job.stage === "final_review" && job.aiLook?.at === lookAt;
     void (async () => {
       const models = this.deps.aiFixModels!;
       try {
         this.log(job, `Gemini ${models.review} xem khung hình ${job.aiLook!.shots.length} đoạn quay…`);
-        const review = await this.reviewShots(job, job.aiLook!.shots.map((_, k) => k + 1));
+        const review = await this.reviewShots(job, job.aiLook!.shots.map((_, k) => k + 1), ac.signal);
+        if (!stillValid()) return;
         this.log(job, `Gemini ${models.propose} lên đề xuất sửa…`);
         const prompt = proposePrompt(job, review, job.aiLook!.common);
-        const res = await this.deps.strong!.ask(prompt, undefined, undefined, { model: models.propose });
-        const parsed = parseProposal(res.text, job.script!.scenes.length);
+        let res = await this.deps.strong!.ask(prompt, ac.signal, undefined, { model: models.propose });
+        let parsed: ReturnType<typeof parseProposal>;
+        try {
+          parsed = parseProposal(res.text, job.script!.scenes.length);
+        } catch (err) {
+          if (ac.signal.aborted) throw err;
+          res = await this.deps.strong!.ask(`${prompt}\n\nYour previous answer could not be used: ${(err as Error).message}. Answer again with only the corrected \`\`\`json block.`, ac.signal, undefined, { model: models.propose });
+          parsed = parseProposal(res.text, job.script!.scenes.length);
+        }
         // A HyperFrames scene has no picture or Muse clip to fix: only a new diagram (redraw, with the note) or a change to the cut applies.
         const items = parsed.items.filter((i) => !job.collab?.scenes[i.scene - 1]?.graphic || i.kind === "image_redraw" || i.kind === "edit");
         const summary = parsed.summary;
         // The video moved on meanwhile (a revise, a new render): this analysis no longer fits it.
-        if (job.stage !== "final_review" || job.aiLook?.at !== lookAt) {
-          job.aiFix = undefined;
-          this.log(job, "Bỏ kết quả phân tích lộ AI: video đã đổi trong lúc phân tích.");
-        } else job.aiFix = { status: "ready", at: now(), review, summary, items };
-        if (job.aiFix) this.log(job, `Đề xuất sửa lộ AI: ${items.length ? items.map((i) => `cảnh ${i.scene} ${FIX_KINDS[i.kind].toLowerCase()}`).join(", ") : "không có gì cần sửa"}.`);
+        if (!stillValid()) {
+          if (this.jobs.includes(job) && job.aiFix?.status === "analyzing") {
+            job.aiFix = undefined;
+            this.log(job, "Bỏ kết quả phân tích lộ AI: video đã đổi trong lúc phân tích.");
+          }
+        } else {
+          job.aiFix = { status: "ready", at: now(), review, summary, items };
+          this.log(job, `Đề xuất sửa lộ AI: ${items.length ? items.map((i) => `cảnh ${i.scene} ${FIX_KINDS[i.kind].toLowerCase()}`).join(", ") : "không có gì cần sửa"}.`);
+        }
       } catch (e) {
+        if (!stillValid()) return;
         job.aiFix = { status: "failed", at: now(), error: (e as Error).message };
         this.log(job, `⚠ Gemini không phân tích được: ${(e as Error).message}`);
+      } finally {
+        done();
+        if (this.jobs.includes(job)) {
+          await this.save();
+          this.emit("change");
+        }
       }
-      await this.save();
-      this.emit("change");
     })().catch((e) => console.error("AI-look analysis:", e));
   }
 
@@ -503,10 +586,33 @@ export class VideoService extends EventEmitter {
     const starts: number[] = [];
     let t = 0;
     for (const a of job.scenes ?? []) (starts.push(t), (t += a.durationSec));
-    // Before: per scene, its picture, rea-video's worst shot and the light model's worst verdict.
+    // Validate every item before mutating persisted job state so an all-skipped request leaves no dirty writes.
+    const computedCuts = new Map<string, ReturnType<typeof cutFlags>>();
+    const skipped: string[] = [];
+    for (const it of chosen) {
+      if (!state.scenes[it.scene - 1]) {
+        skipped.push(it.id);
+        continue;
+      }
+      if (it.kind === "cut") {
+        const a = job.scenes?.[it.scene - 1];
+        const lo = starts[it.scene - 1];
+        const hi = lo + (a?.durationSec ?? 0);
+        const clamp = (x: number | undefined, d: number) => Math.min(hi, Math.max(lo, x ?? d));
+        const [from, to] = [clamp(it.from, lo), clamp(it.to, hi)].sort((x, y) => x - y);
+        const flags = cutFlags(lo, a?.shots ?? [], from, to === from ? hi : to, `Lộ AI: ${it.problem || it.fix}`);
+        if (!flags.length) skipped.push(it.id);
+        else computedCuts.set(it.id, flags);
+      }
+    }
+    const applied = chosen.filter((i) => !skipped.includes(i.id));
+    if (!applied.length) throw new UserError("Không đề xuất nào áp dụng được (đoạn cần cắt không nằm trong clip nào).");
+    this.cancelBg(`ailook:${job.id}`);
+    this.cancelBg(`aifix:${job.id}`);
+    // Before: per scene actually applied, its picture, rea-video's worst shot and the light model's worst verdict.
     const rank = { ok: 0, minor: 1, major: 2 } as const;
     fix.before = {};
-    for (const n of fixedScenes(chosen)) {
+    for (const n of fixedScenes(applied)) {
       const shots = job.aiLook?.shots.filter((s) => s.scene === n) ?? [];
       const reviews = fix.review?.filter((r) => r.scene === n) ?? [];
       const worst = reviews.reduce<ShotReview | undefined>((a, b) => (!a || rank[b.verdict] > rank[a.verdict] ? b : a), undefined);
@@ -514,42 +620,27 @@ export class VideoService extends EventEmitter {
     }
     const order = { image_edit: 0, image_redraw: 0, clip: 1, cut: 2, edit: 2 } as const;
     let earliest = 2;
-    const skipped: string[] = [];
     for (const sc of state.scenes) sc.fixNote = undefined;
     for (const it of chosen) {
-      const sc = state.scenes[it.scene - 1];
-      if (!sc) continue;
+      if (skipped.includes(it.id)) {
+        this.log(job, `⚠ Cảnh ${it.scene}: không có đoạn clip nào trong khoảng cần cắt — bỏ qua đề xuất này.`);
+        continue;
+      }
+      const sc = state.scenes[it.scene - 1]!;
       sc.fixNote = `${FIX_KINDS[it.kind]}: ${it.fix}`;
       if (it.kind === "image_edit" || it.kind === "image_redraw") Object.assign(sc, { redo: it.fix, redoEdit: it.kind === "image_edit" || undefined });
       else if (it.kind === "clip") Object.assign(sc, { clipNote: it.fix, clipKey: undefined, motions: undefined, motion: undefined, angles: undefined, angleImages: undefined, parts: [], clip: undefined });
       else if (it.kind === "edit") {
         const note = `Cảnh ${it.scene}: ${it.fix}`;
         if (!(state.editNotes ??= []).includes(note)) state.editNotes.push(note);
-      }
-      else if (it.kind === "cut") {
-        const a = job.scenes?.[it.scene - 1];
-        const lo = starts[it.scene - 1];
-        const hi = lo + (a?.durationSec ?? 0);
-        const clamp = (x: number | undefined, d: number) => Math.min(hi, Math.max(lo, x ?? d));
-        const [from, to] = [clamp(it.from, lo), clamp(it.to, hi)].sort((x, y) => x - y);
-        const flags = cutFlags(lo, a?.shots ?? [], from, to === from ? hi : to, `Lộ AI: ${it.problem || it.fix}`);
-        if (!flags.length) {
-          skipped.push(it.id);
-          this.log(job, `⚠ Cảnh ${it.scene}: không có đoạn clip nào trong khoảng cần cắt — bỏ qua đề xuất này.`);
-          continue;
-        }
-        for (const { clip, flag } of flags) ((sc.clipFlags ??= [])[clip] ??= []).push(flag);
+      } else if (it.kind === "cut") {
+        for (const { clip, flag } of computedCuts.get(it.id)!) ((sc.clipFlags ??= [])[clip] ??= []).push(flag);
       }
       earliest = Math.min(earliest, order[it.kind]);
     }
-    const applied = chosen.filter((i) => !skipped.includes(i.id));
-    if (!applied.length) {
-      await this.save();
-      throw new UserError("Không đề xuất nào áp dụng được (đoạn cần cắt không nằm trong clip nào).");
-    }
     Object.assign(fix, { status: "applying", applied: applied.map((i) => i.id), after: undefined, error: undefined, at: now() });
     const stage = (["producing", "animating", "editing"] as const)[earliest];
-    this.setStage(job, stage, `Áp dụng ${chosen.length} đề xuất sửa lộ AI (${chosen.map((i) => `cảnh ${i.scene}: ${FIX_KINDS[i.kind].toLowerCase()}`).join("; ")}).`);
+    this.setStage(job, stage, `Áp dụng ${applied.length} đề xuất sửa lộ AI (${applied.map((i) => `cảnh ${i.scene}: ${FIX_KINDS[i.kind].toLowerCase()}`).join("; ")}).`);
     await this.save();
     this.enqueue(job.id);
   }
@@ -558,10 +649,12 @@ export class VideoService extends EventEmitter {
   private async aiFixRecheck(job: JobWithSource): Promise<void> {
     const fix = job.aiFix!;
     const scenes = Object.keys(fix.before ?? {}).map(Number);
+    const { ac, done } = this.trackBg(`aifix:${job.id}`);
     try {
       const numbers = job.aiLook!.shots.map((s, k) => (s.scene && scenes.includes(s.scene) ? k + 1 : 0)).filter(Boolean);
       this.log(job, `Kiểm tra lại cảnh đã sửa (${scenes.join(", ")}) bằng Gemini ${this.deps.aiFixModels!.review}…`);
-      const review = numbers.length ? await this.reviewShots(job, numbers) : [];
+      const review = numbers.length ? await this.reviewShots(job, numbers, ac.signal) : [];
+      if (ac.signal.aborted || !this.jobs.includes(job)) return;
       const rank = { ok: 0, minor: 1, major: 2 } as const;
       fix.after = {};
       for (const n of scenes) {
@@ -573,16 +666,21 @@ export class VideoService extends EventEmitter {
       fix.status = "done";
       this.log(job, `Kiểm tra lại xong: ${scenes.map((n) => `cảnh ${n} ${fix.before?.[n]?.verdict ?? "?"} → ${fix.after?.[n]?.verdict ?? "?"}`).join(", ")}.`);
     } catch (e) {
+      if (ac.signal.aborted || !this.jobs.includes(job)) return;
       Object.assign(fix, { status: "done", error: `Không kiểm tra lại được: ${(e as Error).message}` });
+    } finally {
+      done();
+      if (this.jobs.includes(job)) {
+        await this.save();
+        this.emit("change");
+      }
     }
-    await this.save();
-    this.emit("change");
   }
 
   /** A file of the AI-look report (report.html and its pictures), never outside that folder. */
   aiLookFile(id: string, rel: string): string | undefined {
     if (!/^[\w-]+$/.test(id) || !this.jobs.some((j) => j.id === id)) return undefined;
-    const root = path.join(this.jobDir(id), "ai-look");
+    const root = path.resolve(this.jobDir(id), "ai-look");
     const file = path.resolve(root, rel);
     return file.startsWith(root + path.sep) ? file : undefined;
   }
@@ -590,23 +688,24 @@ export class VideoService extends EventEmitter {
   // ---------------- snapshot ----------------
 
   snapshot() {
+    const cap = videoCapabilities(this.deps);
     return {
       config: {
         writer: this.deps.claude && this.deps.gemini ? "real" : "mock",
         tts: this.deps.tts.kind,
-        youtube: this.deps.publisher.youtubeReady,
-        facebook: this.deps.publisher.facebookReady,
+        youtube: cap.youtube,
+        facebook: cap.facebook,
         defaultPrivacy: this.deps.defaultPrivacy ?? "private",
         defaultVoice: this.deps.defaultVoice,
-        publishEn: { youtube: Boolean(this.deps.publisherEn?.youtubeReady), facebook: Boolean(this.deps.publisherEn?.facebookReady) },
+        publishEn: { youtube: cap.youtubeEn, facebook: cap.facebookEn },
         defaultVoiceEn: this.defaultVoiceOf("en"),
-        english: this.englishReady(),
-        lumreels: Boolean(this.deps.lumreels),
-        collab: this.collabReady(),
-        hyperframes: this.hyperframesReady(),
-        styled: this.styledReady(),
+        english: cap.english,
+        lumreels: cap.lumreels,
+        collab: cap.collab,
+        hyperframes: cap.hyperframes,
+        styled: cap.styled,
         reaVideo: Boolean(this.deps.reaVideo),
-        aiFix: this.aiFixReady() ? this.deps.aiFixModels : null,
+        aiFix: cap.aiFix ? this.deps.aiFixModels : null,
         imageFix: Boolean(this.deps.imageFix),
         promptLibrary: this.library?.count ?? 0,
         models: this.deps.models ?? [],
@@ -617,7 +716,7 @@ export class VideoService extends EventEmitter {
       },
       running: this.running?.id ?? null,
       queued: [...this.queue],
-      eta: estimates(this.jobs, this.running?.id ?? null, this.queue, { parallel: this.deps.muse?.parallel, seo: this.publishReady() }),
+      eta: estimates(this.jobs, this.running?.id ?? null, this.queue, { parallel: this.deps.geminiWeb ? 1 : this.deps.muse?.parallel, seo: cap.publishAnyVi || cap.english }),
       voiceFx: this.voiceFx,
       series: this.series,
       busySeries: [...this.busySeries],
@@ -661,8 +760,8 @@ export class VideoService extends EventEmitter {
     const tts = this.deps.tts;
     const lang = this.parseLanguage(language);
     if (!tts.addVoice) throw new UserError("Chỉ VieNeu-TTS nhái được giọng (VIDEO_TTS=vieneu).");
-    const clean = name.trim().normalize("NFC"); // VieNeu checks names with Python's \w, which rejects combining marks
-    if (!/^[\p{L}\p{N}][\p{L}\p{N}\p{M}_ .-]{0,63}$/u.test(clean)) throw new UserError("Tên giọng: 1–64 chữ, số, dấu cách, '.', '-' hoặc '_'.");
+    const clean = safeVoiceName(name);
+    if (!clean) throw new UserError("Tên giọng: 1–64 chữ, số, dấu cách, '.', '-' hoặc '_'.");
     if (!["wav", "mp3", "m4a", "flac", "ogg"].includes(ext)) throw new UserError("File ghi âm phải là wav, mp3, m4a, flac hoặc ogg.");
     if (clip.length < 20_000) throw new UserError("File ghi âm quá ngắn — cần 3–8 giây nói rõ.");
     const existing = await tts.voices().catch(() => [] as Voice[]);
@@ -677,13 +776,16 @@ export class VideoService extends EventEmitter {
   async removeVoice(name: string): Promise<void> {
     const tts = this.deps.tts;
     if (!tts.removeVoice || !tts.clipPath) throw new UserError("Chỉ VieNeu-TTS có giọng nhái.");
-    if (!(await tts.clipPath(name))) throw new UserError("Chỉ xoá được giọng nhái bạn đã thêm, không xoá giọng có sẵn.");
-    const series = this.series.filter((s) => s.narratorVoice === name || s.characters.some((c) => c.voice === name));
+    const clean = safeVoiceName(name);
+    if (!clean) throw new UserError("Tên giọng không hợp lệ.");
+    if (!(await tts.clipPath(clean))) throw new UserError("Chỉ xoá được giọng nhái bạn đã thêm, không xoá giọng có sẵn.");
+    if (clean === this.deps.defaultVoice || clean === this.deps.defaultVoiceEn) throw new UserError("Không xoá được giọng đang đặt làm mặc định.");
+    const series = this.series.filter((s) => s.narratorVoice === clean || s.characters.some((c) => c.voice === clean));
     if (series.length) throw new UserError(`Phim "${series.map((s) => s.title).join('", "')}" còn dùng giọng này — đổi giọng trong phim trước.`);
-    const busy = this.jobs.filter((j) => j.voice === name && !["published", "stopped", "final_review"].includes(j.stage));
+    const busy = this.jobs.filter((j) => j.voice === clean && !["published", "stopped"].includes(j.stage));
     if (busy.length) throw new UserError(`${busy.length} video chưa xong còn dùng giọng này — dừng hoặc làm xong chúng trước.`);
-    await tts.removeVoice(name);
-    delete this.voiceFx[name];
+    await tts.removeVoice(clean);
+    delete this.voiceFx[clean];
     await this.save();
   }
 
@@ -725,7 +827,9 @@ export class VideoService extends EventEmitter {
   }
 
   async voiceClip(name: string): Promise<string> {
-    const p = await this.deps.tts.clipPath?.(name);
+    const clean = safeVoiceName(name);
+    if (!clean) throw new UserError("Tên giọng không hợp lệ.");
+    const p = await this.deps.tts.clipPath?.(clean);
     if (!p) throw new UserError("Không có file mẫu của giọng này.");
     return p;
   }
@@ -745,7 +849,7 @@ export class VideoService extends EventEmitter {
     const known = new Set(voices.map((v) => v.name));
     const pick = (v?: string) => (v && known.has(v) ? v : undefined);
     const series: Series = {
-      id: `series-${Date.now()}`,
+      id: `series-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
       language: language === "en" ? "en" : undefined,
       title: draft.title || premise.slice(0, 40),
       premise,
@@ -764,6 +868,8 @@ export class VideoService extends EventEmitter {
 
   async updateSeries(id: string, patch: Partial<Pick<Series, "title" | "premise" | "genre" | "style" | "format" | "duration" | "narratorVoice" | "characters">>): Promise<Series> {
     const s = this.needSeries(id);
+    if (this.busySeries.has(id)) throw new UserError("Đang tạo ảnh nhân vật cho phim này — đợi xong rồi sửa.");
+    const oldStyle = s.style;
     // Before anything changes: every voice given must read the series' language.
     const given = [patch.narratorVoice, ...(Array.isArray(patch.characters) ? patch.characters.map((c: Partial<Character>) => c?.voice) : [])];
     for (const v of given) if (typeof v === "string") await this.checkVoice(v, langOf(s));
@@ -785,6 +891,9 @@ export class VideoService extends EventEmitter {
     for (const k of ["title", "premise", "genre", "style", "narratorVoice"] as const) {
       if (typeof patch[k] === "string") (s as any)[k] = (patch[k] as string).trim() || (k === "narratorVoice" ? undefined : (s as any)[k]);
     }
+    if (s.style !== oldStyle) {
+      for (const c of s.characters) c.refImage = undefined;
+    }
     if (patch.format) s.format = parseFormat(patch.format);
     if (patch.duration) s.duration = parseDuration(patch.duration, s.format);
     await this.save();
@@ -801,17 +910,23 @@ export class VideoService extends EventEmitter {
     if (this.busySeries.has(id)) throw new UserError("Đang tạo ảnh nhân vật cho phim này.");
     this.busySeries.add(id);
     this.emit("change");
+    const { ac, done } = this.trackBg(`portraits:${id}`);
     const out: Out = { dir: this.seriesDir(id), log: (text) => console.warn(`[${s.title}] ${text}`) };
     try {
       await mkdir(out.dir, { recursive: true });
       if (s.characters.some((c) => !c.refImage)) await this.checkDrawer();
       for (const c of s.characters) {
+        if (ac.signal.aborted) break;
         if (c.refImage && (await exists(path.join(out.dir, c.refImage)))) continue;
         const prompt = `Tạo đúng 1 ảnh tham chiếu nhân vật, tỉ lệ 9:16.\nNhân vật ${c.name}: ${c.look}.\nChính diện, từ đầu đến hông, nét mặt bình thường, nền sáng trơn.\nPhong cách: ${s.style}.\nKhông có chữ, số, chữ ký hay watermark trong ảnh. Không hỏi lại, tạo luôn.`;
-        c.refImage = await this.drawPicture(out, prompt, new AbortController().signal, []);
+        c.refImage = await this.drawPicture(out, prompt, ac.signal, []);
         await this.save();
       }
+    } catch (e) {
+      if (e instanceof DrawerDown) throw new UserError(e.message);
+      throw e;
     } finally {
+      done();
       this.busySeries.delete(id);
       this.emit("change");
     }
@@ -888,6 +1003,7 @@ export class VideoService extends EventEmitter {
         engine: "lumreels",
         lumreels: { templateId: tpl.id, templateName: tpl.name, model },
         ...controls,
+        sceneGraphics: undefined,
       });
     }
     if (input.engine === "styled") {
@@ -993,6 +1109,7 @@ export class VideoService extends EventEmitter {
     const episodes = this.jobs.filter((j) => j.seriesId === s.id && j.stage !== "stopped");
     const episode = Math.max(0, ...episodes.map((j) => j.episode ?? 0)) + 1;
     if (!this.collabReady()) throw new UserError("Phim dài tập chạy bằng AI phối hợp: cần Claude, Gemini và Muse thật (VIDEO_WRITER=real, MUSE_PROVIDER=real).");
+    const epFormat = input.format ? parseFormat(input.format) : s.format;
     return this.addJob({
       niche: "series",
       seriesId: s.id,
@@ -1000,8 +1117,8 @@ export class VideoService extends EventEmitter {
       episode,
       topic: (input.topic ?? "").trim(),
       notes: input.notes,
-      format: input.format ? parseFormat(input.format) : s.format,
-      duration: input.duration ? parseDuration(input.duration, s.format) : (s.duration ?? parseDuration(undefined, s.format)),
+      format: epFormat,
+      duration: input.duration ? parseDuration(input.duration, epFormat) : (s.duration ?? parseDuration(undefined, epFormat)),
       engine: "collab",
       collab: { scenes: [], debate: [] },
     });
@@ -1061,6 +1178,7 @@ export class VideoService extends EventEmitter {
     } else if (action === "revise") {
       const note = (feedback ?? "").trim();
       if (!note) throw new UserError("Ghi rõ cần sửa gì trong kịch bản.");
+      if (job.styled?.autoApprove) job.styled.autoApprove = false;
       job.feedback.push(this.withReviewerNotes(job, note));
       this.setStage(job, "writing", `Yêu cầu sửa: ${note}`);
     } else if (action === "reject") {
@@ -1077,11 +1195,16 @@ export class VideoService extends EventEmitter {
     if (action === "revise") {
       const note = (feedback ?? "").trim();
       if (!note) throw new UserError("Ghi rõ cần sửa gì.");
+      this.cancelBg(`ailook:${job.id}`);
+      this.cancelBg(`aifix:${job.id}`);
+      if (job.styled?.autoApprove) job.styled.autoApprove = false;
       job.feedback.push(this.withReviewerNotes(job, note));
       this.setStage(job, "writing", `Yêu cầu sửa sau khi xem: ${note}`);
       await this.save();
       this.enqueue(id);
     } else if (action === "reject") {
+      this.cancelBg(`ailook:${job.id}`);
+      this.cancelBg(`aifix:${job.id}`);
       this.setStage(job, "stopped", "Bạn đã bỏ video này.");
       await this.save();
     } else throw new UserError("action phải là revise hoặc reject");
@@ -1120,6 +1243,12 @@ export class VideoService extends EventEmitter {
       if (pick.stage === "skip") {
         this.afterRender(job, "Bạn bỏ qua bước Claude xem bản dựng, dùng bản dựng hiện có.");
       } else {
+        // When retrying writing after a styled auto-approve style disagreement, reset the unsettled style so chooseStyle runs again.
+        if (pick.stage === "writing" && job.engine === "styled" && job.styled?.agreed === false) {
+          job.styled.idea = undefined;
+          job.styled.agreed = undefined;
+          job.styled.ruledBy = undefined;
+        }
         this.setStage(job, pick.stage, `Chạy lại từ: ${pick.label}.`);
       }
       await this.save();
@@ -1130,10 +1259,12 @@ export class VideoService extends EventEmitter {
       if (!job.sceneErrors?.some((e) => e.scene === scene)) throw new UserError(`Cảnh ${scene} không lỗi.`);
       job.retryOnly = [scene - 1];
     } else job.retryOnly = undefined;
+    // Plain Retry from a failed styled auto-approve opens script_review for manual review; turn autoApprove off so edits stay manual.
+    if (job.failedStage === "script_review" && job.styled?.autoApprove) job.styled.autoApprove = false;
     this.setStage(job, job.failedStage ?? "researching", scene !== undefined ? `Chạy lại cảnh ${scene}.` : "Chạy lại.");
     job.error = undefined;
     await this.save();
-    this.enqueue(id);
+    if (AUTO_STAGES.includes(job.stage)) this.enqueue(id);
   }
 
   /** Takes a running or queued video out of the queue; resume() continues from the same stage, keeping every finished scene. */
@@ -1161,6 +1292,8 @@ export class VideoService extends EventEmitter {
     if (["published", "stopped"].includes(job.stage)) throw new UserError("Video này đã kết thúc.");
     this.queue = this.queue.filter((q) => q !== id);
     if (this.running?.id === id) this.running.abort.abort();
+    this.cancelBg(`ailook:${id}`);
+    this.cancelBg(`aifix:${id}`);
     this.setStage(job, "stopped", "Bạn đã dừng video này.");
     await this.save();
   }
@@ -1168,9 +1301,18 @@ export class VideoService extends EventEmitter {
   async remove(id: string): Promise<void> {
     const job = this.needJob(id);
     if (!["stopped", "failed", "paused"].includes(job.stage)) throw new UserError("Chỉ xoá được video đã dừng, tạm dừng hoặc lỗi.");
+    this.queue = this.queue.filter((q) => q !== id);
+    this.cancelBg(`ailook:${id}`);
+    this.cancelBg(`aifix:${id}`);
+    if (this.running?.id === id) {
+      this.running.abort.abort();
+      await this.running.done?.catch(() => undefined);
+    }
     this.jobs = this.jobs.filter((j) => j !== job);
+    this.aiLookGen.delete(id);
     await this.save();
     await this.deps.endGeminiSession?.(geminiSessionOf(id)).catch(() => undefined);
+    await this.store.removeJobDir(this.jobDir(id));
   }
 
   /** The script as plain text, for download: what is said in each scene and what is shown. */
@@ -1212,26 +1354,42 @@ export class VideoService extends EventEmitter {
     return { name: `${fileSlug(job.script?.title ?? job.topic)}-giong-doc.wav`, path: file };
   }
 
+  private recordViews(post: { views?: number; statsAt?: string; viewsLog?: { at: string; views: number }[] }, views: number | undefined): void {
+    post.views = views;
+    post.statsAt = now();
+    // One point a day is enough for the chart: a second refresh the same day replaces the first.
+    if (typeof post.views === "number") {
+      const log = (post.viewsLog ??= []);
+      if (log.length && log[log.length - 1].at.slice(0, 10) === post.statsAt.slice(0, 10)) log.pop();
+      log.push({ at: post.statsAt, views: post.views });
+      if (log.length > 90) log.splice(0, log.length - 90);
+    }
+  }
+
   async refreshStats(id: string): Promise<void> {
     const job = this.needJob(id);
     const p = this.publisherOf(job);
     const yt = job.publish.youtube;
     const fb = job.publish.facebook;
     const errors: string[] = [];
-    if (yt?.id) yt.views = await p.youtubeViews(yt.id).catch((e) => (errors.push(String(e.message)), yt.views));
-    if (fb?.id) fb.views = await p.facebookViews(fb.id).catch((e) => (errors.push(String(e.message)), fb.views));
-    for (const post of [yt, fb]) {
-      if (!post) continue;
-      post.statsAt = now();
-      // One point a day is enough for the chart: a second refresh the same day replaces the first.
-      if (typeof post.views === "number") {
-        const log = (post.viewsLog ??= []);
-        if (log.length && log[log.length - 1].at.slice(0, 10) === post.statsAt.slice(0, 10)) log.pop();
-        log.push({ at: post.statsAt, views: post.views });
-        if (log.length > 90) log.splice(0, log.length - 90);
+    let updated = false;
+    if (yt?.id) {
+      try {
+        this.recordViews(yt, await p.youtubeViews(yt.id));
+        updated = true;
+      } catch (e) {
+        errors.push(String((e as Error).message));
       }
     }
-    await this.save();
+    if (fb?.id) {
+      try {
+        this.recordViews(fb, await p.facebookViews(fb.id));
+        updated = true;
+      } catch (e) {
+        errors.push(String((e as Error).message));
+      }
+    }
+    if (updated) await this.save();
     if (errors.length) throw new UserError(errors.join(" · "));
   }
 
@@ -1240,21 +1398,52 @@ export class VideoService extends EventEmitter {
     return this.jobs.filter((j) => j.stage.endsWith("_review") || j.stage === "failed").length;
   }
 
-  /** Views of every published video, one after another; returns how many were refreshed and the errors. */
+  /** Views of every published video (batching YouTube up to 50 IDs/request, saving once). */
   async refreshAllStats(): Promise<{ refreshed: number; errors: string[] }> {
     const published = this.jobs.filter((j) => j.publish.youtube?.id || j.publish.facebook?.id);
     if (!published.length) throw new UserError("Chưa có video nào đã đăng.");
     const errors: string[] = [];
-    let refreshed = 0;
+    const refreshedJobs = new Set<string>();
+    // Batch YouTube stats per language channel (up to 50 IDs per request) to save 98% API quota.
+    for (const lang of ["vi", "en"] as const) {
+      const group = published.filter((j) => langOf(j) === lang && j.publish.youtube?.id);
+      if (!group.length) continue;
+      const p = this.publisherOf({ language: lang });
+      if (p.youtubeViewsBatch) {
+        try {
+          const map = await p.youtubeViewsBatch(group.map((j) => j.publish.youtube!.id!));
+          for (const j of group) {
+            const vid = j.publish.youtube!.id!;
+            if (vid in map) {
+              this.recordViews(j.publish.youtube!, map[vid]);
+              refreshedJobs.add(j.id);
+            }
+          }
+        } catch (e) {
+          errors.push(`YouTube (${lang}): ${(e as Error).message}`);
+        }
+      } else {
+        for (const j of group) {
+          try {
+            this.recordViews(j.publish.youtube!, await p.youtubeViews(j.publish.youtube!.id!));
+            refreshedJobs.add(j.id);
+          } catch (e) {
+            errors.push(`${j.script?.title ?? j.topic}: ${(e as Error).message}`);
+          }
+        }
+      }
+    }
     for (const j of published) {
+      if (!j.publish.facebook?.id) continue;
       try {
-        await this.refreshStats(j.id);
-        refreshed++;
+        this.recordViews(j.publish.facebook, await this.publisherOf(j).facebookViews(j.publish.facebook.id));
+        refreshedJobs.add(j.id);
       } catch (e) {
         errors.push(`${j.script?.title ?? j.topic}: ${(e as Error).message}`);
       }
     }
-    return { refreshed, errors };
+    if (refreshedJobs.size) await this.save();
+    return { refreshed: refreshedJobs.size, errors };
   }
 
   private needJob(id: string): JobWithSource {
@@ -1280,23 +1469,26 @@ export class VideoService extends EventEmitter {
     const job = this.jobs.find((j) => j.id === id);
     if (!job) return void this.pump();
     const abort = new AbortController();
-    this.running = { id, abort };
+    let resolveDone!: () => void;
+    const done = new Promise<void>((r) => (resolveDone = r));
+    this.running = { id, abort, done };
     this.emit("change");
     try {
-      while (AUTO_STAGES.includes(job.stage) && !abort.signal.aborted) {
+      while (AUTO_STAGES.includes(job.stage) && !abort.signal.aborted && this.jobs.includes(job)) {
         await this.step(job, abort.signal);
-        await this.save();
+        if (this.jobs.includes(job)) await this.save();
       }
     } catch (err) {
-      if (!abort.signal.aborted) {
+      if (!abort.signal.aborted && this.jobs.includes(job)) {
         job.failedStage = job.stage;
         job.error = (err as Error).message;
         this.setStage(job, "failed", `Lỗi ở bước ${job.failedStage}: ${job.error}`);
         this.emit("finished", job);
+        await this.save().catch(() => {});
       }
-      await this.save().catch(() => {});
     } finally {
       this.running = null;
+      resolveDone();
       this.emit("change");
       void this.pump();
     }
@@ -1321,7 +1513,7 @@ export class VideoService extends EventEmitter {
       case "seo":
         return this.seoJob(job, signal);
       case "publishing":
-        return this.publishJob(job);
+        return this.publishJob(job, signal);
     }
   }
 
@@ -1403,7 +1595,7 @@ export class VideoService extends EventEmitter {
         }
         job.failedStage = "script_review";
         job.error = `Tự duyệt dừng lại: ${doubts.join("; ")}.`;
-        job.retryFrom = [{ stage: "writing", label: "Viết lại kịch bản" }];
+        job.retryFrom = [{ stage: "writing", label: job.styled.agreed === false ? "Bàn lại phong cách và viết lại kịch bản" : "Viết lại kịch bản" }];
         this.log(job, `⚠ LỖI — ${job.error} Video dừng ở đây, chờ bạn xem. Chạy lại để tới màn duyệt kịch bản.`);
         this.setStage(job, "failed");
         this.emit("finished", job);
@@ -1494,23 +1686,28 @@ export class VideoService extends EventEmitter {
     try {
       if (!(await this.waitLumreels(job, ref.jobId!, signal, ""))) return;
     } catch (e) {
-      ref.jobId = undefined; // a retry starts a fresh LumReels job
+      // Only discard the remote LumReels job when LumReels itself failed or timed out — keep jobId on transient poll errors.
+      if ((e as Error & { resetLumreelsJob?: boolean }).resetLumreelsJob) ref.jobId = undefined;
       throw e;
     }
     const dir = this.jobDir(job.id);
     await mkdir(dir, { recursive: true });
     const name = `lumreels-${ref.jobId}.mp4`; // a new name per build, so the browser never shows a cached old cut
-    await lr.download(ref.jobId!, path.join(dir, name));
+    await lr.download(ref.jobId!, path.join(dir, name), signal);
+    if (signal.aborted) return;
     const loud = this.clipTools().loudnorm;
     if (loud) {
       // LumReels masters its own mix; bringing it to platform loudness is a courtesy, not a gate.
-      await loud(path.join(dir, name)).then(
+      await loud(path.join(dir, name), signal).then(
         (l) => this.log(job, `Chuẩn hoá âm lượng: ${l.before.toFixed(1)} → ${l.after} LUFS.`),
-        (e) => this.log(job, `⚠ Không chuẩn hoá được âm lượng (${(e as Error).message}).`),
+        (e) => {
+          if (!signal.aborted) this.log(job, `⚠ Không chuẩn hoá được âm lượng (${(e as Error).message}).`);
+        },
       );
     }
+    if (signal.aborted) return;
     job.output = name;
-    job.thumbnail = (await this.frameAt(path.join(dir, name), path.join(dir, `thumb-${ref.jobId}.png`), durationS * 0.3)) ? `thumb-${ref.jobId}.png` : undefined;
+    job.thumbnail = (await this.frameAt(path.join(dir, name), path.join(dir, `thumb-${ref.jobId}.png`), durationS * 0.3, signal)) ? `thumb-${ref.jobId}.png` : undefined;
     job.thumbFrame = job.thumbnail;
     const read = await lr.narration(ref.jobId!);
     if (read) {
@@ -1527,17 +1724,29 @@ export class VideoService extends EventEmitter {
     const STATUS: Record<string, string> = { queued: "đang chờ", generating: "Claude viết cảnh", previewing: "xem thử và tự sửa", rendering: "dựng hình + âm thanh", waiting_agent: "chờ agent viết cảnh" };
     const until = Date.now() + 90 * 60_000;
     let last = "";
+    let transientErrors = 0;
+    const fatal = (msg: string) => Object.assign(new Error(msg), { resetLumreelsJob: true });
     for (;;) {
       if (signal.aborted) return false;
-      const j = await lr.job(lrJobId);
+      let j: Awaited<ReturnType<LumreelsClient["job"]>>;
+      try {
+        j = await lr.job(lrJobId, signal);
+        transientErrors = 0;
+      } catch (e) {
+        if (signal.aborted) return false;
+        if (++transientErrors >= 3) throw e;
+        this.log(job, `⚠ Mất liên lạc tạm thời với LumReels (${(e as Error).message.slice(0, 120)}) — thử hỏi lại (${transientErrors}/3)…`);
+        await sleep(5000, signal);
+        continue;
+      }
       if (j.status !== last) {
         last = j.status;
         if (STATUS[j.status]) this.log(job, `LumReels${label ? ` ${label}` : ""}: ${STATUS[j.status]}…`);
       }
       if (j.status === "done") return true;
-      if (j.status === "error") throw new Error(`LumReels báo lỗi: ${j.error ?? "không rõ"}`);
-      if (j.status === "waiting_agent") throw new Error("LumReels không tìm thấy Claude Code để viết cảnh (chế độ agent).");
-      if (Date.now() > until) throw new Error("LumReels chạy quá 90 phút — xem nhật ký trong thư mục lumreels/jobs.");
+      if (j.status === "error") throw fatal(`LumReels báo lỗi: ${j.error ?? "không rõ"}`);
+      if (j.status === "waiting_agent") throw fatal("LumReels không tìm thấy Claude Code để viết cảnh (chế độ agent).");
+      if (Date.now() > until) throw fatal("LumReels chạy quá 90 phút — xem nhật ký trong thư mục lumreels/jobs.");
       await sleep(5000, signal);
     }
   }
@@ -1550,35 +1759,53 @@ export class VideoService extends EventEmitter {
       if (this.deps.reaVideo) job.aiFix.status = "rechecking";
       else Object.assign(job.aiFix, { status: "done", error: "Không kiểm tra lại được: rea-video đang tắt." });
     } else job.aiFix = undefined; // an analysis of an earlier render does not fit this one
+    // When SEO will run, start rea-video AFTER seo finishes so rea-video's heavy lock never stalls SEO thumbnail rendering.
+    if (this.seoWanted(job)) return this.setStage(job, "seo", `${note} AI viết tiêu đề, mô tả, hashtag và ảnh bìa…`);
     // A styled film is drawn in code: there is no AI picture for rea-video to find.
     if (job.engine !== "styled") void this.aiLookCheck(job);
-    if (this.seoWanted(job)) return this.setStage(job, "seo", `${note} AI viết tiêu đề, mô tả, hashtag và ảnh bìa…`);
     this.setStage(job, "final_review", `${note} Chờ bạn xem và quyết định đăng.`);
     this.emit("finished", job);
   }
 
-  /** One frame as a PNG (the thumbnail of a LumReels video); false when ffmpeg is missing or fails. */
-  private frameAt(video: string, out: string, sec: number): Promise<boolean> {
+  /** One frame as a PNG (the thumbnail of a LumReels video); false when ffmpeg is missing, fails, or times out. */
+  private frameAt(video: string, out: string, sec: number, signal?: AbortSignal): Promise<boolean> {
+    if (signal?.aborted) return Promise.resolve(false);
     return new Promise((resolve) => {
       const p = spawn(this.deps.ffmpeg ?? "ffmpeg", ["-v", "error", "-y", "-ss", String(Math.max(0, sec)), "-i", video, "-frames:v", "1", out], { stdio: "ignore" });
-      p.on("error", () => resolve(false));
-      p.on("close", (code) => resolve(code === 0));
+      let killTimer: ReturnType<typeof setTimeout> | undefined;
+      let settled = false;
+      const done = (ok: boolean) => {
+        if (settled) return;
+        settled = true;
+        clearTimeout(timer);
+        if (killTimer) clearTimeout(killTimer);
+        signal?.removeEventListener("abort", onAbort);
+        resolve(ok);
+      };
+      const kill = () => {
+        p.kill("SIGTERM");
+        killTimer = setTimeout(() => p.kill("SIGKILL"), 3000);
+      };
+      const onAbort = () => (kill(), done(false));
+      const timer = setTimeout(() => (kill(), done(false)), 30_000);
+      signal?.addEventListener("abort", onAbort, { once: true });
+      p.on("error", () => done(false));
+      p.on("close", (code) => done(code === 0));
     });
   }
 
-  /** Voice of one scene: one clip per line, joined with a short pause; captions are exact at line boundaries. */
   /**
    * Voice of one scene: one clip per line, joined with pauses; captions
-   * timed over where the voice really is. Not read flat: a key line (a
-   * number, or the scene's on-screen takeaway) is read 5 % slower after a
-   * longer breath, and a question gets a beat to land.
+   * timed over where the voice really is (local acoustic alignment when real
+   * voice energy exists, weighted spread fallback for flat mock audio).
    */
-  private async voiceScene(job: JobWithSource, scene: Script["scenes"][number], i: number, dir: string, series?: Series): Promise<Omit<SceneAsset, "image">> {
+  private async voiceScene(job: JobWithSource, scene: Script["scenes"][number], i: number, dir: string, series?: Series, signal?: AbortSignal): Promise<Omit<SceneAsset, "image">> {
     const clips: Pcm[] = [];
     const gaps: number[] = [];
     const takeaway = (scene.onScreenText ?? "").toLowerCase().split(/\s+/).map((w) => w.replace(/[^\p{L}\p{N}%]/gu, "")).filter((w) => w.length >= 3);
     const stamps = new Map<string, string[]>();
     for (const [k, line] of scene.lines.entries()) {
+      if (signal?.aborted) throw new Error("Đã huỷ đọc giọng.");
       const voice = series ? this.voiceFor(line.speaker, series) : this.voiceOf(job);
       if (!stamps.has(voice)) stamps.set(voice, await this.voiceStamp(voice));
       const stamp = stamps.get(voice)!;
@@ -1591,9 +1818,13 @@ export class VideoService extends EventEmitter {
       const file = path.join(dir, name);
       if (!(await exists(file))) {
         const tmp = `${file}.part.wav`;
-        await this.deps.tts.synthesize(line.text, voice, tmp, { temperature: base.expr });
-        await applyFx(tmp, fx, this.deps.ffmpeg);
-        await rename(tmp, file);
+        try {
+          await this.deps.tts.synthesize(line.text, voice, tmp, { temperature: base.expr, signal });
+          await applyFx(tmp, fx, this.deps.ffmpeg);
+          await rename(tmp, file);
+        } finally {
+          await rm(tmp, { force: true }).catch(() => undefined);
+        }
       }
       clips.push(parseWav(await readFile(file)));
       const prev = scene.lines[k - 1]?.text.trim() ?? "";
@@ -1608,7 +1839,7 @@ export class VideoService extends EventEmitter {
     const perChunk = (job.format === "short" ? 5 : job.format === "square" ? 6 : 8) - (langOf(job) === "en" ? 1 : 0);
     const captions = scene.lines.flatMap((l, k) => {
       const v = voicedRange(clips[k]);
-      return captionChunks(l.text, starts[k] + v.start, Math.max(0.3, v.end - v.start), perChunk);
+      return captionChunksAligned(l.text, starts[k] + v.start, Math.max(0.3, v.end - v.start), perChunk, sceneAudio);
     });
     return { audio, durationSec: Math.round(wavDurationSec(sceneAudio) * 1000) / 1000, captions };
   }
@@ -1621,7 +1852,7 @@ export class VideoService extends EventEmitter {
   }
 
   styledReady(): boolean {
-    return Boolean(this.deps.styledFilm && this.collabReady());
+    return videoCapabilities(this.deps).styled;
   }
 
   /** The Lemo-Opuscar styles a film can be made in (those needing an outside image generator are left out). */
@@ -1652,6 +1883,8 @@ export class VideoService extends EventEmitter {
     const job = this.needJob(id);
     if (job.engine !== "styled" || job.stage !== "script_review") throw new UserError("Chỉ đổi phong cách được ở bước duyệt kịch bản của phim phong cách.");
     const style = (await this.filmStyles()).find((s) => s.slug === slug);
+    // Re-check stage after async disk read to close TOCTOU with concurrent decideScript.
+    if (job.stage !== "script_review") throw new UserError("Video này không còn ở bước duyệt kịch bản.");
     if (!style) throw new UserError("Chọn một phong cách phim.");
     if (style.slug === job.styled?.slug) throw new UserError("Phim đang dùng phong cách này.");
     job.styled = { slug: style.slug, name: style.name, by: "ceo", autoApprove: job.styled?.autoApprove, usage: job.styled?.usage };
@@ -1679,7 +1912,7 @@ export class VideoService extends EventEmitter {
       if (signal.aborted) return;
       this.log(job, `Cảnh ${i + 1}/${script.scenes.length}: giọng đọc…`);
       try {
-        const a = await this.voiceScene(job, scene, i, dir);
+        const a = await this.voiceScene(job, scene, i, dir, undefined, signal);
         const said = saidAt(a.captions, scene.triggerWord);
         voiced.push({ ...a, image: "", triggerMs: said === undefined ? undefined : Math.round(said * 1000) });
       } catch (err) {
@@ -1714,7 +1947,7 @@ export class VideoService extends EventEmitter {
     if (!style) throw new Error(`Không còn phong cách "${st.name}" trong Lemo-Opuscar.`);
     const brief = { language: job.language, lib: this.deps.styledFilm!.lib, style, project, script, format: job.format, seconds: at, idea: st.idea, notes: job.feedback, library: this.library, model: this.deps.styledFilm!.model };
     const film = path.join(project, "film.mp4");
-    const key = hash("film", style.slug, job.format, st.idea ?? "", at.toFixed(2), job.feedback.join("\n"), JSON.stringify(script.scenes.map((sc) => [sc.lines.map((l) => l.text), sc.visual, sc.onScreenText ?? "", sc.triggerWord ?? ""])));
+    const key = hash("film", style.slug, job.format, langOf(job), script.title, st.idea ?? "", at.toFixed(2), job.feedback.join("\n"), JSON.stringify(script.scenes.map((sc) => [sc.lines.map((l) => l.text), sc.visual, sc.onScreenText ?? "", sc.triggerWord ?? ""])));
     if (st.builtKey !== key || !(await exists(film))) {
       this.log(job, `Claude dựng phim phong cách "${style.name}" bằng code (vẽ, nhạc, phụ đề) — thường 30–90 phút, tốn nhiều hạn mức Claude…`);
       await buildStyledFilm(this.claudeFor(job, "film"), brief, signal);
@@ -1722,7 +1955,7 @@ export class VideoService extends EventEmitter {
       st.builtKey = key;
       await this.save();
     }
-    if (this.reviewOn() && this.deps.strong && this.deps.aiFixModels) {
+    if ((this.deps.collab?.reviewRounds ?? 0) > 0 && this.deps.strong && this.deps.aiFixModels) {
       if (st.review?.key !== key) st.review = { key, at: now(), rounds: [], clean: false, done: false };
       const rv = st.review;
       // Look, fix, look again: until a look finds nothing, at most FILM_REVIEW_ROUNDS rounds. Finished rounds survive a retry.
@@ -1730,8 +1963,13 @@ export class VideoService extends EventEmitter {
         const round = rv.rounds.length + 1;
         const issues = await this.reviewStyledFilm(job, film, style, spans, lines, rv.rounds, signal);
         if (signal.aborted) return;
-        if (!issues) rv.done = true; // Gemini could not look: the film is used as it is
-        else if (!issues.length) Object.assign(rv, { clean: true, done: true });
+        if (!issues) {
+          // Transient Gemini failure: leave rv.done false if this build is retried later, while proceeding with the built film now.
+          rv.at = now();
+          await this.save();
+          break;
+        }
+        if (!issues.length) Object.assign(rv, { clean: true, done: true });
         else {
           for (const x of issues) this.log(job, `Gemini · vòng ${round} · cảnh ${x.scene} (${x.at.toFixed(1)} giây): ${x.problem}${x.fix ? ` → ${x.fix}` : ""}`);
           this.log(job, `Vòng ${round}/${FILM_REVIEW_ROUNDS}: Claude sửa ${issues.length} lỗi Gemini tìm thấy rồi dựng lại phim…`);
@@ -1752,7 +1990,8 @@ export class VideoService extends EventEmitter {
     await copyFile(film, path.join(dir, name));
     job.output = name;
     const sec = (await this.clipTools().duration(path.join(dir, name))) ?? at;
-    job.thumbnail = (await this.frameAt(path.join(dir, name), path.join(dir, `thumb-${name}.png`), sec * 0.3)) ? `thumb-${name}.png` : undefined;
+    job.thumbnail = (await this.frameAt(path.join(dir, name), path.join(dir, `thumb-${name}.png`), sec * 0.3, signal)) ? `thumb-${name}.png` : undefined;
+    if (signal.aborted) return;
     job.thumbFrame = job.thumbnail;
     this.afterRender(job, `Phim phong cách "${style.name}" đã xong (${Math.round(sec)} giây).`);
   }
@@ -1780,8 +2019,9 @@ export class VideoService extends EventEmitter {
       await mkdir(out, { recursive: true });
       const frames: FilmFrame[] = [];
       for (const [k, t] of reviewTimes(spans.map((s) => ({ start: s.start, end: s.end, triggerAt: s.trigger?.at }))).entries()) {
+        if (signal.aborted) return undefined;
         const file = path.join(out, `frame-${String(k + 1).padStart(2, "0")}.jpg`);
-        if (!(await this.frameAt(film, file, t.at))) continue;
+        if (!(await this.frameAt(film, file, t.at, signal))) continue;
         const heard = lines.find((l) => t.at >= l.start && t.at <= l.end) ?? lines.filter((l) => l.start <= t.at).pop();
         frames.push({ file, scene: t.scene, at: t.at, said: heard?.text ?? "", trigger: t.trigger ? spans[t.scene - 1].trigger?.words : undefined, picture: job.script!.scenes[t.scene - 1].visual });
       }
@@ -1790,19 +2030,36 @@ export class VideoService extends EventEmitter {
       // The groups go to agy together; its own queue (ANTIGRAVITY_CONCURRENCY) decides how many run at once.
       const groups: FilmFrame[][] = [];
       for (let k = 0; k < frames.length; k += 6) groups.push(frames.slice(k, k + 6));
-      const found = await Promise.all(
+      const settled = await Promise.allSettled(
         groups.map(async (group) => {
-          const prompt = filmReviewPrompt({ language: job.language, title: job.script!.title, style, format: job.format, idea: job.styled?.idea, frames: group, earlier });
+          const groupScenes = new Set(group.map((f) => f.scene));
+          // Only include earlier round notes relevant to this 6-frame group to keep prompt focused and compact.
+          const scopedEarlier = earlier
+            .map((r) => ({ issues: r.issues.filter((it) => groupScenes.has(it.scene)), answer: r.answer }))
+            .filter((r) => r.issues.length > 0);
+          const prompt = filmReviewPrompt({ language: job.language, title: job.script!.title, style, format: job.format, idea: job.styled?.idea, frames: group, earlier: scopedEarlier });
           const extra = { model, files: group.map((f) => f.file) };
           const res = await this.deps.strong!.ask(prompt, signal, undefined, extra);
           try {
             return parseFilmReview(res.text, group);
           } catch (err) {
+            if (signal.aborted) throw err;
             const again = await this.deps.strong!.ask(`${prompt}\n\nYour previous answer could not be used: ${(err as Error).message}. Answer again with only the corrected \`\`\`json block.`, signal, undefined, extra);
             return parseFilmReview(again.text, group);
           }
         }),
       );
+      const found: FilmIssue[][] = [];
+      let failedGroups = 0;
+      for (const r of settled) {
+        if (r.status === "fulfilled") found.push(r.value);
+        else {
+          if ((r.reason as Error)?.name === "AntigravitySignedOut") throw r.reason;
+          failedGroups++;
+          if (!signal.aborted) this.log(job, `⚠ Một nhóm khung hình không xem được (${(r.reason as Error)?.message?.slice(0, 160) ?? "lỗi"}) — tiếp tục với các nhóm còn lại.`);
+        }
+      }
+      if (!found.length && failedGroups > 0) throw new Error("mọi nhóm khung hình đều không xem được");
       const issues = found.flat().sort((a, b) => a.at - b.at);
       if (!issues.length) this.log(job, "Gemini xem xong: không thấy lỗi nào trong các khung hình.");
       return issues;
@@ -1815,7 +2072,7 @@ export class VideoService extends EventEmitter {
   }
 
   hyperframesReady(): boolean {
-    return Boolean(this.deps.hyperframes && this.deps.claude);
+    return videoCapabilities(this.deps).hyperframes;
   }
 
   /**
@@ -1825,7 +2082,7 @@ export class VideoService extends EventEmitter {
    */
   private async hyperframesSceneClip(job: JobWithSource, scene: Script["scenes"][number], i: number, seconds: number, dir: string, signal: AbortSignal, note?: string): Promise<{ image: string; clip: string; clipSec: number }> {
     const sec = Math.ceil((seconds + 0.6) * 10) / 10;
-    const key = hash("hf", job.format, String(sec), scene.lines.map((l) => l.text).join(" "), scene.onScreenText ?? "", "null", note ?? "");
+    const key = hash("hf", job.format, langOf(job), scene.kind ?? "", scene.visual, String(sec), scene.lines.map((l) => l.text).join(" "), scene.onScreenText ?? "", "null", note ?? "");
     const media = (job.sceneMedia ??= {});
     const cur = media[i]?.key === key ? media[i] : (media[i] = { key });
     if (!cur.clip || !(await exists(path.join(dir, cur.clip)))) {
@@ -1871,11 +2128,16 @@ export class VideoService extends EventEmitter {
       try {
         const reviewDir = path.join(this.jobDir(job.id), "review");
         await mkdir(reviewDir, { recursive: true });
-        const paths = await this.clipTools().frames(path.join(this.jobDir(job.id), file), todo, reviewDir, `chk-${hash(file)}`);
-        for (const [k, t] of todo.entries()) {
-          if (signal.aborted) return [];
-          seen[key(t)] = await check(paths[k]);
-        }
+        const paths = await this.clipTools().frames(path.join(this.jobDir(job.id), file), todo, reviewDir, `chk-${hash(file)}`, signal);
+        const runCheck = limiter(3);
+        await Promise.all(
+          todo.map((t, k) =>
+            runCheck(async () => {
+              if (signal.aborted) return;
+              seen[key(t)] = await check(paths[k], undefined, signal);
+            }),
+          ),
+        );
       } catch (e) {
         if (signal.aborted) return [];
         this.log(job, `⚠ Không kiểm tra được chữ trong clip ${label} (${(e as Error).message}) — clip vẫn dùng, xem kỹ trước khi đăng.`);
@@ -1904,15 +2166,19 @@ export class VideoService extends EventEmitter {
     const todo = scenes.map((a, i) => ({ a, i })).filter(({ a }) => a.clipFit !== "contain");
     const fresh = todo.filter(({ a }) => !seen[a.image]);
     if (fresh.length) this.log(job, `Gemini kiểm tra chữ/số trong ${fresh.length} ảnh…`);
-    for (const { a } of fresh) {
-      if (signal.aborted) return [];
-      try {
-        seen[a.image] = await check(path.join(dir, a.image), job.script?.scenes[scenes.indexOf(a)]?.lines.map((l) => l.text).join(" "));
-      } catch (e) {
-        this.log(job, `⚠ Không kiểm tra được chữ trong ảnh (${(e as Error).message}) — bỏ qua bước kiểm tra lần này.`);
-        break;
-      }
-    }
+    const runCheck = limiter(3);
+    await Promise.all(
+      fresh.map(({ a, i }) =>
+        runCheck(async () => {
+          if (signal.aborted) return;
+          try {
+            seen[a.image] = await check(path.join(dir, a.image), job.script?.scenes[i]?.lines.map((l) => l.text).join(" "), signal);
+          } catch (e) {
+            if (!signal.aborted) this.log(job, `⚠ Cảnh ${i + 1}: không kiểm tra được chữ trong ảnh (${(e as Error).message}) — bỏ qua ảnh này.`);
+          }
+        }),
+      ),
+    );
     await this.paintOutText(job, todo, seen, signal);
     if (signal.aborted) return [];
     job.imageChecks = todo.filter(({ a }) => seen[a.image]).map(({ a, i }) => ({ scene: i + 1, ok: seen[a.image].ok, note: seen[a.image].note, ...(issueOf(seen[a.image]) ? { mismatch: issueOf(seen[a.image]) } : {}) }));
@@ -1991,8 +2257,10 @@ export class VideoService extends EventEmitter {
     job.scenes = job.scenes.map((a, i) => {
       if (!a.shots?.some((s) => s.mark)) return a;
       const card = job.collab?.edit?.scenes[i];
+      const hasCard = job.collab?.edit ? Boolean(card?.onScreenText) : Boolean(script.scenes[i]?.onScreenText);
       const from = i === 0 ? 0 : (card?.textAt ?? 0.2);
-      return { ...a, shots: timeMarks(a.shots, a.captions, card?.onScreenText ? { from, to: from + CARD_SEC } : undefined) };
+      const cardDur = card?.key ? CARD_SEC : 3.0;
+      return { ...a, shots: timeMarks(a.shots, a.captions, hasCard ? { from, to: from + cardDur } : undefined) };
     });
     const scenes = job.scenes;
     const hd = await this.sharpen(job, signal);
@@ -2005,7 +2273,24 @@ export class VideoService extends EventEmitter {
     if (signal.aborted) return false;
     job.musicUsed = music?.name;
     if (!music) job.musicCredit = undefined;
-    if (music) this.log(job, `Nhạc nền: ${music.name}.`);
+    let musicVolume = MUSIC_VOLUME;
+    if (music) {
+      this.log(job, `Nhạc nền: ${music.name}.`);
+      // Level music dynamically against voice loudness when real LUFS can be measured (graceful fallback to MUSIC_VOLUME).
+      const trackLufs = await measureLufs(path.join(dir, music.file), this.deps.ffmpeg).catch(() => undefined);
+      if (trackLufs !== undefined) {
+        const voices: Pcm[] = [];
+        for (const a of scenes) {
+          const buf = await readFile(path.join(dir, a.audio)).catch(() => undefined);
+          if (buf) try { voices.push(parseWav(buf)); } catch {}
+        }
+        const vdb = voiceDb(voices);
+        if (vdb !== undefined) {
+          // Place music ~20 dB below voice, clamped safely to [0.04, 0.25].
+          musicVolume = Math.max(0.04, Math.min(0.25, Math.round(gainUnder(vdb, trackLufs, 20) * 1000) / 1000));
+        }
+      }
+    }
     this.log(job, "Đang dựng video (lần đầu Remotion tải Chrome ~100 MB)…");
     let last = -10;
     const { video, thumbnail, loudness } = await this.deps.renderer.render(
@@ -2018,7 +2303,7 @@ export class VideoService extends EventEmitter {
         thumbnailText: job.collab?.edit?.thumbnail.text ?? script.thumbnailText,
         thumbnailScene: job.collab?.edit ? job.collab.edit.thumbnail.scene - 1 : 0,
         scenes: scenes.map((a, i) => ({ ...a, ...heard[i], image: hd.get(a.image) ?? a.image, onScreenText: job.collab?.edit ? job.collab.edit.scenes[i]?.onScreenText : script.scenes[i]?.onScreenText })),
-        music: music ? { file: music.file, volume: MUSIC_VOLUME } : undefined,
+        music: music ? { file: music.file, volume: musicVolume } : undefined,
         sfx,
       },
       (pct) => {
@@ -2285,12 +2570,12 @@ export class VideoService extends EventEmitter {
       const ready = [this.publisherOf(job).youtubeReady && "YouTube", this.publisherOf(job).facebookReady && "Facebook"].filter(Boolean) as string[];
       // No channel connected yet (an English video): written for both, to post by hand or later.
       const platforms = ready.length ? ready : ["YouTube", "Facebook"];
-      const agent = this.deps.gemini ?? this.deps.claude;
+      const agent = this.deps.gemini ?? (this.deps.claude ? this.claudeFor(job, "seo") : null);
       const name = agent === this.deps.gemini ? "Gemini" : "Claude";
       const what = { all: "tiêu đề, mô tả, 3 ý chính, hashtag, gợi ý tập tiếp", titles: "3 phương án tiêu đề", points: "3 ý chính", followups: "gợi ý tập tiếp theo" }[mode];
       this.log(job, `${agent ? name : "Bản sao kịch bản"}: ${what}…`);
       let by = agent ? name : "bản sao kịch bản";
-      let draft = mockSeo(script);
+      let draft = mockSeo(script, langOf(job));
       if (agent) {
         // The pack is a convenience: when the AI fails, the script's own text is used and the video goes on.
         try {
@@ -2306,7 +2591,8 @@ export class VideoService extends EventEmitter {
       const series = job.seriesId ? this.series.find((x) => x.id === job.seriesId) : undefined;
       const voicesUsed = series ? [...new Set(script.scenes.flatMap((sc) => sc.lines.map((l) => this.voiceFor(l.speaker, series))))] : [this.voiceOf(job)];
       const cloned = (await this.voices().catch(() => [] as Voice[])).filter((v) => v.label === "Giọng nhái").map((v) => v.name);
-      const checks = rightsChecks(job, { music: job.musicUsed ? job.musicCredit : undefined, clonedVoices: cloned, voicesUsed });
+      const sfxCount = (job.scenes ?? []).reduce((n, s) => n + (s.ambience ? 1 : 0) + (s.sounds?.length ?? 0), 0);
+      const checks = rightsChecks(job, { music: job.musicUsed ? job.musicCredit : undefined, clonedVoices: cloned, voicesUsed, sfxCount });
       job.seo = { ...merged, thumbnailText: merged.thumbnailText || script.thumbnailText, checks, by: mode === "all" ? by : (job.seo?.by ?? by), at: now() };
     }
     const seo = job.seo!;
@@ -2319,7 +2605,11 @@ export class VideoService extends EventEmitter {
     job.seoMode = undefined;
     job.seoBack = undefined;
     this.setStage(job, back, back === "published" ? "Xong gói xuất bản." : `Xong gói xuất bản${drawn ? " và ảnh bìa" : ""}. Chờ bạn xem và quyết định đăng.`);
-    if (back === "final_review") this.emit("finished", job);
+    if (back === "final_review") {
+      // Start rea-video AFTER seo finishes so it never contends with thumbnail rendering on the heavy lock.
+      if (job.engine !== "styled" && !job.aiLook && !job.aiLookRunning) void this.aiLookCheck(job);
+      this.emit("finished", job);
+    }
   }
 
   /**
@@ -2341,18 +2631,19 @@ export class VideoService extends EventEmitter {
       job.seoBack = job.stage;
       this.setStage(job, "seo", { all: "Viết gói xuất bản.", titles: "Viết lại tiêu đề.", points: "Viết lại 3 ý chính.", followups: "Gợi ý tập tiếp theo." }[job.seoMode]);
     } else {
-      const seo = job.seo ?? { ...mockSeo(job.script), checks: [], by: "bạn", at: now() };
-      const text = (v: unknown, max: number) => (typeof v === "string" ? v.trim().slice(0, max) : undefined);
+      const seo = job.seo ?? { ...mockSeo(job.script, langOf(job)), checks: [], by: "bạn", at: now() };
+      const text = (v: unknown, max: number) => (typeof v === "string" ? v.replace(/[<>]/g, "").trim().slice(0, max) : undefined);
       const list = (v: unknown) => (typeof v === "string" ? v.split(/[,\n]/).map((x) => x.trim()).filter(Boolean) : undefined);
       const title = text(body.title, 100);
       if (title === "") throw new UserError("Tiêu đề không được trống.");
       const oldThumb = seo.thumbnailText;
+      const rawTags = list(body.tags);
       Object.assign(seo, {
         title: title ?? seo.title,
         description: text(body.description, 4500) ?? seo.description,
-        hashtags: list(body.hashtags)?.map((h) => (h.startsWith("#") ? h : `#${h}`).replace(/\s+/g, "")) ?? seo.hashtags,
-        tags: list(body.tags) ?? seo.tags,
-        keyPoints: typeof body.keyPoints === "string" ? body.keyPoints.split("\n").map((x) => x.replace(/^[\s•\-*]+/, "").trim()).filter(Boolean).slice(0, 5) : seo.keyPoints,
+        hashtags: list(body.hashtags)?.map((h) => (h.startsWith("#") ? h : `#${h}`).replace(/[\s<>]/g, "")).filter(Boolean).slice(0, 8) ?? seo.hashtags,
+        tags: rawTags ? sanitizeYoutubeTags(rawTags) : seo.tags,
+        keyPoints: typeof body.keyPoints === "string" ? body.keyPoints.split("\n").map((x) => x.replace(/^[\s•\-*]+/, "").replace(/[<>]/g, "").trim()).filter(Boolean).slice(0, 5) : seo.keyPoints,
         thumbnailText: text(body.thumbnailText, 60) ?? seo.thumbnailText,
         at: now(),
       });
@@ -2366,32 +2657,47 @@ export class VideoService extends EventEmitter {
     this.enqueue(id);
   }
 
-  private async publishJob(job: JobWithSource): Promise<void> {
+  private async publishJob(job: JobWithSource, signal: AbortSignal): Promise<void> {
+    if (signal.aborted || !this.jobs.includes(job)) return;
     const pending = (job as any).pendingPublish as { youtube: boolean; facebook: boolean; privacy: "public" | "unlisted" | "private"; publishAt?: string } | undefined;
     if (!pending) throw new Error("Không rõ cần đăng lên đâu.");
+    // Re-validate scheduled publish time at actual upload time (it may have drifted while queued behind another video).
+    if (pending.publishAt) {
+      const targetMs = new Date(pending.publishAt).getTime();
+      const minLeadMs = pending.facebook ? 11 * 60_000 : 2 * 60_000;
+      if (!Number.isFinite(targetMs) || targetMs < Date.now() + minLeadMs) {
+        throw new Error("Giờ hẹn đăng đã quá gần hoặc qua rồi trong lúc chờ hàng đợi — hãy chọn lại giờ hẹn đăng mới rồi bấm Đăng lại.");
+      }
+    }
     const video = path.join(this.jobDir(job.id), job.output!);
     const thumb = job.thumbnail ? path.join(this.jobDir(job.id), job.thumbnail) : undefined;
     const meta = { script: publishText(job.script!, job.seo, job.musicCredit, langOf(job)), niche: job.niche, privacy: pending.privacy, publishAt: pending.publishAt, language: langOf(job) };
     const errors: string[] = [];
     if (pending.youtube && !job.publish.youtube?.id) {
+      if (signal.aborted || !this.jobs.includes(job)) return;
       this.log(job, "Đang tải lên YouTube…");
       try {
-        job.publish.youtube = { ...(await this.publisherOf(job).youtube(video, thumb, meta)), ...(meta.publishAt ? { scheduledAt: meta.publishAt } : {}) };
+        job.publish.youtube = { ...(await this.publisherOf(job).youtube(video, thumb, meta, signal)), ...(meta.publishAt ? { scheduledAt: meta.publishAt } : {}) };
         this.log(job, `YouTube: ${job.publish.youtube.url}${job.publish.youtube.error ? ` (${job.publish.youtube.error})` : ""}`);
       } catch (e) {
+        if (signal.aborted) return;
         errors.push((e as Error).message);
       }
-      await this.save();
+      if (this.jobs.includes(job)) await this.save();
     }
+    if (signal.aborted || !this.jobs.includes(job)) return;
     if (pending.facebook && !job.publish.facebook?.id) {
       this.log(job, "Đang tải lên Facebook…");
       try {
-        job.publish.facebook = { ...(await this.publisherOf(job).facebook(video, meta)), ...(meta.publishAt ? { scheduledAt: meta.publishAt } : {}) };
+        job.publish.facebook = { ...(await this.publisherOf(job).facebook(video, meta, signal)), ...(meta.publishAt ? { scheduledAt: meta.publishAt } : {}) };
         this.log(job, `Facebook: ${job.publish.facebook.url}`);
       } catch (e) {
+        if (signal.aborted) return;
         errors.push((e as Error).message);
       }
+      if (this.jobs.includes(job)) await this.save();
     }
+    if (signal.aborted || !this.jobs.includes(job)) return;
     // What went up stays up; a retry only sends what failed.
     if (errors.length) throw new Error(errors.join(" · "));
     delete (job as any).pendingPublish;
@@ -2496,18 +2802,17 @@ export class VideoService extends EventEmitter {
     const fix = this.deps.imageFix;
     if (!fix) return;
     const src = path.join(out.dir, file);
+    const tmp = path.join(out.dir, `nologo-${file}`);
     try {
-      const fh = await open(src, "r");
-      const head = Buffer.alloc(24);
-      await fh.read(head, 0, 24, 0).finally(() => fh.close());
-      const size = pngSize(head);
+      const size = await imageSize(src);
       const box = size && drawerLogoBox(size.width, size.height);
       if (!box) return;
-      const tmp = path.join(out.dir, `nologo-${file}`);
       await fix.inpaint(src, tmp, [box], signal);
       await rename(tmp, src);
     } catch (e) {
       if (!signal.aborted) out.log(`⚠ Không xoá được logo Gemini ở góc ảnh (${(e as Error).message.slice(0, 160)}) — bước dò chữ kiểm tiếp.`);
+    } finally {
+      await rm(tmp, { force: true }).catch(() => undefined);
     }
   }
 
@@ -2611,7 +2916,7 @@ export class VideoService extends EventEmitter {
       if (signal.aborted) return;
       this.log(job, `Cảnh ${i + 1}/${script.scenes.length}: giọng đọc…`);
       try {
-        voiced.push(await this.voiceScene(job, scene, i, dir, series));
+        voiced.push(await this.voiceScene(job, scene, i, dir, series, signal));
       } catch (err) {
         if (signal.aborted) return;
         voiceErrors.push({ scene: i + 1, error: `Giọng đọc: ${(err as Error).message}` });
@@ -2661,16 +2966,20 @@ export class VideoService extends EventEmitter {
     const anchorOf = (id: string) => state.scenes.findIndex((x) => x.uses?.includes(id));
     const isAnchor = (i: number) => (state.scenes[i].uses ?? []).some((id) => anchorOf(id) === i);
     const graphicErrors: { scene: number; error: string }[] = [];
+    // Child abort so a DrawerDown (unplugged iPhone) cancels in-flight HyperFrames immediately instead of waiting up to 90 min.
+    const hfAbort = new AbortController();
+    const onParentAbort = () => hfAbort.abort();
+    signal.addEventListener("abort", onParentAbort, { once: true });
     const building = (async () => {
       for (const i of graphics) {
-        if (signal.aborted) return;
+        if (hfAbort.signal.aborted) return;
         const sc = state.scenes[i];
         try {
-          const hf = await this.hyperframesSceneClip(job, script.scenes[i], i, voiced[i].durationSec, dir, signal, sc.redo);
+          const hf = await this.hyperframesSceneClip(job, script.scenes[i], i, voiced[i].durationSec, dir, hfAbort.signal, sc.redo);
           Object.assign(sc, { image: hf.image, clip: hf.clip, clipSec: hf.clipSec, clipKey: hf.image, parts: [hf.clip], clipLens: [hf.clipSec], motions: [], motion: undefined, angles: undefined, angleImages: undefined, graphic: true, redo: undefined });
           await this.save();
         } catch (e) {
-          if (!signal.aborted) graphicErrors.push({ scene: i + 1, error: `Sơ đồ HyperFrames: ${(e as Error).message}` });
+          if (!hfAbort.signal.aborted) graphicErrors.push({ scene: i + 1, error: `Sơ đồ HyperFrames: ${(e as Error).message}` });
         }
       }
     })();
@@ -2695,7 +3004,7 @@ export class VideoService extends EventEmitter {
       // An edit sends the current picture first, with the note; everything else in it stays.
       const old = sc.redoEdit && sc.redo && sc.image && (await exists(path.join(dir, sc.image))) ? path.join(dir, sc.image) : undefined;
       const request = old ? `${sc.request}\nĐây là bản sửa ảnh đính kèm thứ nhất: ${sc.redo}. Giữ nguyên bố cục, góc máy, ánh sáng, nhân vật, đồ vật và mọi chi tiết khác; chỉ đổi đúng chỗ được yêu cầu.` : sc.request!;
-      const prompt = museImagePrompt(this.clean(job, request, this.spoken(job, i)), state.style, job.format, refs.map((r) => r.item), !series);
+      const prompt = museImagePrompt(this.clean(job, request, this.spoken(job, i)), state.style, job.format, refs.map((r) => r.item), !series, Boolean(old));
       const files = [...(old ? [old] : []), ...refs.map((r) => r.file)];
       sc.image = await this.collabImage(job, prompt, signal, files);
       // A split frame or collage is plain to see and never usable: draw it once more before anyone has to look.
@@ -2703,7 +3012,7 @@ export class VideoService extends EventEmitter {
       if (check) {
         const said = script.scenes[i].lines.map((l) => l.text).join(" ");
         const seen = (job.checkedImages ??= {});
-        const first = await check(path.join(dir, sc.image), said).catch(() => undefined);
+        const first = await check(path.join(dir, sc.image), said, signal).catch(() => undefined);
         if (first?.split && !signal.aborted) {
           this.log(job, `Cảnh ${i + 1}: ảnh bị chia khung/ghép nhiều ảnh — vẽ lại một lần.`);
           sc.image = await this.collabImage(job, `${prompt}\nMột ảnh duy nhất phủ kín khung hình, một góc máy, một khoảnh khắc.`, signal, files);
@@ -2716,12 +3025,17 @@ export class VideoService extends EventEmitter {
       this.log(job, `Xong ảnh cảnh ${i + 1} (${++drawn}/${missing.length}).`);
       await this.save();
     };
+    const drawAccounts = this.deps.geminiWeb ? 1 : (this.deps.muse?.parallel ?? 1);
     const drawErrors: { scene: number; error: string }[] = [];
     try {
-      drawErrors.push(...(await this.eachMuse(job, missing.filter(isAnchor), signal, draw)));
+      drawErrors.push(...(await this.eachMuse(job, missing.filter(isAnchor), signal, draw, drawAccounts)));
       if (signal.aborted) return;
-      drawErrors.push(...(await this.eachMuse(job, missing.filter((i) => !isAnchor(i)), signal, draw)));
+      drawErrors.push(...(await this.eachMuse(job, missing.filter((i) => !isAnchor(i)), signal, draw, drawAccounts)));
+    } catch (e) {
+      hfAbort.abort();
+      throw e;
     } finally {
+      signal.removeEventListener("abort", onParentAbort);
       // Also when the drawer stopped the stage: the diagrams being built must not go on under a video that reads "failed".
       await building;
     }
@@ -2775,14 +3089,18 @@ export class VideoService extends EventEmitter {
     let made = 0;
     // The checks of a finished clip run beside Muse, two calls at a time: the account
     // goes on to its next clip instead of waiting for them, and a slow or failing check holds nothing up.
+    const checkAbort = new AbortController();
+    const onAnimAbort = () => checkAbort.abort();
+    signal.addEventListener("abort", onAnimAbort, { once: true });
     const gate = limiter(CLIP_CHECKS);
     const looked = (file: string, sec: number, motion: string, label: string): Promise<ClipFlag[]> =>
-      Promise.all([gate(() => this.checkClip(job, file, sec, label, signal)), gate(() => this.watchClip(job, file, motion, label, signal))]).then((found) => found.flat());
+      Promise.all([gate(() => this.checkClip(job, file, sec, label, checkAbort.signal)), gate(() => this.watchClip(job, file, motion, label, checkAbort.signal))]).then((found) => found.flat());
     const looking = new Map<number, Promise<ClipFlag[] | Error>[]>();
     const labelOf = (i: number, k: number, n: number) => `cảnh ${i + 1}${n > 1 ? ` góc ${k + 1}` : ""}`;
+    try {
     const clipErrors = await this.eachMuse(job, need, signal, async (i) => {
       const sc = state.scenes[i];
-      const motions = sc.motions?.length ? sc.motions : [sc.motion ?? "Chuyển động tự nhiên"];
+      const motions = sc.motions?.length ? sc.motions : (sc.motions = [sc.motion ?? "Chuyển động tự nhiên"]);
       const parts = (sc.parts ??= []);
       const lens = (sc.clipLens ??= []);
       const checks: Promise<ClipFlag[] | Error>[] = [];
@@ -2798,7 +3116,8 @@ export class VideoService extends EventEmitter {
         const start = await this.clipStart(job, i, k, signal);
         if (signal.aborted) return;
         if (!start) {
-          for (const list of [motions, sc.angles, sc.angleImages, parts, lens, sc.clipStill, checks]) if (list && list.length > k) list.splice(k, 1);
+          removeClipSlot(sc, k);
+          if (checks.length > k) checks.splice(k, 1);
           k--;
           await this.save();
           continue;
@@ -2846,7 +3165,7 @@ export class VideoService extends EventEmitter {
     }
     const settle = async (i: number) => {
       const sc = state.scenes[i];
-      const motions = sc.motions?.length ? sc.motions : [sc.motion ?? "Chuyển động tự nhiên"];
+      const motions = sc.motions?.length ? sc.motions : (sc.motions = [sc.motion ?? "Chuyển động tự nhiên"]);
       const parts = sc.parts!;
       const lens = sc.clipLens!;
       const flags = (sc.clipFlags = found.get(i)!);
@@ -2860,7 +3179,9 @@ export class VideoService extends EventEmitter {
         this.log(job, `Clip ${label} không còn đoạn sạch nào đủ một đoạn quay — Muse làm lại một lần…`);
         let kept = false;
         try {
-          const start = (await this.clipStart(job, i, k, signal))!;
+          const start = await this.clipStart(job, i, k, signal);
+          if (signal.aborted) return;
+          if (!start) throw new Error("không có ảnh bắt đầu cho góc máy này");
           const face = await this.faceRef(job, i, motions[k]);
           const again = await this.museFile(job, "video", museClipPrompt(this.clean(job, motions[k], this.spoken(job, i)), job.format, face?.who), `muse-clip-${hash(start, motions[k], "again")}`, signal, face ? [path.join(dir, start), face.file] : path.join(dir, start));
           const sec = (await tools.duration(path.join(dir, again))) ?? CLIP_SEC;
@@ -2876,13 +3197,15 @@ export class VideoService extends EventEmitter {
         if (signal.aborted) return;
         if (kept) continue;
         this.log(job, `⚠ Clip ${label} vẫn lộ AI sau hai lần làm — bỏ clip này.`);
-        for (const list of [motions, sc.angles, sc.angleImages, parts, lens, sc.clipStill, flags]) if (list && list.length > k) list.splice(k, 1);
+        removeClipSlot(sc, k);
         k--;
       }
       flags.length = parts.length;
       if (!parts.length) {
         // The fallback every clip scene has: its own approved picture, cropped and pointed at like a still scene.
-        Object.assign(sc, { degraded: why || "clip lộ AI", clip: undefined, clipSec: undefined, clipKey: sc.image, clipNote: undefined });
+        clearClipSlots(sc, why || "clip lộ AI");
+        sc.clipSec = undefined;
+        sc.clipNote = undefined;
         this.log(job, `Cảnh ${i + 1}: không clip nào dùng được (${sc.degraded}) — hạ xuống ảnh tĩnh, Claude cắt cận trên ảnh đã duyệt.`);
         made++;
         await this.save();
@@ -2903,6 +3226,10 @@ export class VideoService extends EventEmitter {
     this.failScenes(job, [...kept, ...clipErrors]);
     const drawn = state.scenes.filter((sc) => sc.graphic).length;
     this.setStage(job, "editing", `Muse đã dựng xong clip của ${state.scenes.length - stills.length - drawn} cảnh${stills.length ? `; ${stills.length} cảnh giữ ảnh tĩnh` : ""}${drawn ? `; ${drawn} cảnh là sơ đồ` : ""}.`);
+    } finally {
+      checkAbort.abort();
+      signal.removeEventListener("abort", onAnimAbort);
+    }
   }
 
   /** Claude plans the cut; Remotion then renders it with the voice and captions. */
@@ -2963,11 +3290,11 @@ export class VideoService extends EventEmitter {
    * a clip the owner asked for by a note is made.
    */
   private wantsClip(job: JobWithSource, i: number): boolean {
-    if (job.clipScenes !== "motion" || job.seriesId) return true;
     const sc = job.collab?.scenes[i];
     if (sc?.clipNote) return true;
-    // Its clips gave the AI away twice: the scene stays its picture until the picture changes.
+    // Its clips gave the AI away twice: the scene stays its picture until the picture changes (for explainers and series alike).
     if (sc?.degraded && sc.clipKey === sc.image) return false;
+    if (job.clipScenes !== "motion" || job.seriesId) return true;
     const scene = job.script?.scenes[i];
     return scene?.shotType ? scene.shotType === "video_ai" : i === 0 || scene?.kind === "motion";
   }
@@ -2985,21 +3312,37 @@ export class VideoService extends EventEmitter {
     state.unfound = [];
     let asked = 0;
     let found = 0;
+    let announced = false;
+    const runLocate = limiter(3);
+    await Promise.all(
+      plan.scenes.map(async (sc, i) => {
+        const marked = sc.shots.filter((s) => s.mark);
+        const image = job.scenes?.[i]?.image;
+        if (!marked.length || !image || !this.deps.locate || state.scenes[i]?.graphic) return;
+        const key = (what: string) => `${image}|${what.toLowerCase()}`;
+        const todo = [...new Set(marked.map((s) => s.mark!.what).filter((w) => known[key(w)] === undefined))];
+        if (!todo.length) return;
+        await runLocate(async () => {
+          if (signal.aborted) return;
+          try {
+            if (!announced) {
+              announced = true;
+              this.log(job, "Gemini định vị các vật được chú thích trong ảnh…");
+            }
+            const boxes = await this.deps.locate!(path.join(dir, image), todo, signal);
+            todo.forEach((w, k) => (known[key(w)] = boxes[k] ?? null));
+          } catch (e) {
+            if (!signal.aborted) this.log(job, `⚠ Cảnh ${i + 1}: không định vị được vật cần chú thích (${(e as Error).message.slice(0, 160)}) — cảnh này dựng không chú thích.`);
+          }
+        });
+      }),
+    );
+    if (signal.aborted) return;
     for (const [i, sc] of plan.scenes.entries()) {
       const marked = sc.shots.filter((s) => s.mark);
       const image = job.scenes?.[i]?.image;
       if (!marked.length) continue;
       const key = (what: string) => `${image}|${what.toLowerCase()}`;
-      const todo = [...new Set(marked.map((s) => s.mark!.what).filter((w) => known[key(w)] === undefined))];
-      if (todo.length && image && this.deps.locate && !state.scenes[i]?.graphic && !signal.aborted) {
-        try {
-          if (!asked) this.log(job, "Gemini định vị các vật được chú thích trong ảnh…");
-          const boxes = await this.deps.locate(path.join(dir, image), todo);
-          todo.forEach((w, k) => (known[key(w)] = boxes[k] ?? null));
-        } catch (e) {
-          this.log(job, `⚠ Cảnh ${i + 1}: không định vị được vật cần chú thích (${(e as Error).message.slice(0, 160)}) — cảnh này dựng không chú thích.`);
-        }
-      }
       for (const s of marked) {
         asked++;
         const box = known[key(s.mark!.what)];
@@ -3022,7 +3365,7 @@ export class VideoService extends EventEmitter {
     const seen = (job.watchedClips ??= {});
     if (!seen[file]) {
       try {
-        seen[file] = await watch(path.join(this.jobDir(job.id), file), request);
+        seen[file] = await watch(path.join(this.jobDir(job.id), file), request, signal);
       } catch (e) {
         // Unwatched clips must not reach the cut unnoticed: the stage stops, and a retry watches the clips still unseen.
         if ((e as Error).name === "AntigravitySignedOut") throw new DrawerDown(`${(e as Error).message}. Đã ngưng ở bước xem clip — clip đã làm được giữ nguyên.`);
@@ -3074,6 +3417,7 @@ export class VideoService extends EventEmitter {
       return file;
     } catch (e) {
       if (signal.aborted) return undefined;
+      if (e instanceof DrawerDown) throw e;
       this.log(job, `⚠ Cảnh ${i + 1}: không có ảnh góc máy thứ hai (${(e as Error).message.slice(0, 200)}) — bỏ clip đó, cảnh dùng các clip còn lại và khung cắt ảnh.`);
       return undefined;
     }
@@ -3194,10 +3538,14 @@ export class VideoService extends EventEmitter {
   private setStage(job: JobWithSource, stage: VideoStage, note?: string): void {
     job.stage = stage;
     job.work = undefined;
-    if (stage !== "failed") job.retryFrom = undefined;
+    if (stage !== "failed") {
+      job.retryFrom = undefined;
+      job.failedStage = undefined;
+      job.error = undefined;
+      if (!job.retryOnly) job.sceneErrors = undefined;
+    }
     (job.stageLog ??= []).push({ stage, at: now() });
     if (job.stageLog.length > MAX_STAGE_LOG) job.stageLog.splice(0, job.stageLog.length - MAX_STAGE_LOG);
-    if (stage !== "failed") job.failedStage = undefined;
     if (note) this.log(job, note);
     job.updatedAt = now();
   }
@@ -3209,13 +3557,17 @@ export class VideoService extends EventEmitter {
     this.emit("change");
   }
 
-  /** Resolves once Chrome (gemini.google.com) has closed: killed mid-close it loses its newest cookies and the next start is signed out. */
+  /** Resolves once Chrome (gemini.google.com) has closed and all JSON writes have flushed. */
   async close(): Promise<void> {
     this.running?.abort.abort();
+    for (const key of [...this.bgTasks.keys()]) this.cancelBg(key);
     this.deps.tts.close?.();
     this.deps.lumreels?.close();
     this.deps.music?.ai?.close?.();
+    await this.deps.imageFix?.close?.().catch(() => undefined);
+    await this.deps.renderer.close?.().catch(() => undefined);
     await this.deps.geminiWeb?.close();
+    await this.store.flush();
   }
 }
 

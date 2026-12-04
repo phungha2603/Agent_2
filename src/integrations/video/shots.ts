@@ -69,14 +69,28 @@ function frameMark(s: Shot): void {
 }
 
 const plain = (w: string) => w.toLowerCase().replace(/[^\p{L}\p{N}%]/gu, "");
+const splitNorm = (s: string) => s.replace(/[-–—'’]/g, " ").split(/\s+/).map(plain).filter(Boolean);
 
 /** When a phrase of the narration is said, in seconds from the scene start; undefined when the captions do not have it. */
 export function saidAt(captions: SceneAsset["captions"], phrase: string | undefined): number | undefined {
-  const want = (phrase ?? "").split(/\s+/).map(plain).filter(Boolean);
+  const want = splitNorm(phrase ?? "");
   if (!want.length) return undefined;
-  const words = captions.flatMap((c) => c.words ?? []).map((w) => ({ at: w.start, text: plain(w.text) }));
+  const words = captions.flatMap((c) => c.words ?? []).flatMap((w) => {
+    const parts = splitNorm(w.text);
+    return parts.length ? parts.map((text) => ({ at: w.start, text })) : [];
+  });
   const hit = words.findIndex((_, k) => want.every((w, j) => words[k + j]?.text === w));
-  return hit >= 0 ? words[hit].at : undefined;
+  if (hit >= 0) return words[hit].at;
+  // Compact fallback matches compounds written joined vs separated ("selfdriving" vs "self-driving").
+  const wantCompact = want.join("");
+  for (let k = 0; k < words.length; k++) {
+    let acc = "";
+    for (let j = k; j < words.length && acc.length < wantCompact.length; j++) {
+      acc += words[j].text;
+      if (acc === wantCompact) return words[k].at;
+    }
+  }
+  return undefined;
 }
 
 /**
@@ -179,7 +193,7 @@ export function autoShots(a: SceneAsset, format: VideoFormat): Shot[] {
       shots.push({ sec: each, source: "still", ...fr, cut: k ? ((fr.zoom ?? 1) > (prev?.zoom ?? 1) ? "punch" : "cut") : undefined });
     }
   }
-  return normalizeShots(shots, total, clips, { format, breaks: speechBreaks(a.captions) });
+  return normalizeShots(shots, total, clips, { format, breaks: speechBreaks(a.captions), captions: a.captions });
 }
 
 /**
@@ -187,15 +201,20 @@ export function autoShots(a: SceneAsset, format: VideoFormat): Shot[] {
  * short, clip windows inside their clip at natural speed, crops in range.
  * Unusable input falls back to the automatic cut.
  */
-export function normalizeShots(raw: unknown, total: number, clips: ClipInfo[], opts: { format?: VideoFormat; breaks?: number[] } = {}): Shot[] {
+export function normalizeShots(raw: unknown, total: number, clips: ClipInfo[], opts: { format?: VideoFormat; breaks?: number[]; captions?: SceneAsset["captions"] } = {}): Shot[] {
   const [, usual] = SHOT_SEC[opts.format ?? "short"];
   const cap = (s: Shot) => (s.hold ? Math.max(HOLD_SEC, usual) : usual);
+  const coord = (v: unknown) => {
+    if (v === null || v === undefined || v === "") return 50;
+    const n = Number(v);
+    return Number.isFinite(n) ? n : 50;
+  };
   const list = (Array.isArray(raw) ? raw : []).filter((s): s is Record<string, any> => Boolean(s) && typeof s === "object");
   const shots: Shot[] = [];
   for (const s of list) {
     const sec = Number(s.sec);
     if (!(sec > 0)) continue;
-    const focus = s.focus && typeof s.focus === "object" ? { x: Math.round(clamp(Number(s.focus.x) || 50, 0, 100)), y: Math.round(clamp(Number(s.focus.y) || 50, 0, 100)) } : undefined;
+    const focus = s.focus && typeof s.focus === "object" ? { x: Math.round(clamp(coord(s.focus.x), 0, 100)), y: Math.round(clamp(coord(s.focus.y), 0, 100)) } : undefined;
     const zoom = round(clamp(Number(s.zoom) || 1, ZOOM[0], ZOOM[1]));
     const clip = Math.round(Number(s.clip ?? 0));
     const cut = s.cut === "punch" ? "punch" : s.cut === "cut" ? "cut" : undefined;
@@ -208,29 +227,59 @@ export function normalizeShots(raw: unknown, total: number, clips: ClipInfo[], o
     }
   }
   if (!shots.length) return [{ sec: total, source: "still", zoom: 1 }];
-  // Too-short shots flash: fold them into the one before.
+  // Too-short shots flash: fold them into the adjacent shot, preserving mark/hold when compatible.
   for (let i = shots.length - 1; i > 0; i--) {
     if (shots[i].sec < MIN_SHOT) {
       shots[i - 1].sec += shots[i].sec;
+      if (!shots[i - 1].mark && shots[i].mark && shots[i - 1].source === "still") shots[i - 1].mark = shots[i].mark;
+      if (!shots[i - 1].hold && shots[i].hold && shots[i - 1].source === "clip") shots[i - 1].hold = true;
       shots.splice(i, 1);
     }
+  }
+  if (shots.length > 1 && shots[0].sec < MIN_SHOT) {
+    shots[1].sec += shots[0].sec;
+    if (!shots[1].mark && shots[0].mark && shots[1].source === "still") shots[1].mark = shots[0].mark;
+    if (!shots[1].hold && shots[0].hold && shots[1].source === "clip") shots[1].hold = true;
+    shots.splice(0, 1);
   }
   const sum = shots.reduce((n, s) => n + s.sec, 0);
   for (const s of shots) s.sec = round((s.sec * total) / sum, 3);
   // A shot held too long stalls the rhythm: split it — a clip goes on from where it was, a still cuts in closer.
   const splitLong = (slack: number) => {
+    let shotStart = 0;
     for (let i = 0; i < shots.length; i++) {
       const s = shots[i];
       const maxSec = cap(s);
-      if (s.sec <= maxSec + slack) continue;
+      if (s.sec <= maxSec + slack) {
+        shotStart += s.sec;
+        continue;
+      }
       const n = Math.ceil(s.sec / maxSec);
       const part = round(s.sec / n, 3);
-      const pieces: Shot[] = Array.from({ length: n }, (_, k) =>
-        s.source === "clip"
-          ? { ...s, sec: part, from: round((s.from ?? 0) + k * part * (s.rate ?? 1)), cut: k ? "cut" : s.cut }
-          : { ...s, sec: part, zoom: k % 2 ? round(Math.min(ZOOM[1], (s.zoom ?? 1) + 0.25)) : s.zoom, cut: k ? (k % 2 ? "punch" : "cut") : s.cut, mark: k ? undefined : s.mark },
-      );
+      let markPiece = 0;
+      if (s.source === "still" && s.mark) {
+        const said = s.mark.say && opts.captions ? saidAt(opts.captions, s.mark.say) : undefined;
+        if (said !== undefined && said >= shotStart && said < shotStart + s.sec) {
+          markPiece = Math.min(n - 1, Math.floor((said - shotStart) / part));
+        } else if (typeof s.mark.at === "number" && s.mark.at >= 0 && s.mark.at < s.sec) {
+          markPiece = Math.min(n - 1, Math.floor(s.mark.at / part));
+        }
+      }
+      const { hold: _hold, ...clipBase } = s;
+      const pieces: Shot[] = Array.from({ length: n }, (_, k) => {
+        if (s.source === "clip") {
+          return { ...clipBase, sec: part, from: round((s.from ?? 0) + k * part * (s.rate ?? 1)), cut: k ? "cut" : s.cut };
+        }
+        const pieceMark =
+          k === markPiece && s.mark
+            ? typeof s.mark.at === "number" && markPiece > 0
+              ? { ...s.mark, at: round(Math.max(0, s.mark.at - markPiece * part)) }
+              : s.mark
+            : undefined;
+        return { ...s, sec: part, zoom: k % 2 ? round(Math.min(ZOOM[1], (s.zoom ?? 1) + 0.25)) : s.zoom, cut: k ? (k % 2 ? "punch" : "cut") : s.cut, mark: pieceMark };
+      });
       shots.splice(i, 1, ...pieces);
+      shotStart += part * n;
       i += n - 1;
     }
   };

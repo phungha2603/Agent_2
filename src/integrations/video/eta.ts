@@ -19,9 +19,12 @@ export const FLOW: Record<Engine, VideoStage[]> = {
 };
 
 const GATES: VideoStage[] = ["script_review", "image_review", "final_review", "published"];
+const INTERRUPTED: VideoStage[] = ["failed", "paused", "stopped"];
 /** Stages whose length grows with the number of scenes; their history is kept per scene. */
 const PER_SCENE: VideoStage[] = ["producing", "animating", "rendering"];
 const HISTORY = 10;
+const MAX_STAGE_SEC = 6 * 3600;
+const MAX_STYLED_PRODUCING_SEC = 12 * 3600;
 
 export interface EtaJob {
   id: string;
@@ -82,15 +85,27 @@ export function learn(jobs: EtaJob[]): Map<string, number> {
   const samples = new Map<string, number[]>();
   for (const j of jobs) {
     const log = j.stageLog ?? [];
+    const engine = engineOf(j);
+    const flow = FLOW[engine];
+    const completed = new Set<VideoStage>();
     for (let i = 0; i + 1 < log.length; i++) {
       const { stage, at } = log[i];
       const next = log[i + 1];
-      // Only a run that went on to the next step counts: a pause, stop or failure says nothing about the length.
-      if (["failed", "paused", "stopped"].includes(next.stage) || GATES.includes(stage) || stage === "paused" || stage === "failed") continue;
+      // Only a clean first-pass forward run counts: pauses, stops, failures, repeats and partial redos skew the estimate.
+      if (INTERRUPTED.includes(next.stage) || GATES.includes(stage) || INTERRUPTED.includes(stage)) continue;
+      if (next.stage === stage) continue;
+      const curIdx = flow.indexOf(stage);
+      const nextIdx = flow.indexOf(next.stage);
+      if (curIdx < 0 || nextIdx <= curIdx) continue;
+      const resumed = i > 0 && INTERRUPTED.includes(log[i - 1].stage);
+      const redo = completed.has(stage);
+      completed.add(stage);
+      if (resumed || redo) continue;
       let sec = (Date.parse(next.at) - Date.parse(at)) / 1000;
-      if (!(sec > 0)) continue;
+      const maxSec = engine === "styled" && stage === "producing" ? MAX_STYLED_PRODUCING_SEC : MAX_STAGE_SEC;
+      if (!Number.isFinite(sec) || !(sec > 0) || sec > maxSec) continue;
       if (perScene(j, stage)) sec /= scenesOf(j);
-      const key = `${engineOf(j)}:${stage}`;
+      const key = `${engine}:${stage}`;
       const list = samples.get(key) ?? [];
       list.push(sec);
       samples.set(key, list);

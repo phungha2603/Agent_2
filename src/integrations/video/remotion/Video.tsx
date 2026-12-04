@@ -37,6 +37,8 @@ function highlight(text: string, words: string[] = []): React.ReactNode {
   return parts.map((p, i) => (list.some((w) => w.toLowerCase() === p.toLowerCase()) ? <span key={i} style={{ color: ACCENT, fontWeight: 700 }}>{p}</span> : p));
 }
 
+const normWord = (w: string) => w.toLowerCase().replace(/[^\p{L}\p{N}%]/gu, "");
+
 /**
  * Word-by-word captions without a moving box: the words to come are dimmed
  * and each one lights up as it is said. Emphasised words are in the accent
@@ -44,13 +46,23 @@ function highlight(text: string, words: string[] = []): React.ReactNode {
  */
 function WordCaption({ caption, t, emphasis }: { caption: SceneProps["captions"][number]; t: number; emphasis?: string[] }) {
   if (!caption.words?.length) return <>{highlight(caption.text, emphasis)}</>;
-  const marked = (w: string) => (emphasis ?? []).some((e) => e.toLowerCase().split(/\s+/).includes(w.toLowerCase().replace(/[^\p{L}\p{N}%]/gu, "")));
+  const normWords = caption.words.map((w) => normWord(w.text));
+  const hit = new Uint8Array(normWords.length);
+  for (const phrase of emphasis ?? []) {
+    const parts = phrase.split(/\s+/).map(normWord).filter(Boolean);
+    if (!parts.length) continue;
+    for (let i = 0; i <= normWords.length - parts.length; i++) {
+      if (parts.every((p, j) => normWords[i + j] === p)) {
+        for (let j = 0; j < parts.length; j++) hit[i + j] = 1;
+      }
+    }
+  }
   return (
     <>
       {caption.words.map((w, k) => (
         <React.Fragment key={k}>
           {k ? " " : ""}
-          <span style={{ color: marked(w.text) ? ACCENT : "#ffffff", opacity: t >= w.start ? 1 : 0.7, fontWeight: marked(w.text) ? 700 : 500 }}>{w.text}</span>
+          <span style={{ color: hit[k] ? ACCENT : "#ffffff", opacity: t >= w.start ? 1 : 0.7, fontWeight: hit[k] ? 700 : 500 }}>{w.text}</span>
         </React.Fragment>
       ))}
     </>
@@ -115,7 +127,7 @@ function ShotView({ shot, scene, seed }: { shot: Shot; scene: SceneProps; seed: 
         <OffthreadVideo
           src={staticFile(clip.file)}
           muted
-          trimBefore={Math.round((shot.from ?? 0) * fps)}
+          trimBefore={Math.max(0, Math.floor((shot.from ?? 0) * fps))}
           playbackRate={shot.rate ?? 1}
           style={{ position: "absolute", inset: 0, width: "100%", height: "100%", objectFit: contain ? "contain" : "cover", objectPosition: contain ? "50% 50%" : focus }}
         />

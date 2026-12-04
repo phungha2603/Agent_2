@@ -1,11 +1,12 @@
 import { spawn } from "node:child_process";
-import { readFile, rename } from "node:fs/promises";
+import { readFile, rename, rm } from "node:fs/promises";
+import { childEnv } from "./env.js";
 import { parseWav } from "./media.js";
 
 /**
  * Speed and pitch for a voice. VieNeu's server ignores `speed` and has no
- * pitch, so both are applied afterwards with ffmpeg: pitch by resampling,
- * then atempo puts the length back (and applies the speed).
+ * pitch, so both are applied afterwards with ffmpeg: rubberband with preserved
+ * formants when available, otherwise pitch by resampling + atempo.
  */
 
 export interface VoiceFx {
@@ -35,8 +36,29 @@ export function cleanFx(raw: { speed?: unknown; pitch?: unknown; expr?: unknown 
   return { speed: Math.round(speed * 100) / 100, pitch: Math.round(pitch * 2) / 2, ...(expr !== undefined && expr !== 0.8 ? { expr: Math.round(expr * 100) / 100 } : {}) };
 }
 
-export function fxFilter(fx: VoiceFx, sampleRate: number): string {
+const rubberbandCache = new Map<string, Promise<boolean>>();
+
+/** Probes once per ffmpeg binary whether the formant-preserving `rubberband` filter is compiled in. */
+export function hasRubberband(ffmpeg = "ffmpeg"): Promise<boolean> {
+  let cached = rubberbandCache.get(ffmpeg);
+  if (!cached) {
+    cached = new Promise<boolean>((resolve) => {
+      let out = "";
+      const p = spawn(ffmpeg, ["-hide_banner", "-filters"], { stdio: ["ignore", "pipe", "ignore"], env: childEnv() });
+      p.stdout.on("data", (c) => (out += c));
+      p.on("error", () => resolve(false));
+      p.on("close", (code) => resolve(code === 0 && /\brubberband\b/.test(out)));
+    });
+    rubberbandCache.set(ffmpeg, cached);
+  }
+  return cached;
+}
+
+export function fxFilter(fx: VoiceFx, sampleRate: number, useRubberband = false): string {
   const f = Math.pow(2, fx.pitch / 12);
+  if (useRubberband && fx.pitch !== 0) {
+    return `rubberband=tempo=${fx.speed.toFixed(4)}:pitch=${f.toFixed(6)}:formant=preserved`;
+  }
   const parts = fx.pitch ? [`asetrate=${Math.round(sampleRate * f)}`, `aresample=${sampleRate}`] : [];
   parts.push(`atempo=${(fx.speed / f).toFixed(4)}`);
   return parts.join(",");
@@ -46,13 +68,21 @@ export function fxFilter(fx: VoiceFx, sampleRate: number): string {
 export async function applyFx(file: string, fx: VoiceFx, ffmpeg = "ffmpeg"): Promise<void> {
   if (isPlain(fx)) return;
   const { sampleRate } = parseWav(await readFile(file));
+  const useRubberband = fx.pitch !== 0 && (await hasRubberband(ffmpeg));
   const tmp = `${file}.fx.wav`;
-  await new Promise<void>((resolve, reject) => {
-    let err = "";
-    const p = spawn(ffmpeg, ["-v", "error", "-y", "-i", file, "-af", fxFilter(fx, sampleRate), "-c:a", "pcm_s16le", tmp], { stdio: ["ignore", "ignore", "pipe"] });
-    p.stderr.on("data", (c) => (err = (err + c).slice(-500)));
-    p.on("error", (e) => reject(new Error(`Chỉnh tốc độ/cao độ cần ffmpeg (${e.message}) — cài: brew install ffmpeg.`)));
-    p.on("close", (code) => (code === 0 ? resolve() : reject(new Error(`ffmpeg không chỉnh được giọng: ${err.trim()}`))));
-  });
-  await rename(tmp, file);
+  try {
+    await new Promise<void>((resolve, reject) => {
+      let err = "";
+      const p = spawn(ffmpeg, ["-v", "error", "-y", "-i", file, "-af", fxFilter(fx, sampleRate, useRubberband), "-c:a", "pcm_s16le", tmp], {
+        stdio: ["ignore", "ignore", "pipe"],
+        env: childEnv(),
+      });
+      p.stderr.on("data", (c) => (err = (err + c).slice(-500)));
+      p.on("error", (e) => reject(new Error(`Chỉnh tốc độ/cao độ cần ffmpeg (${e.message}) — cài: brew install ffmpeg.`)));
+      p.on("close", (code) => (code === 0 ? resolve() : reject(new Error(`ffmpeg không chỉnh được giọng: ${err.trim()}`))));
+    });
+    await rename(tmp, file);
+  } finally {
+    await rm(tmp, { force: true }).catch(() => {});
+  }
 }

@@ -1,7 +1,8 @@
 import { spawn } from "node:child_process";
-import { access, mkdir, readdir, rm, writeFile } from "node:fs/promises";
+import { access, mkdir, readFile, readdir, rename, rm, writeFile } from "node:fs/promises";
 import path from "node:path";
-import { encodeWav, whooshWav, type Pcm } from "./media.js";
+import { childEnv } from "./env.js";
+import { encodeWav, parseWav, whooshWav, type Pcm } from "./media.js";
 
 /**
  * Sounds of the world under the voice: a bed per scene (wind, a street) and
@@ -49,7 +50,78 @@ export const sfxSlug = (sound: string) =>
     .replace(/^-+|-+$/g, "")
     .slice(0, 40);
 
-const RATE = 44100;
+const RATE = 48_000;
+const LOOP_XFADE_SEC = 1.5;
+const MAX_SFX_BYTES = 30 * 1024 * 1024;
+
+const withTimeout = (ms: number, signal?: AbortSignal) =>
+  signal ? AbortSignal.any([signal, AbortSignal.timeout(ms)]) : AbortSignal.timeout(ms);
+
+function isPrivateIpv4(ip: string): boolean {
+  const parts = ip.split(".").map(Number);
+  if (parts.length !== 4 || parts.some((n) => !Number.isFinite(n) || n < 0 || n > 255)) return true;
+  const [a, b] = parts;
+  return (
+    a === 0 ||
+    a === 10 ||
+    a === 127 ||
+    (a === 169 && b === 254) ||
+    (a === 172 && b >= 16 && b <= 31) ||
+    (a === 192 && b === 168) ||
+    (a === 100 && b >= 64 && b <= 127)
+  );
+}
+
+function isSafeExternalUrl(raw: string): boolean {
+  try {
+    const u = new URL(raw);
+    if (u.protocol !== "http:" && u.protocol !== "https:") return false;
+    const h = u.hostname.toLowerCase().replace(/^\[|\]$/g, "");
+    if (!h || h === "localhost" || h.endsWith(".localhost") || h.endsWith(".local") || h.endsWith(".internal")) return false;
+    if (h.includes(":")) {
+      if (h === "::1" || h === "::" || h.startsWith("fc") || h.startsWith("fd") || h.startsWith("fe80")) return false;
+      const v4Mapped = /^::ffff:(\d+\.\d+\.\d+\.\d+)$/i.exec(h);
+      if (v4Mapped) return !isPrivateIpv4(v4Mapped[1]);
+      if (h.startsWith("::ffff:")) return false;
+      return true;
+    }
+    if (/^(?:0x[0-9a-f]+|\d+)$/i.test(h)) return false;
+    if (/^\d+\.\d+\.\d+\.\d+$/.test(h)) return !isPrivateIpv4(h);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+async function readCappedBuffer(res: Response, maxBytes: number): Promise<Buffer> {
+  const len = Number(res.headers.get("content-length"));
+  if (Number.isFinite(len) && len > maxBytes) {
+    throw new Error(`File tiếng động quá lớn (${Math.round(len / 1_048_576)} MB > ${Math.round(maxBytes / 1_048_576)} MB).`);
+  }
+  if (!res.body) {
+    const buf = Buffer.from(await res.arrayBuffer());
+    if (buf.length > maxBytes) throw new Error("File tiếng động vượt quá giới hạn dung lượng.");
+    return buf;
+  }
+  const reader = res.body.getReader();
+  const chunks: Uint8Array[] = [];
+  let total = 0;
+  try {
+    for (;;) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      total += value.byteLength;
+      if (total > maxBytes) {
+        await reader.cancel().catch(() => {});
+        throw new Error("File tiếng động vượt quá giới hạn dung lượng.");
+      }
+      chunks.push(value);
+    }
+  } finally {
+    reader.releaseLock();
+  }
+  return Buffer.concat(chunks);
+}
 const noise = (seed: number) => () => ((seed = (seed * 1103515245 + 12345) & 0x7fffffff) / 0x7fffffff) * 2 - 1;
 const mono = (samples: Float64Array): Buffer => {
   const data = Buffer.alloc(samples.length * 2);
@@ -88,7 +160,7 @@ export function windWav(seconds = 14): Buffer {
 }
 
 /** Sizzle: bright hiss with small random crackles, for something hot (a brake smoking, oil in a pan). */
-export function sizzleWav(seconds = 8): Buffer {
+export function sizzleWav(seconds = 15): Buffer {
   const n = Math.round(RATE * seconds);
   const out = new Float64Array(n);
   const rand = noise(23);
@@ -105,7 +177,7 @@ export function sizzleWav(seconds = 8): Buffer {
   return mono(out);
 }
 
-const SYNTH: Record<string, () => Buffer> = { "spot-whoosh": () => whooshWav(), "spot-pop": popWav, "bed-wind": windWav, "bed-sizzle": sizzleWav };
+const SYNTH: Record<string, () => Buffer> = { "spot-whoosh": () => whooshWav(RATE), "spot-pop": popWav, "bed-wind": windWav, "bed-sizzle": sizzleWav };
 
 /** The voice's level in dBFS (RMS over the parts that are not silence), for placing the other sounds under it. */
 export function voiceDb(clips: Pcm[]): number | undefined {
@@ -130,7 +202,7 @@ export const gainUnder = (voice: number, levelDb: number, underDb: number) => Ma
 function ffmpeg(bin: string, args: string[]): Promise<string> {
   return new Promise((resolve, reject) => {
     let err = "";
-    const p = spawn(bin, ["-hide_banner", "-nostdin", "-y", ...args], { stdio: ["ignore", "ignore", "pipe"] });
+    const p = spawn(bin, ["-hide_banner", "-nostdin", "-y", ...args], { stdio: ["ignore", "ignore", "pipe"], env: childEnv() });
     p.stderr.on("data", (c) => (err = (err + c).slice(-4000)));
     p.on("error", (e) => reject(new Error(`Không chạy được ffmpeg (${e.message}).`)));
     p.on("close", (code) => (code === 0 ? resolve(err) : reject(new Error(`ffmpeg lỗi: ${err.trim().slice(-300)}`))));
@@ -138,21 +210,52 @@ function ffmpeg(bin: string, args: string[]): Promise<string> {
 }
 
 /**
+ * Turns a mono 16-bit PCM bed into a seamless loop by equal-power crossfading
+ * its tail over its head so the loop seam stays continuous without dipping to silence.
+ */
+function makeSeamlessLoop(pcm: Pcm, xfadeSec = LOOP_XFADE_SEC): Pcm {
+  if (pcm.channels !== 1 || pcm.bitsPerSample !== 16) return pcm;
+  const totalSamples = Math.floor(pcm.data.length / 2);
+  const xfadeSamples = Math.min(Math.round(xfadeSec * pcm.sampleRate), Math.floor(totalSamples / 3));
+  if (xfadeSamples < Math.round(0.2 * pcm.sampleRate)) return pcm;
+  const outSamples = totalSamples - xfadeSamples;
+  const outData = Buffer.alloc(outSamples * 2);
+  for (let i = 0; i < xfadeSamples; i++) {
+    const t = i / xfadeSamples;
+    const gainHead = Math.sin(t * Math.PI * 0.5);
+    const gainTail = Math.cos(t * Math.PI * 0.5);
+    const head = pcm.data.readInt16LE(i * 2);
+    const tail = pcm.data.readInt16LE((outSamples + i) * 2);
+    outData.writeInt16LE(Math.round(Math.max(-32768, Math.min(32767, head * gainHead + tail * gainTail))), i * 2);
+  }
+  pcm.data.copy(outData, xfadeSamples * 2, xfadeSamples * 2, outSamples * 2);
+  return { ...pcm, data: outData };
+}
+
+/**
  * A found or synthesised sound made fit to mix: leading silence cut (some
  * files start with seconds of nothing), cut to length, brought to one level
- * (sources differ by tens of dB), and faded at both ends so it never clicks.
- * A spot sound keeps its attack: 0.02 s in, 0.1 s out.
+ * (sources differ by tens of dB). Spot sounds fade gently at both ends
+ * (0.02 s in, 0.1 s out); ambient beds are crossfaded tail-over-head so they
+ * loop seamlessly without dipping to silence.
  */
 export async function prepareSound(bin: string, src: string, out: string, kind: SfxKind): Promise<void> {
   const head = "silenceremove=start_periods=1:start_threshold=-45dB:start_silence=0.02";
   const fades = (inSec: number) => `afade=t=in:d=${inSec},areverse,afade=t=in:d=0.1,areverse`;
   const fmt = ["-ac", "1", "-ar", String(RATE), "-c:a", "pcm_s16le"];
+  const tmp = `${out}.tmp.wav`;
   if (kind === "bed") {
-    await ffmpeg(bin, ["-i", src, "-af", `${head},atrim=0:${BED_KEEP_SEC},loudnorm=I=${BED_LUFS}:TP=-2:LRA=7,${fades(0.1)}`, ...fmt, out]);
+    try {
+      await ffmpeg(bin, ["-i", src, "-af", `${head},atrim=0:${BED_KEEP_SEC + LOOP_XFADE_SEC},loudnorm=I=${BED_LUFS}:TP=-2:LRA=7`, ...fmt, tmp]);
+      const pcm = parseWav(await readFile(tmp));
+      if (!pcm.data.length) throw new Error("file nền rỗng sau khi cắt lặng");
+      await writeFile(out, encodeWav(makeSeamlessLoop(pcm)));
+    } finally {
+      await rm(tmp, { force: true }).catch(() => {});
+    }
     return;
   }
   // loudnorm cannot measure a sound this short: level it by its mean volume instead, held back where that would clip the peak.
-  const tmp = `${out}.tmp.wav`;
   try {
     await ffmpeg(bin, ["-i", src, "-af", `${head},atrim=0:${SPOT_MAX_SEC}`, ...fmt, tmp]);
     const stats = await ffmpeg(bin, ["-i", tmp, "-af", "volumedetect", "-f", "null", "-"]);
@@ -162,7 +265,7 @@ export async function prepareSound(bin: string, src: string, out: string, kind: 
     const gain = Math.max(-30, Math.min(40, SPOT_MEAN_DB - mean, -2 - peak));
     await ffmpeg(bin, ["-i", tmp, "-af", `volume=${gain.toFixed(1)}dB,${fades(0.02)}`, ...fmt, out]);
   } finally {
-    await rm(tmp, { force: true });
+    await rm(tmp, { force: true }).catch(() => {});
   }
 }
 
@@ -189,7 +292,7 @@ export function pickSound(results: Found[], sound: string, kind: SfxKind): Found
   const want = sfxSlug(sound).split("-").filter((w) => w.length > 2).map(stem);
   const fits = results.filter((r) => {
     const ms = r.duration ?? 0;
-    if (!r.url || (r.license ?? "").toLowerCase() !== "cc0") return false;
+    if (!r.url || !isSafeExternalUrl(r.url) || (r.license ?? "").toLowerCase() !== "cc0") return false;
     if (kind === "spot" ? ms < 150 || ms > SPOT_SOURCE_MAX_SEC * 1000 : ms < BED_MIN_SEC * 1000 || ms > 240_000) return false;
     return !NOT_A_SOUND.test(r.title ?? "") || NOT_A_SOUND.test(sound);
   });
@@ -209,34 +312,48 @@ export function createSfxLibrary(opts: { dir: string; ffmpeg?: string; online?: 
 
   async function listed(kind: SfxKind): Promise<string[]> {
     const files = await readdir(opts.dir).catch(() => [] as string[]);
-    return files.filter((n) => n.startsWith(`${kind}-`) && n.endsWith(".wav") && !n.endsWith(".tmp.wav")).map((n) => n.slice(kind.length + 1, -4));
+    return files
+      .filter((n) => n.startsWith(`${kind}-`) && n.endsWith(".wav") && !n.endsWith(".tmp.wav") && !n.endsWith(".part.wav"))
+      .map((n) => n.slice(kind.length + 1, -4));
   }
 
   async function synth(key: string, out: string): Promise<void> {
     const raw = `${out}.raw.wav`;
+    const part = `${out}.part.wav`;
     try {
       await writeFile(raw, SYNTH[key]());
-      await prepareSound(bin, raw, out, key.startsWith("bed-") ? "bed" : "spot");
+      await prepareSound(bin, raw, part, key.startsWith("bed-") ? "bed" : "spot");
+      await rename(part, out);
       await writeFile(out.replace(/\.wav$/, ".license.txt"), "Tổng hợp bằng code của dự án này (sfx.ts): không thuộc về ai khác.\n");
     } finally {
-      await rm(raw, { force: true });
+      await rm(raw, { force: true }).catch(() => {});
+      await rm(part, { force: true }).catch(() => {});
     }
   }
 
   async function search(sound: string, kind: SfxKind, out: string, signal?: AbortSignal): Promise<boolean> {
     const params = new URLSearchParams({ q: sound, license: "cc0", source: "freesound", page_size: "20", mature: "false", ...(kind === "spot" ? { length: "shortest" } : {}) });
-    const res = await f(`https://api.openverse.org/v1/audio/?${params}`, { headers: { "User-Agent": "AutoVideo/1.0" }, signal: signal ?? AbortSignal.timeout(20_000) });
+    const res = await f(`https://api.openverse.org/v1/audio/?${params}`, {
+      headers: { "User-Agent": "AutoVideo/1.0" },
+      signal: withTimeout(20_000, signal),
+    });
     if (!res.ok) throw new Error(`Openverse audio lỗi ${res.status}`);
     const pick = pickSound(((await res.json()) as { results?: Found[] }).results ?? [], sound, kind);
     if (!pick) return false;
-    const audio = await f(pick.url!, { signal: signal ?? AbortSignal.timeout(60_000) });
-    if (!audio.ok) return false;
-    const raw = `${out}.src${path.extname(new URL(pick.url!).pathname) || ".mp3"}`;
+    const audio = await f(pick.url!, { signal: withTimeout(60_000, signal) });
+    if (!audio.ok) throw new Error(`Tải tiếng động từ Openverse lỗi ${audio.status}`);
+    const rawExt = path.extname(new URL(pick.url!).pathname).toLowerCase().replace(/[^.a-z0-9]/g, "") || ".mp3";
+    const raw = `${out}.src${rawExt}`;
+    const part = `${out}.part.wav`;
     try {
-      await writeFile(raw, Buffer.from(await audio.arrayBuffer()));
-      await prepareSound(bin, raw, out, kind);
+      const buf = await readCappedBuffer(audio, MAX_SFX_BYTES);
+      if (!buf.length) throw new Error("File tiếng động rỗng.");
+      await writeFile(raw, buf);
+      await prepareSound(bin, raw, part, kind);
+      await rename(part, out);
     } finally {
-      await rm(raw, { force: true });
+      await rm(raw, { force: true }).catch(() => {});
+      await rm(part, { force: true }).catch(() => {});
     }
     await writeFile(
       out.replace(/\.wav$/, ".license.txt"),
@@ -263,11 +380,11 @@ export function createSfxLibrary(opts: { dir: string; ffmpeg?: string; online?: 
     try {
       if (await search(sound, kind, exact, signal)) return exact;
       opts.log?.(`Tiếng động "${sound}": Openverse không có bản CC0 phù hợp.`);
+      missing.add(`${kind}-${slug}`);
     } catch (e) {
       if (signal?.aborted) return undefined;
       opts.log?.(`Tiếng động "${sound}": ${(e as Error).message.slice(0, 200)}`);
     }
-    missing.add(`${kind}-${slug}`);
     return undefined;
   }
 

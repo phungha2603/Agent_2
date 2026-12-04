@@ -166,23 +166,26 @@ const wordRe = (w: string) => new RegExp(`(?<![\\p{L}\\p{N}])${escapeRe(w)}(?![\
  */
 export function sanitizePrompt(text: string, about = ""): { text: string; removed: string[] } {
   const removed: string[] = [];
-  let out = text;
+  // Mark removed words so article+comma cleanup only fires where a word was actually dropped, never in lists like "một, hai".
+  const MARK = "\u0000";
+  let out = text.replace(/\u0000/g, "");
   for (const w of [...GLOSSY_WORDS].sort((a, b) => b.length - a.length)) {
     if (SUBJECT_WORDS.has(w) && wordRe(w).test(about)) continue;
     const re = wordRe(w);
     out = out.replace(re, (m, offset: number, all: string) => {
       if (NEGATION.test(all.slice(Math.max(0, offset - 40), offset))) return m;
       removed.push(m.toLowerCase());
-      return "";
+      return MARK;
     });
   }
   out = out
+    // An article left in front of a removed adjective: "A cinematic, wide shot" → "A wide shot".
+    .replace(/(^|\s)(a|an|the|một|những|các)\s+\u0000(?:\s*,\s*\u0000)*\s*,\s*/giu, "$1$2 ")
+    .replace(/\u0000/g, "")
     .replace(/[ \t]{2,}/g, " ")
     .replace(/\s+([,.;:])/g, "$1")
     .replace(/([,;])\s*(?=[,;.])/g, "")
     .replace(/,\s*,/g, ",")
-    // An article left in front of a removed adjective: "A cinematic, wide shot" → "A wide shot".
-    .replace(/(^|\s)(a|an|the|một|những|các)\s*,\s*/giu, "$1$2 ")
     .trim();
   return { text: out, removed: [...new Set(removed)] };
 }
@@ -224,7 +227,17 @@ export const MOTION_PEOPLE =
   "A clip with a person in it is one of two kinds. HOLD — the picture already is the moment: the beats are small natural movements (a blink, a breath, hair or a sleeve stirring, the eyes going to something), with the camera locked off. REACT — something happens to the person: one feeling unfolds across the beats, and the beat that carries it gets at least two seconds, because a rushed emotion reads as a glitch.";
 
 const TRAPS = ["như thể", "tựa như", "dường như", "như đang", "cứ như", "bất động", "không nhúc nhích", "không ai cử động"];
-const BEATS = /\d\s*[–—-]\s*\d+\s*(giây|s\b)|giây\s*\d+\s*[–—-]\s*\d/i;
+const BEATS = /(?:(\d+(?:\.\d+)?)\s*[–—-]\s*(\d+(?:\.\d+)?)\s*(?:giây|s\b)|giây\s*(\d+(?:\.\d+)?)\s*[–—-]\s*(\d+(?:\.\d+)?))/gi;
+
+function hasTimedBeats(request: string): boolean {
+  const seen = new Set<string>();
+  for (const m of request.matchAll(BEATS)) {
+    const a = m[1] ?? m[3];
+    const b = m[2] ?? m[4];
+    if (a !== undefined && b !== undefined) seen.add(`${a}-${b}`);
+  }
+  return seen.size >= 2;
+}
 
 /** What a clip request still does against the rules a code check can see: figurative wording, no timed beats. */
 export function motionIssues(request: string): string[] {
@@ -232,7 +245,7 @@ export function motionIssues(request: string): string[] {
   const traps = TRAPS.filter((t) => lower.includes(t));
   return [
     ...(traps.length ? [`figurative or freezing wording (${traps.map((t) => `"${t}"`).join(", ")}): say what the camera records`] : []),
-    ...(BEATS.test(request) ? [] : ['no timed beats ("0–4 giây: … 4–7 giây: … 7–10 giây: …")']),
+    ...(hasTimedBeats(request) ? [] : ['no timed beats ("0–4 giây: … 4–7 giây: … 7–10 giây: …")']),
   ];
 }
 

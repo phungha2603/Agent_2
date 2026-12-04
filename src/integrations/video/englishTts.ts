@@ -1,8 +1,10 @@
 import { spawn, type ChildProcess } from "node:child_process";
-import { mkdir, readdir, rm, stat, writeFile } from "node:fs/promises";
+import { mkdir, readdir, rename, rm, stat, writeFile } from "node:fs/promises";
 import { createInterface } from "node:readline";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
+import { UserError } from "../../orchestrator/scheduler.js";
+import { childEnv, safeVoiceName } from "./env.js";
 import type { TtsProvider, Voice, VoiceLang } from "./providers.js";
 
 /**
@@ -50,11 +52,37 @@ const PRESET_IDS = new Set(PRESETS.map(([id]) => id));
 function run(cmd: string, args: string[]): Promise<void> {
   return new Promise((resolve, reject) => {
     let err = "";
-    const p = spawn(cmd, ["-v", "error", ...args], { stdio: ["ignore", "ignore", "pipe"] });
+    const p = spawn(cmd, ["-v", "error", ...args], { stdio: ["ignore", "ignore", "pipe"], env: childEnv() });
     p.stderr.on("data", (c) => (err = (err + c).slice(-400)));
     p.on("error", (e) => reject(new Error(`Không chạy được ${cmd} (${e.message}).`)));
     p.on("close", (code) => (code === 0 ? resolve() : reject(new Error(`${cmd} không đọc được file ghi âm: ${err.trim()}`))));
   });
+}
+
+function killGroup(c: ChildProcess, sig: NodeJS.Signals): void {
+  if (c.pid) {
+    try {
+      process.kill(-c.pid, sig);
+      return;
+    } catch {
+      // Process group already gone or not a group leader; fall back to child.kill.
+    }
+  }
+  try {
+    c.kill(sig);
+  } catch {
+    // Already exited.
+  }
+}
+
+function killWorker(c: ChildProcess, graceMs = 5000): void {
+  if (c.exitCode !== null || c.signalCode !== null) return;
+  killGroup(c, "SIGTERM");
+  const escalate = setTimeout(() => {
+    killGroup(c, "SIGKILL");
+  }, graceMs);
+  escalate.unref();
+  c.once("exit", () => clearTimeout(escalate));
 }
 
 export const ENGLISH_CLONE_LABEL = "Giọng nhái";
@@ -76,6 +104,7 @@ export interface EnglishTtsOptions {
   ffmpeg?: string;
   uv?: string;
   idleSec?: number;
+  startTimeoutSec?: number;
   lineTimeoutSec?: number;
   /** The lock heavy local jobs share (heavy.ts): cloned-voice lines wait their turn. */
   heavy?: <T>(run: () => Promise<T>) => Promise<T>;
@@ -85,16 +114,22 @@ export interface EnglishTtsOptions {
 
 export function createEnglishTts(opts: EnglishTtsOptions): TtsProvider & { has(voice: string): Promise<boolean> } {
   type Waiting = Map<number, { resolve: () => void; reject: (e: Error) => void }>;
+  const voicesRoot = path.resolve(opts.voicesDir);
   // The running worker with its own waiting list: a worker on its way out cannot fail the next one's lines.
   let worker: { child: ChildProcess; ready: Promise<void>; waiting: Waiting } | null = null;
   let seq = 0;
+  let busy = 0;
   let idleTimer: NodeJS.Timeout | undefined;
   // One line at a time: the worker reads its requests in order anyway.
   let chain: Promise<unknown> = Promise.resolve();
 
   function start() {
     if (worker) return worker;
-    const child = spawn(opts.uv ?? "uv", ["run", "--quiet", "--script", WORKER], { stdio: ["pipe", "pipe", "pipe"] });
+    const child = spawn(opts.uv ?? "uv", ["run", "--quiet", "--script", WORKER], {
+      stdio: ["pipe", "pipe", "pipe"],
+      detached: true,
+      env: childEnv(),
+    });
     const waiting: Waiting = new Map();
     let tail = "";
     child.stderr!.on("data", (d) => (tail = (tail + d).slice(-600)));
@@ -106,15 +141,36 @@ export function createEnglishTts(opts: EnglishTtsOptions): TtsProvider & { has(v
       waiting.clear();
     };
     const ready = new Promise<void>((resolve, reject) => {
+      let settled = false;
+      const doneResolve = () => {
+        if (settled) return;
+        settled = true;
+        clearTimeout(startTimer);
+        resolve();
+      };
+      const doneReject = (e: Error) => {
+        if (settled) return;
+        settled = true;
+        clearTimeout(startTimer);
+        reject(e);
+      };
+      const startTimer = setTimeout(() => {
+        const why = "Bộ đọc tiếng Anh không sẵn sàng trong thời gian chờ khởi động.";
+        fail(why);
+        killWorker(child);
+        doneReject(new Error(why));
+      }, (opts.startTimeoutSec ?? 180) * 1000);
+      startTimer.unref();
+
       child.on("error", (e) => {
         const why = `Không chạy được uv (${e.message}) — cài: brew install uv.`;
         fail(why);
-        reject(new Error(why));
+        doneReject(new Error(why));
       });
       child.on("exit", (code) => {
         const why = `Bộ đọc tiếng Anh dừng (mã ${code}): ${tail.trim().split("\n").slice(-3).join(" | ") || "không có thông báo"}`;
         fail(why);
-        reject(new Error(why));
+        doneReject(new Error(why));
       });
       createInterface({ input: child.stdout! }).on("line", (line) => {
         let msg: { ready?: boolean; id?: number; ok?: boolean; error?: string };
@@ -123,7 +179,7 @@ export function createEnglishTts(opts: EnglishTtsOptions): TtsProvider & { has(v
         } catch {
           return;
         }
-        if (msg.ready) return resolve();
+        if (msg.ready) return doneResolve();
         const w = waiting.get(Number(msg.id));
         if (!w) return;
         waiting.delete(Number(msg.id));
@@ -140,7 +196,7 @@ export function createEnglishTts(opts: EnglishTtsOptions): TtsProvider & { has(v
   function stop(): void {
     const w = worker;
     worker = null;
-    w?.child.kill("SIGTERM");
+    if (w) killWorker(w.child);
   }
 
   async function viaWorker(req: SpeakRequest): Promise<void> {
@@ -152,7 +208,7 @@ export function createEnglishTts(opts: EnglishTtsOptions): TtsProvider & { has(v
       const timer = setTimeout(() => {
         w.waiting.delete(id);
         if (worker === w) worker = null;
-        w.child.kill("SIGTERM");
+        killWorker(w.child);
         reject(new Error("Bộ đọc tiếng Anh không trả lời trong thời gian chờ."));
       }, (opts.lineTimeoutSec ?? 300) * 1000);
       w.waiting.set(id, { resolve: () => (clearTimeout(timer), resolve()), reject: (e) => (clearTimeout(timer), reject(e)) });
@@ -163,18 +219,34 @@ export function createEnglishTts(opts: EnglishTtsOptions): TtsProvider & { has(v
   const speak = opts.speak ?? viaWorker;
 
   function queued<T>(job: () => Promise<T>): Promise<T> {
+    busy++;
     clearTimeout(idleTimer);
     const next = chain.then(job);
     chain = next.catch(() => {}).finally(() => {
-      clearTimeout(idleTimer);
-      idleTimer = setTimeout(stop, (opts.idleSec ?? 300) * 1000);
-      idleTimer.unref();
+      if (--busy === 0) {
+        clearTimeout(idleTimer);
+        idleTimer = setTimeout(stop, (opts.idleSec ?? 300) * 1000);
+        idleTimer.unref();
+      }
     });
     return next;
   }
 
-  const clipOf = (name: string) => path.join(opts.voicesDir, `${name}.wav`);
-  const clipFor = async (name: string) => (name && !PRESET_IDS.has(name) && (await stat(clipOf(name)).then((s) => s.isFile(), () => false)) ? clipOf(name) : undefined);
+  const clipOf = (name: string): string => {
+    const clean = safeVoiceName(name);
+    if (!clean) throw new UserError(`Tên giọng "${name}" không hợp lệ.`);
+    const p = path.resolve(voicesRoot, `${clean}.wav`);
+    if (!p.startsWith(voicesRoot + path.sep)) throw new UserError(`Tên giọng "${name}" không hợp lệ.`);
+    return p;
+  };
+  const clipFor = async (name: string): Promise<string | undefined> => {
+    if (!name || PRESET_IDS.has(name)) return undefined;
+    const clean = safeVoiceName(name);
+    if (!clean) return undefined;
+    const p = path.resolve(voicesRoot, `${clean}.wav`);
+    if (!p.startsWith(voicesRoot + path.sep)) return undefined;
+    return (await stat(p).then((s) => s.isFile(), () => false)) ? p : undefined;
+  };
 
   return {
     kind: "english",
@@ -190,27 +262,36 @@ export function createEnglishTts(opts: EnglishTtsOptions): TtsProvider & { has(v
       await (opts.heavy ? opts.heavy(read) : read());
     },
     async voices() {
-      const own = (await readdir(opts.voicesDir).catch(() => [] as string[])).filter((f) => f.endsWith(".wav") && !f.startsWith(".")).map((f) => f.slice(0, -4));
+      const own = (await readdir(voicesRoot).catch(() => [] as string[]))
+        .filter((f) => f.endsWith(".wav") && !f.endsWith(".part.wav") && !f.startsWith("."))
+        .map((f) => f.slice(0, -4));
       return [
         ...own.map((name): Voice => ({ name, gender: "", label: ENGLISH_CLONE_LABEL, lang: "en" })),
         ...PRESETS.map(([name, gender, accent]): Voice => ({ name, gender, label: `${gender === "FEMALE" ? "Nữ" : "Nam"} · giọng ${accent}`, lang: "en" })),
       ];
     },
     async addVoice(name, clip, ext) {
-      if (PRESET_IDS.has(name)) throw new Error(`"${name}" trùng tên một giọng có sẵn.`);
-      await mkdir(opts.voicesDir, { recursive: true });
-      const raw = path.join(opts.voicesDir, `.upload-${Date.now()}.${ext}`);
+      if (PRESET_IDS.has(name)) throw new UserError(`"${name}" trùng tên một giọng có sẵn.`);
+      const dest = clipOf(name);
+      await mkdir(voicesRoot, { recursive: true });
+      const cleanExt = ext.toLowerCase().replace(/[^a-z0-9]/g, "") || "wav";
+      const raw = path.join(voicesRoot, `.upload-${Date.now()}-${Math.random().toString(36).slice(2, 8)}.${cleanExt}`);
+      const part = `${dest}.part.wav`;
       await writeFile(raw, clip);
       try {
         // Chatterbox takes its reference as mono WAV; 20 seconds is more than it uses.
-        await run(opts.ffmpeg ?? "ffmpeg", ["-y", "-i", raw, "-ac", "1", "-ar", "24000", "-t", "20", clipOf(name)]);
+        await run(opts.ffmpeg ?? "ffmpeg", ["-y", "-i", raw, "-vn", "-ac", "1", "-ar", "24000", "-t", "20", part]);
+        await rename(part, dest);
       } finally {
-        await rm(raw, { force: true });
+        await rm(raw, { force: true }).catch(() => {});
+        await rm(part, { force: true }).catch(() => {});
       }
     },
     async removeVoice(name) {
-      const clip = await clipFor(name);
-      if (!clip) throw new Error(`"${name}" không phải giọng nhái.`);
+      const clean = safeVoiceName(name);
+      if (!clean) throw new UserError(`Tên giọng "${name}" không hợp lệ.`);
+      const clip = await clipFor(clean);
+      if (!clip) throw new UserError(`"${name}" không phải giọng nhái.`);
       await rm(clip, { force: true });
     },
     clipPath: clipFor,
@@ -229,17 +310,20 @@ export function createBilingualTts(vi: TtsProvider, en: ReturnType<typeof create
     langOfVoice: async (voice) => ((await en.has(voice)) ? "en" : "vi"),
     synthesize: async (text, voice, outPath, sopts) => ((await en.has(voice)) ? en : vi).synthesize(text, voice, outPath, sopts),
     async voices() {
-      const [a, b] = await Promise.all([vi.voices(), en.voices()]);
+      const [viRes, enRes] = await Promise.allSettled([vi.voices(), en.voices()]);
+      if (viRes.status === "rejected" && enRes.status === "rejected") throw viRes.reason;
+      const a = viRes.status === "fulfilled" ? viRes.value : [];
+      const b = enRes.status === "fulfilled" ? enRes.value : [];
       return [...a.map((v): Voice => ({ ...v, lang: "vi" })), ...b];
     },
     addVoice: vi.addVoice || en.addVoice ? async (name, clip, ext, lang?: VoiceLang) => {
       const to = lang === "en" ? en : vi;
-      if (!to.addVoice) throw new Error("Máy đọc này không nhái được giọng.");
+      if (!to.addVoice) throw new UserError("Máy đọc này không nhái được giọng.");
       await to.addVoice(name, clip, ext);
     } : undefined,
     removeVoice: async (name) => {
       const to = (await en.clipPath?.(name)) ? en : vi;
-      if (!to.removeVoice) throw new Error(`"${name}" không phải giọng nhái.`);
+      if (!to.removeVoice) throw new UserError(`"${name}" không phải giọng nhái.`);
       await to.removeVoice(name);
     },
     clipPath: async (name) => (await en.clipPath?.(name)) ?? (await vi.clipPath?.(name)),

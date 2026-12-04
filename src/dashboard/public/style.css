@@ -1566,7 +1566,7 @@ body.vid-noscroll { overflow: hidden; }
 .vid-rv-player video { width: 100%; max-height: 72vh; object-fit: contain; }
 .vid-rv-body .vid-imgs.short { grid-template-columns: repeat(auto-fill, minmax(230px, 1fr)); }
 .vid-rv-body .vid-imgs { grid-template-columns: repeat(auto-fill, minmax(320px, 1fr)); }
-@media (max-width: 1100px) { .vid-rv-grid, .vid-rv-grid.final { grid-template-columns: 1fr; } .vid-rv-side, .vid-rv-player { position: static; } }
+@media (max-width: 1100px) { .vid-rv-grid, .vid-rv-grid.final, .vid-rv-grid.final.short, .vid-rv-grid.final.square, .vid-rv-grid.final.long { grid-template-columns: minmax(0, 1fr); } .vid-rv-grid.final.long .vid-rv-main, .vid-rv-grid.final.long .vid-rv-side { grid-column: auto; grid-row: auto; } .vid-rv-side, .vid-rv-player { position: static; } }
 
 /* A small primary button keeps the primary colours (.btn-small would paint it grey with dark text). */
 .btn-small.btn-primary, .btn-small-inline.btn-primary { background: var(--accent); color: var(--on-accent); border-color: transparent; }

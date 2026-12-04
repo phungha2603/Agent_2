@@ -1,6 +1,7 @@
 import { spawn } from "node:child_process";
 import { readFile } from "node:fs/promises";
 import path from "node:path";
+import { childEnv } from "./env.js";
 
 /**
  * rea-video (github.com/JuneYaooo/rea-video, Apache-2.0) breaks a video
@@ -58,18 +59,46 @@ export function createReaVideo(opts: { bin?: string; geminiKey?: string; geminiM
         // Stopped while waiting for its turn: the listener below would never fire.
         if (o.signal?.aborted) return reject(new Error("đã dừng"));
         let err = "";
+        let timedOut = false;
+        let aborted = false;
         const args = ["decompose", video, "-o", outDir, "--lang", "en", ...(vlm ? ["--vlm"] : [])];
-        const env = { ...process.env, ...(vlm ? { GEMINI_API_KEY: opts.geminiKey, ...(opts.geminiModel ? { REA_GEMINI_MODEL: opts.geminiModel } : {}) } : {}) };
+        const env = childEnv(
+          vlm ? { GEMINI_API_KEY: opts.geminiKey, ...(opts.geminiModel ? { REA_GEMINI_MODEL: opts.geminiModel } : {}) } : {},
+          { keep: ["REA_GEMINI_API_KEY"] },
+        );
         const p = spawn(bin, args, { stdio: ["ignore", "ignore", "pipe"], env });
-        const timer = setTimeout(() => p.kill("SIGTERM"), (opts.timeoutSec ?? 1800) * 1000);
-        const stop = () => p.kill("SIGTERM");
+        let killTimer: ReturnType<typeof setTimeout> | undefined;
+        const terminate = () => {
+          p.kill("SIGTERM");
+          killTimer ??= setTimeout(() => p.kill("SIGKILL"), 5000);
+          killTimer.unref();
+        };
+        const timeoutMs = (opts.timeoutSec ?? 1800) * 1000;
+        const timer = setTimeout(() => {
+          timedOut = true;
+          terminate();
+        }, timeoutMs);
+        const stop = () => {
+          aborted = true;
+          terminate();
+        };
+        const cleanup = () => {
+          clearTimeout(timer);
+          if (killTimer) clearTimeout(killTimer);
+          o.signal?.removeEventListener("abort", stop);
+        };
         o.signal?.addEventListener("abort", stop, { once: true });
         p.stderr.on("data", (c) => (err = (err + c).slice(-1500)));
-        p.on("error", (e) => reject(new Error(`Không chạy được rea-video (${e.message}) — cài: uv tool install "<thư mục rea-video>[ocr]".`)));
+        p.on("error", (e) => {
+          cleanup();
+          reject(new Error(`Không chạy được rea-video (${e.message}) — cài: uv tool install "<thư mục rea-video>[ocr]".`));
+        });
         p.on("close", (code) => {
-          clearTimeout(timer);
-          o.signal?.removeEventListener("abort", stop);
-          code === 0 ? resolve() : reject(new Error(`rea-video lỗi: ${err.trim().split("\n").slice(-2).join(" ")}`));
+          cleanup();
+          if (aborted) reject(new Error("đã dừng"));
+          else if (timedOut) reject(new Error(`rea-video quá thời gian sau ${Math.round(timeoutMs / 1000)}s`));
+          else if (code === 0) resolve();
+          else reject(new Error(`rea-video lỗi: ${err.trim().split("\n").slice(-2).join(" ")}`));
         });
       });
     },

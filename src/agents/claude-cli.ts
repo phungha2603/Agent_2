@@ -1,8 +1,17 @@
 import { spawn } from "node:child_process";
+import { randomBytes } from "node:crypto";
+import { existsSync } from "node:fs";
+import { rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import path from "node:path";
+import { childEnv } from "../integrations/video/env.js";
 import type { Agent, AgentResponse, SendOptions, TaskContext, TokenUsage } from "../types.js";
 import { formatContext } from "./context.js";
 import { LineDecoder, parseClaudeCliLine, usageOf } from "./streamParsers.js";
 import { verdictFor } from "./verdict.js";
+
+const SANDBOX_EXEC = "/usr/bin/sandbox-exec";
+const LEAN_FLAG_ERR = /unknown option[^\n]*(--tools|--strict-mcp-config|--mcp-config|--disable-slash-commands|--setting-sources)/i;
 
 class StreamFlagsUnsupported extends Error {}
 /** The call used up its --max-turns budget (reading files) before answering; there is no answer text. */
@@ -38,17 +47,20 @@ export function runCli(
   name = "claude CLI",
   startHint = " — set CLAUDE_CLI_COMMAND to the absolute path from `which claude`",
   onStderr?: (chunk: string) => void,
+  env: NodeJS.ProcessEnv = childEnv({}, { keep: ["ANTHROPIC_API_KEY", "CLAUDE_CODE_OAUTH_TOKEN"] }),
 ): Promise<ProcessResult> {
   return new Promise((resolve, reject) => {
     if (signal?.aborted) return reject(abortError());
-    const child = spawn(bin, args, { cwd, stdio: ["pipe", "pipe", "pipe"] });
+    const child = spawn(bin, args, { cwd, stdio: ["pipe", "pipe", "pipe"], env });
     let stdout = "";
     let stderr = "";
     let timedOut = false;
     let aborted = false;
+    let killTimer: ReturnType<typeof setTimeout> | undefined;
     const kill = () => {
       child.kill("SIGTERM");
-      setTimeout(() => child.kill("SIGKILL"), 5000).unref();
+      killTimer ??= setTimeout(() => child.kill("SIGKILL"), 5000);
+      killTimer.unref();
     };
     const timer = setTimeout(() => {
       timedOut = true;
@@ -57,6 +69,11 @@ export function runCli(
     const onAbort = () => {
       aborted = true;
       kill();
+    };
+    const cleanup = () => {
+      clearTimeout(timer);
+      if (killTimer) clearTimeout(killTimer);
+      signal?.removeEventListener("abort", onAbort);
     };
     signal?.addEventListener("abort", onAbort, { once: true });
     child.stdout.setEncoding("utf8");
@@ -70,12 +87,11 @@ export function runCli(
       onStderr?.(chunk);
     });
     child.on("error", (err) => {
-      clearTimeout(timer);
+      cleanup();
       reject(new Error(`could not start "${bin}" (${err.message})${startHint}`));
     });
     child.on("close", (code) => {
-      clearTimeout(timer);
-      signal?.removeEventListener("abort", onAbort);
+      cleanup();
       if (aborted) reject(abortError());
       else if (timedOut) reject(new Error(`${name} timed out after ${Math.round(timeoutMs / 1000)}s`));
       else resolve({ code, stdout, stderr });
@@ -85,6 +101,19 @@ export function runCli(
     });
     child.stdin.end(input);
   });
+}
+
+async function withSandbox<T>(profile: string | undefined, fn: (execBin: string, prefixArgs: string[]) => Promise<T>): Promise<T> {
+  if (!profile || process.platform !== "darwin" || process.env.VIDEO_CLAUDE_SANDBOX === "off" || !existsSync(SANDBOX_EXEC)) {
+    return fn("", []);
+  }
+  const profilePath = path.join(tmpdir(), `claude-sandbox-${process.pid}-${Date.now()}-${randomBytes(4).toString("hex")}.sb`);
+  await writeFile(profilePath, profile, { encoding: "utf8", mode: 0o600 });
+  try {
+    return await fn(SANDBOX_EXEC, ["-f", profilePath]);
+  } finally {
+    await rm(profilePath, { force: true }).catch(() => {});
+  }
 }
 
 /**
@@ -131,9 +160,10 @@ export function createClaudeCliAgent(
   const toolsSetting = opts.tools ?? "";
   // An old CLI that doesn't know these flags falls back to the full CLI instead of failing every call.
   let lean = toolsSetting !== "default";
+  let useSettingSources = Boolean(opts.userSettingsOnly);
   const leanArgs = (tools: string) =>
     lean ? ["--tools", tools, "--strict-mcp-config", "--mcp-config", '{"mcpServers":{}}', "--disable-slash-commands"] : [];
-  const sourceArgs = opts.userSettingsOnly ? ["--setting-sources", "user"] : [];
+  const sourceArgs = () => (useSettingSources ? ["--setting-sources", "user"] : []);
 
   interface CallSetup {
     cwd?: string;
@@ -142,11 +172,16 @@ export function createClaudeCliAgent(
     model?: string;
     permit?: boolean;
     timeoutMs?: number;
+    sandboxProfile?: string;
   }
   const turnArgs = (call: CallSetup) => [
-    ...(lean && call.tools && call.maxTurns ? ["--max-turns", String(call.maxTurns)] : []),
+    ...((call.tools || !lean) && call.maxTurns ? ["--max-turns", String(call.maxTurns)] : []),
     ...(call.permit && call.tools && call.tools !== "default" ? ["--allowedTools", call.tools] : []),
   ];
+  const execCli = (args: string[], input: string, call: CallSetup, onStdout?: (chunk: string) => void, signal?: AbortSignal) =>
+    withSandbox(call.sandboxProfile, (sbBin, sbPrefix) =>
+      runCli(sbBin || bin, sbBin ? [...sbPrefix, bin, ...args] : args, input, call.cwd, call.timeoutMs ?? timeoutMs, onStdout, signal),
+    );
 
   async function runStreaming(input: string, call: CallSetup, onChunk?: (t: string) => void, signal?: AbortSignal): Promise<{ text: string; usage?: TokenUsage }> {
     const lines = new LineDecoder();
@@ -168,18 +203,16 @@ export function createClaudeCliAgent(
       }
       if (ev.result) result = ev.result;
     };
-    const proc = await runCli(
-      bin,
-      ["-p", "--output-format", "stream-json", "--verbose", "--include-partial-messages", ...modelArgs(call), ...leanArgs(call.tools), ...sourceArgs, ...turnArgs(call)],
+    const proc = await execCli(
+      ["-p", "--output-format", "stream-json", "--verbose", "--include-partial-messages", ...modelArgs(call), ...leanArgs(call.tools), ...sourceArgs(), ...turnArgs(call)],
       input,
-      call.cwd,
-      call.timeoutMs ?? timeoutMs,
+      call,
       (chunk) => lines.push(chunk).forEach(handle),
       signal,
     );
     lines.flush().forEach(handle);
     if (!result && proc.code !== 0) {
-      if (lean && /unknown option[^\n]*(--tools|--strict-mcp-config|--mcp-config|--disable-slash-commands)/i.test(proc.stderr)) throw new LeanFlagsUnsupported(proc.stderr);
+      if ((lean || useSettingSources) && LEAN_FLAG_ERR.test(proc.stderr)) throw new LeanFlagsUnsupported(proc.stderr);
       if (/unknown option|output-format|include-partial-messages|--verbose/i.test(proc.stderr)) throw new StreamFlagsUnsupported(proc.stderr);
       throw new Error(`claude CLI exited with code ${proc.code}: ${proc.stderr.slice(-2000)}`);
     }
@@ -190,7 +223,7 @@ export function createClaudeCliAgent(
 
   /** One `--output-format json` call: the answer plus the tokens every turn of it used. */
   async function runJson(input: string, call: CallSetup, onChunk?: (t: string) => void, signal?: AbortSignal): Promise<{ text: string; usage?: TokenUsage }> {
-    const proc = await runCli(bin, ["-p", "--output-format", "json", ...modelArgs(call), ...leanArgs(call.tools), ...sourceArgs, ...turnArgs(call)], input, call.cwd, call.timeoutMs ?? timeoutMs, undefined, signal);
+    const proc = await execCli(["-p", "--output-format", "json", ...modelArgs(call), ...leanArgs(call.tools), ...sourceArgs(), ...turnArgs(call)], input, call, undefined, signal);
     let obj: any;
     try {
       const parsed = JSON.parse(proc.stdout);
@@ -202,7 +235,7 @@ export function createClaudeCliAgent(
     if (obj?.subtype === "error_max_turns") throw new MaxTurnsReached(`claude CLI used up its ${call.maxTurns} turns before answering`);
     if (!obj || (typeof obj.result !== "string" && obj.is_error !== true)) {
       if (proc.code !== 0) {
-        if (lean && /unknown option[^\n]*(--tools|--strict-mcp-config|--mcp-config|--disable-slash-commands)/i.test(proc.stderr)) throw new LeanFlagsUnsupported(proc.stderr);
+        if ((lean || useSettingSources) && LEAN_FLAG_ERR.test(proc.stderr)) throw new LeanFlagsUnsupported(proc.stderr);
         throw new Error(`claude CLI exited with code ${proc.code}: ${proc.stderr.slice(-2000)}`);
       }
       // No JSON where JSON was asked for: the answer still counts, the tokens are unknown.
@@ -215,12 +248,12 @@ export function createClaudeCliAgent(
   }
 
   async function runPlain(input: string, call: CallSetup, onChunk?: (t: string) => void, signal?: AbortSignal): Promise<{ text: string }> {
-    const proc = await runCli(bin, ["-p", ...modelArgs(call), ...leanArgs(call.tools), ...sourceArgs, ...turnArgs(call)], input, call.cwd, call.timeoutMs ?? timeoutMs, undefined, signal);
+    const proc = await execCli(["-p", ...modelArgs(call), ...leanArgs(call.tools), ...sourceArgs(), ...turnArgs(call)], input, call, undefined, signal);
     if (proc.code !== 0) {
       if (call.maxTurns && /max(imum)?[ _-]?turns/i.test(`${proc.stdout}\n${proc.stderr}`)) {
         throw new MaxTurnsReached(`claude CLI used up its ${call.maxTurns} turns before answering`);
       }
-      if (lean && /unknown option[^\n]*(--tools|--strict-mcp-config|--mcp-config|--disable-slash-commands)/i.test(proc.stderr)) throw new LeanFlagsUnsupported(proc.stderr);
+      if ((lean || useSettingSources) && LEAN_FLAG_ERR.test(proc.stderr)) throw new LeanFlagsUnsupported(proc.stderr);
       throw new Error(`claude CLI exited with code ${proc.code}: ${proc.stderr.slice(-2000)}`);
     }
     const text = proc.stdout.trim();
@@ -244,6 +277,7 @@ export function createClaudeCliAgent(
         model: sendOpts?.model,
         permit: sendOpts?.permitTools,
         timeoutMs: sendOpts?.timeoutSec ? sendOpts.timeoutSec * 1000 : undefined,
+        sandboxProfile: sendOpts?.sandboxProfile,
       };
       const attempt = async (): Promise<{ text: string; usage?: TokenUsage }> => {
         if (!streaming && sendOpts?.wantUsage) return runJson(input, call, sendOpts?.onChunk, signal);
@@ -253,7 +287,7 @@ export function createClaudeCliAgent(
         } catch (err) {
           if (!(err instanceof StreamFlagsUnsupported)) throw err;
           streaming = false;
-          return runPlain(input, call, sendOpts?.onChunk, signal);
+          return sendOpts?.wantUsage ? runJson(input, call, sendOpts?.onChunk, signal) : runPlain(input, call, sendOpts?.onChunk, signal);
         }
       };
       let out: { text: string; usage?: TokenUsage };
@@ -261,7 +295,8 @@ export function createClaudeCliAgent(
         out = await attempt();
       } catch (err) {
         if (!(err instanceof LeanFlagsUnsupported)) throw err;
-        lean = false;
+        if (/(--tools|--strict-mcp-config|--mcp-config|--disable-slash-commands)/i.test(err.message)) lean = false;
+        useSettingSources = false;
         out = await attempt();
       }
       const verdict = verdictFor(prompt, out.text);

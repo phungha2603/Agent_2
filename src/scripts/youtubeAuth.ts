@@ -2,7 +2,7 @@ import "dotenv/config";
 import { createServer } from "node:http";
 import { randomBytes } from "node:crypto";
 import { youtubeTokenFile } from "../config.js";
-import { YOUTUBE_SCOPES, saveYoutubeToken } from "../integrations/video/publish.js";
+import { YOUTUBE_SCOPES, readYoutubeTokenData, saveYoutubeToken } from "../integrations/video/publish.js";
 
 /**
  * One-time YouTube login for the Auto Video tab: opens Google's consent
@@ -49,15 +49,37 @@ const server = createServer(async (req, res) => {
     headers: { "Content-Type": "application/x-www-form-urlencoded" },
     body: new URLSearchParams({ code, client_id: clientId, client_secret: clientSecret, redirect_uri: redirectUri, grant_type: "authorization_code" }),
   });
-  const body = (await tokenRes.json()) as { refresh_token?: string; error_description?: string };
+  const body = (await tokenRes.json()) as { access_token?: string; refresh_token?: string; error_description?: string };
   if (!tokenRes.ok || !body.refresh_token) {
     res.writeHead(500, { "Content-Type": "text/plain; charset=utf-8" }).end(`Không lấy được refresh token: ${body.error_description ?? tokenRes.status}`);
     console.error("Không lấy được refresh token:", body);
     process.exit(1);
   }
-  await saveYoutubeToken(youtubeTokenFile(lang), body.refresh_token);
-  res.writeHead(200, { "Content-Type": "text/plain; charset=utf-8" }).end("Đã kết nối YouTube. Có thể đóng tab này.");
-  console.log(`Đã lưu token vào ${youtubeTokenFile(lang)}. Khởi động lại dashboard nếu nó đang chạy.`);
+  let channel: { id?: string; title?: string } | undefined;
+  if (body.access_token) {
+    const chRes = await fetch("https://www.googleapis.com/youtube/v3/channels?part=snippet&mine=true", {
+      headers: { Authorization: `Bearer ${body.access_token}` },
+    }).catch(() => undefined);
+    if (chRes?.ok) {
+      const ch = (await chRes.json().catch(() => ({}))) as { items?: { id?: string; snippet?: { title?: string } }[] };
+      const first = ch.items?.[0];
+      if (first?.id) channel = { id: first.id, title: first.snippet?.title };
+    }
+  }
+  // Prevent accidentally binding the VI and EN token files to the exact same YouTube channel.
+  const otherFile = youtubeTokenFile(lang ? undefined : "en");
+  const other = await readYoutubeTokenData(otherFile);
+  if (channel?.id && other?.channelId && channel.id === other.channelId) {
+    const msg = `Kênh "${channel.title ?? channel.id}" đang được dùng cho ${lang ? "kênh tiếng Việt" : "kênh tiếng Anh"} (${otherFile}). Hãy chọn đúng kênh riêng rồi chạy lại.`;
+    res.writeHead(409, { "Content-Type": "text/plain; charset=utf-8" }).end(msg);
+    console.error(msg);
+    server.close();
+    process.exit(1);
+  }
+  await saveYoutubeToken(youtubeTokenFile(lang), body.refresh_token, channel);
+  const label = channel?.title ? ` (${channel.title})` : "";
+  res.writeHead(200, { "Content-Type": "text/plain; charset=utf-8" }).end(`Đã kết nối YouTube${label}. Có thể đóng tab này.`);
+  console.log(`Đã lưu token vào ${youtubeTokenFile(lang)}${label}. Dashboard sẽ tự nhận kênh mới.`);
   server.close();
   process.exit(0);
 });

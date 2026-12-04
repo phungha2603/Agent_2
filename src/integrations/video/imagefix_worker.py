@@ -13,15 +13,18 @@ Fixes for AI pictures, run by the dashboard with `uv run --script`:
   inpaint IN OUT BOXES_JSON   paint over text/logo boxes (LaMa, Apache-2.0)
   upscale IN OUT MIN_WIDTH    sharpen a picture up to at least MIN_WIDTH (Real-ESRGAN x2, BSD-3)
   upscale-batch PAIRS_JSON MIN_WIDTH   the same for [[in, out], ...] with one model load
+  serve                       persistent NDJSON mode keeping models warm in memory
 
 Both models load through spandrel (MIT) from files in MODELS_DIR (downloaded
-once from their official GitHub releases). Prints one JSON line.
+once from their official GitHub releases). Prints one JSON line per command.
 """
+import hashlib
 import json
-import warnings
 import os
+import shutil
 import sys
 import urllib.request
+import warnings
 
 import numpy as np
 import torch
@@ -31,28 +34,114 @@ from spandrel import ModelLoader
 warnings.filterwarnings("ignore")
 
 MODELS_DIR = os.environ.get("IMAGEFIX_MODELS", os.path.expanduser("~/.cache/imagefix"))
+MIN_MODEL_BYTES = 10 * 1024 * 1024
+DOWNLOAD_TIMEOUT_SEC = 120
 MODELS = {
-    "lama": ("big-lama.pt", "https://github.com/enesmsahin/simple-lama-inpainting/releases/download/v0.1.0/big-lama.pt"),
-    "esrgan": ("RealESRGAN_x2plus.pth", "https://github.com/xinntao/Real-ESRGAN/releases/download/v0.2.1/RealESRGAN_x2plus.pth"),
+    "lama": (
+        "big-lama.pt",
+        "https://github.com/enesmsahin/simple-lama-inpainting/releases/download/v0.1.0/big-lama.pt",
+        "7ba7aa7ac37a4d41fdbbeba3a2af7ead18058552997e3a3cd1a3b2210c9e6b4c",
+    ),
+    "esrgan": (
+        "RealESRGAN_x2plus.pth",
+        "https://github.com/xinntao/Real-ESRGAN/releases/download/v0.2.1/RealESRGAN_x2plus.pth",
+        "49fafd45f8fd7aa8d31ab2a22d14d91b536c34494a5cfe31eb5d89c2fa266abb",
+    ),
 }
 DEVICE = "mps" if torch.backends.mps.is_available() else "cpu"
+TILE_SIZE = 512
+TILE_PAD = 32
+_LOADED = {}
+
+
+def _sha256_file(path):
+    h = hashlib.sha256()
+    with open(path, "rb") as f:
+        while True:
+            chunk = f.read(1 << 20)
+            if not chunk:
+                break
+            h.update(chunk)
+    return h.hexdigest()
+
+
+def _verify_model_file(path, expected_hash):
+    size = os.path.getsize(path)
+    if size < MIN_MODEL_BYTES:
+        raise RuntimeError(f"Model file {os.path.basename(path)} too small ({size} bytes) — download truncated")
+    if os.environ.get("IMAGEFIX_SKIP_HASH") == "1" or not expected_hash:
+        return
+    actual = _sha256_file(path)
+    if actual != expected_hash:
+        raise RuntimeError(f"Model SHA-256 mismatch for {os.path.basename(path)}: got {actual[:12]}, expected {expected_hash[:12]}")
 
 
 def model_file(name):
-    file, url = MODELS[name]
+    file, url, expected_hash = MODELS[name]
     path = os.path.join(MODELS_DIR, file)
-    if not os.path.exists(path):
-        os.makedirs(MODELS_DIR, exist_ok=True)
-        urllib.request.urlretrieve(url, path + ".part")
-        os.rename(path + ".part", path)
+    if os.path.exists(path):
+        try:
+            _verify_model_file(path, expected_hash)
+            return path
+        except Exception:
+            # Remove truncated or corrupted cache file and re-download cleanly.
+            try:
+                os.remove(path)
+            except OSError:
+                pass
+    os.makedirs(MODELS_DIR, exist_ok=True)
+    tmp = f"{path}.part.{os.getpid()}"
+    try:
+        req = urllib.request.Request(url, headers={"User-Agent": "imagefix-worker/1.0"})
+        with urllib.request.urlopen(req, timeout=DOWNLOAD_TIMEOUT_SEC) as resp:
+            content_len = resp.headers.get("Content-Length")
+            expected_len = int(content_len) if content_len and content_len.isdigit() else None
+            hasher = hashlib.sha256()
+            written = 0
+            with open(tmp, "wb") as out_f:
+                while True:
+                    chunk = resp.read(1 << 20)
+                    if not chunk:
+                        break
+                    out_f.write(chunk)
+                    hasher.update(chunk)
+                    written += len(chunk)
+                out_f.flush()
+                os.fsync(out_f.fileno())
+        if expected_len is not None and written != expected_len:
+            raise RuntimeError(f"Incomplete download for {file}: {written}/{expected_len} bytes")
+        if written < MIN_MODEL_BYTES:
+            raise RuntimeError(f"Downloaded {file} too small ({written} bytes)")
+        if os.environ.get("IMAGEFIX_SKIP_HASH") != "1" and expected_hash:
+            actual = hasher.hexdigest()
+            if actual != expected_hash:
+                raise RuntimeError(f"SHA-256 mismatch for {file}: got {actual[:12]}, expected {expected_hash[:12]}")
+        os.replace(tmp, path)
+    except Exception:
+        try:
+            if os.path.exists(tmp):
+                os.remove(tmp)
+        except OSError:
+            pass
+        raise
     return path
 
 
 def model(name):
+    if name in _LOADED:
+        return _LOADED[name]
     if name == "lama":
         # The released big-lama.pt is TorchScript; it runs on the CPU (a few seconds a picture).
-        return torch.jit.load(model_file(name), map_location="cpu").eval()
-    return ModelLoader().load_from_file(model_file(name)).to(DEVICE).eval()
+        net = torch.jit.load(model_file(name), map_location="cpu").eval()
+    else:
+        net = ModelLoader().load_from_file(model_file(name)).to(DEVICE).eval()
+    _LOADED[name] = net
+    return net
+
+
+def empty_device_cache():
+    if DEVICE == "mps" and hasattr(torch, "mps"):
+        torch.mps.empty_cache()
 
 
 def to_tensor(img):
@@ -155,26 +244,98 @@ def inpaint(src, out, boxes):
     return {"ok": True, "size": [w, h]}
 
 
-def upscale(src, out, min_width, net=None):
-    img = Image.open(src).convert("RGB")
-    if img.width >= min_width:
-        img.save(out)
-        return {"ok": True, "size": list(img.size), "upscaled": False}
+def _upscale_tiled(net, img):
+    w, h = img.size
+    if w <= TILE_SIZE and h <= TILE_SIZE:
+        with torch.no_grad():
+            return to_image(net(to_tensor(img)))
+    scale = getattr(net, "scale", 2)
+    out_img = Image.new("RGB", (w * scale, h * scale))
     with torch.no_grad():
-        big = to_image((net or model("esrgan"))(to_tensor(img)))
+        for y in range(0, h, TILE_SIZE):
+            y1 = min(y + TILE_SIZE, h)
+            py0 = max(0, y - TILE_PAD)
+            py1 = min(h, y1 + TILE_PAD)
+            for x in range(0, w, TILE_SIZE):
+                x1 = min(x + TILE_SIZE, w)
+                px0 = max(0, x - TILE_PAD)
+                px1 = min(w, x1 + TILE_PAD)
+                tile = img.crop((px0, py0, px1, py1))
+                up_tile = to_image(net(to_tensor(tile)))
+                cx0 = (x - px0) * scale
+                cy0 = (y - py0) * scale
+                cx1 = (x1 - px0) * scale
+                cy1 = (y1 - py0) * scale
+                out_img.paste(up_tile.crop((cx0, cy0, cx1, cy1)), (x * scale, y * scale))
+    return out_img
+
+
+def upscale(src, out, min_width, net=None):
+    with Image.open(src) as opened:
+        w, h = opened.size
+        if w >= min_width:
+            if os.path.abspath(src) != os.path.abspath(out):
+                shutil.copy2(src, out)
+            return {"ok": True, "size": [w, h], "upscaled": False}
+        img = opened.convert("RGB")
+    big = _upscale_tiled(net or model("esrgan"), img)
     big.save(out)
+    empty_device_cache()
     return {"ok": True, "size": list(big.size), "upscaled": True}
 
 
 def upscale_batch(pairs, min_width):
-    # One model load for every picture of a video.
-    net = model("esrgan")
-    done = [upscale(src, out, min_width, net) for src, out in pairs]
-    return {"ok": True, "upscaled": sum(1 for d in done if d["upscaled"])}
+    # Skip loading Real-ESRGAN completely if every image is already wide enough.
+    net = None
+    upscaled = 0
+    for src, out in pairs:
+        with Image.open(src) as opened:
+            w, h = opened.size
+            if w >= min_width:
+                if os.path.abspath(src) != os.path.abspath(out):
+                    shutil.copy2(src, out)
+                continue
+            img = opened.convert("RGB")
+        if net is None:
+            net = model("esrgan")
+        big = _upscale_tiled(net, img)
+        big.save(out)
+        empty_device_cache()
+        upscaled += 1
+    return {"ok": True, "upscaled": upscaled}
+
+
+def dispatch(req):
+    cmd = req.get("cmd")
+    if cmd == "inpaint":
+        return inpaint(req["src"], req["out"], req["boxes"])
+    if cmd == "upscale":
+        return upscale(req["src"], req["out"], int(req["min_width"]))
+    if cmd in ("upscale_batch", "upscale-batch"):
+        return upscale_batch(req["pairs"], int(req["min_width"]))
+    if cmd == "ping":
+        return {"ok": True}
+    raise ValueError(f"unknown command {cmd}")
+
+
+def serve():
+    for raw in sys.stdin:
+        line = raw.strip()
+        if not line:
+            continue
+        try:
+            res = dispatch(json.loads(line))
+        except Exception as e:
+            res = {"ok": False, "error": (str(e) or type(e).__name__)[:500]}
+        sys.stdout.write(json.dumps(res) + "\n")
+        sys.stdout.flush()
 
 
 if __name__ == "__main__":
     cmd = sys.argv[1]
+    if cmd == "serve":
+        serve()
+        sys.exit(0)
     try:
         if cmd == "inpaint":
             res = inpaint(sys.argv[2], sys.argv[3], json.loads(sys.argv[4]))

@@ -1,8 +1,10 @@
 import { spawn, type ChildProcess } from "node:child_process";
-import { mkdir, mkdtemp, readFile, readdir, rm, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, readdir, rename, rm, stat, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { HttpStatusError, withRetry } from "../../agents/retry.js";
+import { UserError } from "../../orchestrator/scheduler.js";
+import { childEnv, safeVoiceName } from "./env.js";
 import { encodeWav, parseWav } from "./media.js";
 import type { VideoFormat } from "./types.js";
 
@@ -22,7 +24,7 @@ export type VoiceLang = "vi" | "en";
 export interface TtsProvider {
   readonly kind: "vieneu" | "mock" | "english";
   /** Synthesises one line to a WAV file (LINEAR16). */
-  synthesize(text: string, voice: string, outPath: string, opts?: { temperature?: number }): Promise<void>;
+  synthesize(text: string, voice: string, outPath: string, opts?: { temperature?: number; signal?: AbortSignal }): Promise<void>;
   voices(): Promise<Voice[]>;
   /** Registers a cloned voice from a 3–8 s reference clip, for the language it will read. */
   addVoice?(name: string, clip: Buffer, ext: string, lang?: VoiceLang): Promise<void>;
@@ -49,17 +51,21 @@ export interface TtsProvider {
  */
 /** An uploaded recording decoded to 16-bit WAV (phone recordings are m4a, which VieNeu's reader, libsndfile, cannot open). */
 async function toWav(clip: Buffer, ext: string, ffmpeg: string): Promise<Buffer> {
+  const safeExt = ext.toLowerCase().replace(/[^a-z0-9]/g, "") || "bin";
   const dir = await mkdtemp(path.join(os.tmpdir(), "voice-clip-"));
   try {
-    const src = path.join(dir, `in.${ext}`);
+    const src = path.join(dir, `in.${safeExt}`);
     const out = path.join(dir, "out.wav");
     await writeFile(src, clip);
     await new Promise<void>((resolve, reject) => {
-      const p = spawn(ffmpeg, ["-v", "error", "-y", "-i", src, "-vn", "-c:a", "pcm_s16le", out], { stdio: ["ignore", "ignore", "pipe"] });
+      const p = spawn(ffmpeg, ["-v", "error", "-y", "-i", src, "-vn", "-c:a", "pcm_s16le", out], {
+        stdio: ["ignore", "ignore", "pipe"],
+        env: childEnv(),
+      });
       let err = "";
       p.stderr.on("data", (d) => (err += d));
       p.on("error", (e) => reject(new Error(`Đổi file ghi âm sang WAV cần ffmpeg (${e.message}) — cài: brew install ffmpeg.`)));
-      p.on("close", (code) => (code === 0 ? resolve() : reject(new Error(`Không đọc được file ghi âm .${ext}: ${err.trim().slice(0, 200) || "ffmpeg lỗi"}`))));
+      p.on("close", (code) => (code === 0 ? resolve() : reject(new Error(`Không đọc được file ghi âm .${safeExt}: ${err.trim().slice(0, 200) || "ffmpeg lỗi"}`))));
     });
     return await readFile(out);
   } finally {
@@ -67,8 +73,76 @@ async function toWav(clip: Buffer, ext: string, ffmpeg: string): Promise<Buffer>
   }
 }
 
+/** Verifies that a buffer is a well-formed 16-bit PCM RIFF/WAVE file with non-empty audio data. */
+function isPcm16Wav(buf: Buffer): boolean {
+  try {
+    if (buf.length < 44 || buf.toString("ascii", 0, 4) !== "RIFF" || buf.toString("ascii", 8, 12) !== "WAVE") return false;
+    let off = 12;
+    let pcm16 = false;
+    while (off + 8 <= buf.length) {
+      const id = buf.toString("ascii", off, off + 4);
+      const size = buf.readUInt32LE(off + 4);
+      const body = off + 8;
+      if (id === "fmt " && size >= 16 && body + 16 <= buf.length) {
+        const audioFormat = buf.readUInt16LE(body);
+        const channels = buf.readUInt16LE(body + 2);
+        const sampleRate = buf.readUInt32LE(body + 4);
+        const bits = buf.readUInt16LE(body + 14);
+        pcm16 = audioFormat === 1 && channels >= 1 && channels <= 8 && sampleRate >= 8000 && sampleRate <= 192000 && bits === 16;
+      }
+      off = body + size + (size % 2);
+    }
+    if (!pcm16) return false;
+    return parseWav(buf).data.length > 0;
+  } catch {
+    return false;
+  }
+}
+
+function killGroup(c: ChildProcess, sig: NodeJS.Signals): void {
+  if (c.pid) {
+    try {
+      process.kill(-c.pid, sig);
+      return;
+    } catch {
+      // Process group already exited or child is not a group leader; fall back to direct kill.
+    }
+  }
+  try {
+    c.kill(sig);
+  } catch {
+    // Already exited.
+  }
+}
+
+function terminateChild(c: ChildProcess, graceMs = 5000): Promise<void> {
+  if (c.exitCode !== null || c.signalCode !== null) return Promise.resolve();
+  return new Promise<void>((resolve) => {
+    let settled = false;
+    const done = () => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(escalate);
+      clearTimeout(giveUp);
+      resolve();
+    };
+    c.once("exit", done);
+    killGroup(c, "SIGTERM");
+    const escalate = setTimeout(() => {
+      killGroup(c, "SIGKILL");
+    }, graceMs);
+    escalate.unref();
+    const giveUp = setTimeout(done, graceMs + 5000);
+    giveUp.unref();
+  });
+}
+
+const withTimeout = (ms: number, signal?: AbortSignal) =>
+  signal ? AbortSignal.any([signal, AbortSignal.timeout(ms)]) : AbortSignal.timeout(ms);
+
 export function createVieneuTts(opts: { baseUrl?: string; dir?: string; voicesDir: string; apiKey?: string; startTimeoutSec?: number; idleSec?: number; ffmpeg?: string }): TtsProvider {
   const base = (opts.baseUrl ?? "http://127.0.0.1:8765").replace(/\/$/, "");
+  const voicesRoot = path.resolve(opts.voicesDir);
   const auth: Record<string, string> = opts.apiKey ? { Authorization: `Bearer ${opts.apiKey}` } : {};
   let child: ChildProcess | null = null;
   let starting: Promise<void> | null = null;
@@ -77,6 +151,7 @@ export function createVieneuTts(opts: { baseUrl?: string; dir?: string; voicesDi
   const removed = new Set<string>();
 
   const healthy = () => fetch(`${base}/health`, { signal: AbortSignal.timeout(2000) }).then((r) => r.ok, () => false);
+  const contained = (p: string) => path.resolve(p).startsWith(voicesRoot + path.sep);
 
   // The server this provider started is stopped after a while unused (it held 1.4 GB for hours between videos).
   const idleMs = (opts.idleSec ?? 600) * 1000;
@@ -87,11 +162,7 @@ export function createVieneuTts(opts: { baseUrl?: string; dir?: string; voicesDi
   function stopIdle(): void {
     const c = child;
     if (busy || !c) return;
-    stopping = new Promise<void>((resolve) => {
-      const giveUp = setTimeout(resolve, 20_000);
-      c.once("exit", () => (clearTimeout(giveUp), resolve()));
-      c.kill("SIGTERM");
-    }).finally(() => (stopping = null));
+    stopping = terminateChild(c, 5000).finally(() => (stopping = null));
   }
 
   /** Runs one request against the server; the idle clock starts when the last one ends. */
@@ -116,48 +187,63 @@ export function createVieneuTts(opts: { baseUrl?: string; dir?: string; voicesDi
     if (!opts.dir) throw new Error(`VieNeu-TTS không chạy ở ${base}. Bật nó: cd <thư mục VieNeu-TTS> && PORT=${new URL(base).port} uv run python -m apps.openai_speech — hoặc đặt VIENEU_DIR để dashboard tự bật.`);
     starting ??= (async () => {
       const url = new URL(base);
-      child = spawn("uv", ["run", "python", "-m", "apps.openai_speech"], {
+      let spawnErr: Error | null = null;
+      const spawned = spawn("uv", ["run", "python", "-m", "apps.openai_speech"], {
         cwd: opts.dir,
-        env: { ...process.env, HOST: url.hostname, PORT: url.port || "8765", VIENEU_BACKEND: process.env.VIENEU_BACKEND ?? "onnx" },
+        env: childEnv({ HOST: url.hostname, PORT: url.port || "8765", VIENEU_BACKEND: process.env.VIENEU_BACKEND ?? "onnx" }),
         stdio: "ignore",
+        detached: true,
       });
-      child.on("exit", () => {
-        child = null;
+      child = spawned;
+      spawned.on("error", (e) => {
+        spawnErr = new Error(`Không chạy được uv để bật VieNeu-TTS (${e.message}) — cài: brew install uv.`);
+        if (child === spawned) child = null;
+      });
+      spawned.on("exit", () => {
+        if (child === spawned) child = null;
         enrolled.clear();
       });
       const until = Date.now() + (opts.startTimeoutSec ?? 300) * 1000;
       while (Date.now() < until) {
+        if (spawnErr) throw spawnErr;
         if (await healthy()) return;
+        if (spawnErr) throw spawnErr;
         if (!child) throw new Error("VieNeu-TTS thoát ngay khi khởi động — chạy tay lệnh trong thư mục VieNeu-TTS để xem lỗi.");
         await new Promise((r) => setTimeout(r, 2000));
       }
+      await terminateChild(spawned, 3000);
+      if (child === spawned) child = null;
       throw new Error("VieNeu-TTS không sẵn sàng sau thời gian chờ.");
     })().finally(() => (starting = null));
     await starting;
   }
 
   const clipFor = async (name: string) => {
+    const clean = safeVoiceName(name);
+    if (!clean) return undefined;
     for (const ext of ["wav", "mp3", "m4a", "flac", "ogg"]) {
-      const p = path.join(opts.voicesDir, `${name}.${ext}`);
-      if (await readFile(p).then(() => true, () => false)) return p;
+      const p = path.join(voicesRoot, `${clean}.${ext}`);
+      if (!contained(p)) continue;
+      if (await stat(p).then((s) => s.isFile(), () => false)) return p;
     }
     return undefined;
   };
 
-  async function enroll(name: string, clip: Buffer, ext: string): Promise<void> {
+  async function enroll(name: string, clip: Buffer, ext: string, signal?: AbortSignal): Promise<void> {
     const form = new FormData();
     form.set("name", name);
     form.set("file", new Blob([new Uint8Array(clip)]), `clip.${ext}`);
-    const res = await fetch(`${base}/v1/voices`, { method: "POST", headers: auth, body: form });
+    const res = await fetch(`${base}/v1/voices`, { method: "POST", headers: auth, body: form, signal: withTimeout(30_000, signal) });
     if (!res.ok) throw new Error(`VieNeu không nhận được giọng mẫu (${res.status}): ${(await res.text()).slice(0, 300)}`);
     enrolled.add(name);
   }
 
-  async function speak(text: string, voice: string, temperature?: number): Promise<Response> {
+  async function speak(text: string, voice: string, temperature?: number, signal?: AbortSignal): Promise<Response> {
     return fetch(`${base}/v1/audio/speech`, {
       method: "POST",
       headers: { "Content-Type": "application/json", ...auth },
       body: JSON.stringify({ input: text, voice: voice || undefined, response_format: "wav", sample_rate: 48000, ...(temperature !== undefined ? { temperature } : {}) }),
+      signal: withTimeout(120_000, signal),
     });
   }
 
@@ -165,16 +251,16 @@ export function createVieneuTts(opts: { baseUrl?: string; dir?: string; voicesDi
     kind: "vieneu",
     synthesize: (text, voice, outPath, sopts) => use(async () => {
       const clip = voice ? await clipFor(voice) : undefined;
-      if (clip && !enrolled.has(voice)) await enroll(voice, await readFile(clip), path.extname(clip).slice(1));
+      if (clip && !enrolled.has(voice)) await enroll(voice, await readFile(clip), path.extname(clip).slice(1), sopts?.signal);
       let res = await withRetry(async () => {
-        const r = await speak(text, voice, sopts?.temperature);
+        const r = await speak(text, voice, sopts?.temperature, sopts?.signal);
         if (r.status === 429) throw new HttpStatusError(429, "VieNeu đang bận");
         return r;
       });
       if (res.status === 400 && clip) {
         // The server restarted since we enrolled: enroll again, once.
-        await enroll(voice, await readFile(clip), path.extname(clip).slice(1));
-        res = await speak(text, voice, sopts?.temperature);
+        await enroll(voice, await readFile(clip), path.extname(clip).slice(1), sopts?.signal);
+        res = await speak(text, voice, sopts?.temperature, sopts?.signal);
       }
       if (!res.ok) throw new Error(`VieNeu lỗi ${res.status}: ${(await res.text()).slice(0, 300)}`);
       // The streamed WAV header claims an unknown length; rewrite it with the real one.
@@ -184,10 +270,14 @@ export function createVieneuTts(opts: { baseUrl?: string; dir?: string; voicesDi
       await writeFile(outPath, encodeWav(pcm));
     }),
     voices: () => use(async () => {
-      const res = await fetch(`${base}/v1/voices`, { headers: auth });
+      const res = await fetch(`${base}/v1/voices`, { headers: auth, signal: withTimeout(30_000) });
       if (!res.ok) throw new Error(`VieNeu voices lỗi ${res.status}`);
       const body = (await res.json()) as { data?: { id: string; gender?: string; description?: string }[] };
-      const own = new Set((await readdir(opts.voicesDir).catch(() => [] as string[])).filter((f) => /\.(wav|mp3|m4a|flac|ogg)$/.test(f)).map((f) => f.replace(/\.\w+$/, "")));
+      const own = new Set(
+        (await readdir(voicesRoot).catch(() => [] as string[]))
+          .filter((f) => !f.startsWith(".") && !f.endsWith(".part.wav") && /\.(wav|mp3|m4a|flac|ogg)$/.test(f))
+          .map((f) => f.replace(/\.\w+$/, "")),
+      );
       // An enrolled clone is listed by the server too; it is still a clone.
       const preset = (body.data ?? [])
         .filter((v) => !own.has(v.id) && !removed.has(v.id))
@@ -195,25 +285,40 @@ export function createVieneuTts(opts: { baseUrl?: string; dir?: string; voicesDi
       return [...[...own].map((name) => ({ name, gender: "", label: "Giọng nhái" })), ...preset];
     }),
     addVoice: async (name, clip, ext) => {
-      const wav = ext === "wav" ? clip : await toWav(clip, ext, opts.ffmpeg ?? "ffmpeg");
+      const clean = safeVoiceName(name);
+      if (!clean) throw new UserError(`Tên giọng "${name}" không hợp lệ.`);
+      const cleanExt = ext.toLowerCase().replace(/[^a-z0-9]/g, "") || "wav";
+      const wav = cleanExt === "wav" && isPcm16Wav(clip) ? clip : await toWav(clip, cleanExt, opts.ffmpeg ?? "ffmpeg");
       await use(async () => {
-        await enroll(name, wav, "wav");
-        await mkdir(opts.voicesDir, { recursive: true });
-        await writeFile(path.join(opts.voicesDir, `${name}.wav`), wav);
-        removed.delete(name);
+        await enroll(clean, wav, "wav");
+        await mkdir(voicesRoot, { recursive: true });
+        const dest = path.join(voicesRoot, `${clean}.wav`);
+        if (!contained(dest)) throw new UserError(`Tên giọng "${name}" không hợp lệ.`);
+        const part = `${dest}.part.wav`;
+        try {
+          await writeFile(part, wav);
+          await rename(part, dest);
+        } finally {
+          await rm(part, { force: true }).catch(() => {});
+        }
+        removed.delete(clean);
       });
     },
     async removeVoice(name) {
-      const clip = await clipFor(name);
-      if (!clip) throw new Error(`"${name}" không phải giọng nhái.`);
+      const clean = safeVoiceName(name);
+      if (!clean) throw new UserError(`Tên giọng "${name}" không hợp lệ.`);
+      const clip = await clipFor(clean);
+      if (!clip || !contained(clip)) throw new UserError(`"${name}" không phải giọng nhái.`);
       await rm(clip, { force: true });
-      enrolled.delete(name);
-      removed.add(name);
+      enrolled.delete(clean);
+      removed.add(clean);
     },
     clipPath: clipFor,
     close() {
       clearTimeout(idleTimer);
-      child?.kill("SIGTERM");
+      const c = child;
+      if (!c) return;
+      void terminateChild(c, 3000);
     },
   };
 }

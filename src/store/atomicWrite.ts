@@ -1,3 +1,4 @@
+import { randomBytes } from "node:crypto";
 import { rename, unlink, writeFile } from "node:fs/promises";
 
 /**
@@ -9,7 +10,8 @@ import { rename, unlink, writeFile } from "node:fs/promises";
  * fails JSON.parse.
  */
 export async function writeFileAtomic(targetPath: string, content: string): Promise<void> {
-  const tmpPath = `${targetPath}.tmp-${process.pid}-${Date.now()}`;
+  const rand = randomBytes(4).toString("hex");
+  const tmpPath = `${targetPath}.tmp-${process.pid}-${Date.now()}-${rand}`;
   await writeFile(tmpPath, content, "utf8");
   try {
     await rename(tmpPath, targetPath);

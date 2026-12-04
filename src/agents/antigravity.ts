@@ -38,11 +38,18 @@ const RENEW_MARGIN_MS = 10 * 60_000;
 /** The latest token expiry agy's log tells of (the one loaded, or the new one after a renewal), in ms. */
 export function tokenExpiry(log: string): number | undefined {
   let latest: number | undefined;
-  for (const m of log.matchAll(/expiry=(\d{4}-\d\d-\d\d) (\d\d:\d\d:\d\d)(?:\.\d+)? ([+-]\d\d)(\d\d)/g)) {
-    const t = Date.parse(`${m[1]}T${m[2]}${m[3]}:${m[4]}`);
+  for (const m of log.matchAll(/expiry=(\d{4}-\d\d-\d\d)[ T](\d\d:\d\d:\d\d)(?:\.\d+)?\s*(Z|UTC|([+-]\d\d):?(\d\d))/g)) {
+    const tz = m[3] === "Z" || m[3] === "UTC" ? "Z" : `${m[4]}:${m[5]}`;
+    const t = Date.parse(`${m[1]}T${m[2]}${tz}`);
     if (Number.isFinite(t) && (latest === undefined || t > latest)) latest = t;
   }
   return latest;
+}
+
+function abortError(): Error {
+  const err = new Error("stopped by the CEO");
+  err.name = "AbortError";
+  return err;
 }
 
 interface PrintResult {
@@ -103,17 +110,32 @@ export function createAntigravityRunner(opts: {
   const sessionsFile = path.join(opts.workDir, "sessions.json");
 
   let running = 0;
-  const waiting: (() => void)[] = [];
-  const acquire = () =>
-    new Promise<void>((resolve) => {
+  const waiting: { resolve: () => void }[] = [];
+  const acquire = (signal?: AbortSignal) =>
+    new Promise<void>((resolve, reject) => {
+      if (signal?.aborted) return reject(abortError());
       if (running < opts.concurrency) {
         running++;
         resolve();
-      } else waiting.push(resolve);
+        return;
+      }
+      const onAbort = () => {
+        const idx = waiting.indexOf(entry);
+        if (idx !== -1) waiting.splice(idx, 1);
+        reject(abortError());
+      };
+      const entry = {
+        resolve: () => {
+          signal?.removeEventListener("abort", onAbort);
+          resolve();
+        },
+      };
+      waiting.push(entry);
+      signal?.addEventListener("abort", onAbort, { once: true });
     });
   const release = () => {
     const next = waiting.shift();
-    if (next) next();
+    if (next) next.resolve();
     else running--;
   };
 
@@ -126,8 +148,24 @@ export function createAntigravityRunner(opts: {
   };
 
   let sessions: Record<string, SessionState> | undefined;
-  const load = async () => (sessions ??= JSON.parse(await readFile(sessionsFile, "utf8").catch(() => "{}")) as Record<string, SessionState>);
-  const save = () => writeFileAtomic(sessionsFile, JSON.stringify(sessions ?? {}, null, 2));
+  let loadPromise: Promise<Record<string, SessionState>> | undefined;
+  const load = async () => {
+    if (sessions) return sessions;
+    loadPromise ??= readFile(sessionsFile, "utf8")
+      .then((raw) => (sessions = JSON.parse(raw) as Record<string, SessionState>))
+      .catch(() => (sessions = {}));
+    return loadPromise;
+  };
+  let saveChain: Promise<unknown> = Promise.resolve();
+  const save = () => {
+    const next = saveChain.then(() =>
+      mkdir(opts.workDir, { recursive: true }).then(() =>
+        writeFileAtomic(sessionsFile, JSON.stringify(sessions ?? {}, null, 2)),
+      ),
+    );
+    saveChain = next.catch(() => undefined);
+    return next;
+  };
 
   /**
    * Several agy processes that start while the token is about to expire each
@@ -153,13 +191,31 @@ export function createAntigravityRunner(opts: {
     const onAbort = () => stop.abort();
     signal?.addEventListener("abort", onAbort, { once: true });
     let signedOut = false;
-    const watch = (chunk: string) => {
-      if (!SIGNED_OUT.test(chunk)) return;
-      signedOut = true;
-      stop.abort();
+    const makeWatch = () => {
+      let tail = "";
+      let midLine = false;
+      return (chunk: string) => {
+        if (signedOut) return;
+        tail += chunk;
+        if (tail.length > 4096) {
+          const nl = tail.indexOf("\n", tail.length - 4096);
+          if (nl !== -1) {
+            tail = tail.slice(nl + 1);
+            midLine = false;
+          } else {
+            tail = tail.slice(-512);
+            midLine = true;
+          }
+        }
+        const check = midLine ? (tail.includes("\n") ? tail.slice(tail.indexOf("\n") + 1) : "") : tail;
+        if (check && SIGNED_OUT.test(check)) {
+          signedOut = true;
+          stop.abort();
+        }
+      };
     };
     try {
-      const proc = await runCli(opts.bin, args, "", cwd, timeoutSec * 1000, watch, stop.signal, "agy", " — set ANTIGRAVITY_CLI to the absolute path of agy", watch);
+      const proc = await runCli(opts.bin, args, "", cwd, timeoutSec * 1000, makeWatch(), stop.signal, "agy", " — set ANTIGRAVITY_CLI to the absolute path of agy", makeWatch());
       if (SIGNED_OUT.test(proc.stdout) || SIGNED_OUT.test(proc.stderr)) signedOut = true;
       if (!signedOut) return proc;
     } catch (err) {
@@ -174,17 +230,41 @@ export function createAntigravityRunner(opts: {
 
   /** `logFile`: where this process writes its log, when it has one to learn the expiry from. */
   async function run(args: string[], timeoutSec: number, signal?: AbortSignal, cwd = opts.workDir, logFile?: string) {
-    if (signal?.aborted) return spawnAgy(args, timeoutSec, signal, cwd);
+    if (signal?.aborted) throw abortError();
     if (Date.now() - signedOutAt < SIGNED_OUT_HOLD_MS) throw new AntigravitySignedOut();
     if (settled()) return spawnAgy(args, timeoutSec, signal, cwd);
     let free!: () => void;
     const before = line;
     line = new Promise<void>((r) => (free = r));
-    await before;
+    let beforeDone = false;
     try {
+      if (signal) {
+        await new Promise<void>((resolve, reject) => {
+          if (signal.aborted) return reject(abortError());
+          const onAbort = () => reject(abortError());
+          signal.addEventListener("abort", onAbort, { once: true });
+          before.then(
+            () => {
+              signal.removeEventListener("abort", onAbort);
+              beforeDone = true;
+              resolve();
+            },
+            (err) => {
+              signal.removeEventListener("abort", onAbort);
+              beforeDone = true;
+              reject(err);
+            },
+          );
+        });
+      } else {
+        await before;
+        beforeDone = true;
+      }
       if (Date.now() - signedOutAt < SIGNED_OUT_HOLD_MS) throw new AntigravitySignedOut();
-      if (settled()) free();
-      if (settled() || !logFile) return await spawnAgy(args, timeoutSec, signal, cwd);
+      if (settled() || !logFile) {
+        free();
+        return await spawnAgy(args, timeoutSec, signal, cwd);
+      }
       const proc = spawnAgy(args, timeoutSec, signal, cwd);
       // The token is loaded (and renewed) in the first second or two; the rest of a long turn need not hold the others.
       let done = false;
@@ -192,13 +272,14 @@ export function createAntigravityRunner(opts: {
       while (!done && !((await learn(logFile)) && settled())) await Promise.race([ended, new Promise((r) => setTimeout(r, 250))]);
       free();
       const res = await proc;
-      if (!(await learn(logFile)) && expiry === undefined && !blind) {
+      if (res.code === 0 && !(await learn(logFile)) && expiry === undefined && !blind) {
         blind = true;
         log("Antigravity: agy's log no longer tells the token expiry; calls are not lined up around a renewal.");
       }
       return res;
     } finally {
-      free();
+      if (beforeDone) free();
+      else void before.finally(() => free());
     }
   }
   const clean = (conversationId: string) => run(["conversations", "clean", "-y", conversationId], 30).catch(() => undefined);
@@ -240,12 +321,26 @@ export function createAntigravityRunner(opts: {
   }
 
   async function oneShot(prompt: string, signal?: AbortSignal, extra: AskExtra = {}) {
+    if (signal?.aborted) throw abortError();
     // Files get a folder of their own: the agent opens them there (measured: it reads an image in its folder without approval).
     const cwd = extra.files?.length ? path.join(opts.workDir, `files-${randomUUID()}`) : opts.workDir;
     try {
       if (extra.files?.length) {
         await mkdir(cwd, { recursive: true });
-        for (const f of extra.files) await copyFile(f, path.join(cwd, path.basename(f)));
+        const seen = new Set<string>();
+        for (let i = 0; i < extra.files.length; i++) {
+          if (signal?.aborted) throw abortError();
+          const f = extra.files[i];
+          const base = path.basename(f);
+          let destName = base;
+          if (seen.has(destName)) {
+            let n = i;
+            while (seen.has(`${n}-${base}`)) n++;
+            destName = `${n}-${base}`;
+          }
+          seen.add(destName);
+          await copyFile(f, path.join(cwd, destName));
+        }
       }
       const r = await call(prompt, undefined, signal, false, extra.model ?? opts.model, cwd);
       if (r.conversation_id) await clean(r.conversation_id);
@@ -311,7 +406,7 @@ export function createAntigravityRunner(opts: {
     model: opts.model,
     async ask(prompt, signal, session, extra) {
       if (!session || extra?.model || extra?.files?.length) {
-        await acquire();
+        await acquire(signal);
         try {
           return await oneShot(prompt, signal, extra);
         } finally {
@@ -319,7 +414,7 @@ export function createAntigravityRunner(opts: {
         }
       }
       return serial(session, async () => {
-        await acquire();
+        await acquire(signal);
         try {
           await pruneIdle(session);
           return await inSession(session, prompt, signal);

@@ -50,19 +50,38 @@ export function webModeOf(model: string): { mode: string; family: string; level:
 export function createGeminiWebImages(opts: { chrome: string; profileDir: string; model: string; timeoutSec: number; headless?: boolean }): GeminiWebImages {
   const want = webModeOf(opts.model);
   let ctx: Promise<BrowserContext> | undefined;
+  let closing: Promise<void> | undefined;
   let queue: Promise<unknown> = Promise.resolve();
   let pending = 0;
   let idle: ReturnType<typeof setTimeout> | undefined;
 
   async function close() {
     clearTimeout(idle);
-    const c = ctx;
-    ctx = undefined;
-    await (await c?.catch(() => undefined))?.close().catch(() => undefined);
+    if (closing) {
+      await closing;
+      if (!ctx) return;
+    }
+    const target = ctx;
+    if (!target) return;
+    let runClose: Promise<void> | undefined;
+    runClose = (async () => {
+      const c = await target.catch(() => undefined);
+      try {
+        await c?.close().catch(() => undefined);
+      } finally {
+        if (ctx === target) ctx = undefined;
+        if (closing === runClose) closing = undefined;
+      }
+    })();
+    closing = runClose;
+    await runClose;
   }
 
-  const browser = () =>
-    (ctx ??= (async () => {
+  const browser = async (): Promise<BrowserContext> => {
+    // Wait for any in-flight close to release Chrome's profile lock before relaunching.
+    if (closing) await closing;
+    if (ctx) return ctx;
+    const created = (async () => {
       const { chromium } = await import("playwright");
       const c = await chromium.launchPersistentContext(opts.profileDir, {
         executablePath: opts.chrome,
@@ -72,12 +91,17 @@ export function createGeminiWebImages(opts: { chrome: string; profileDir: string
         viewport: { width: 1280, height: 900 },
         acceptDownloads: true,
       });
-      c.on("close", () => (ctx = undefined));
+      c.on("close", () => {
+        if (ctx === created) ctx = undefined;
+      });
       return c;
     })().catch((err) => {
-      ctx = undefined;
+      if (ctx === created) ctx = undefined;
       throw new Error(`Không mở được Chrome cho gemini.google.com (${(err as Error).message.split("\n")[0]}). Chrome của profile này có đang mở (npm run gemini-web:login)?`);
-    }));
+    });
+    ctx = created;
+    return created;
+  };
 
   async function selectMode(page: Page) {
     const picker = page.locator("[data-test-id=bard-mode-menu-button]");
@@ -117,6 +141,7 @@ export function createGeminiWebImages(opts: { chrome: string; profileDir: string
   }
 
   async function drawOne(prompt: string, dir: string, baseName: string, refs: string[], signal?: AbortSignal): Promise<string> {
+    if (signal?.aborted) throw new Error("Đã huỷ vẽ ảnh.");
     const c = await browser();
     const page = await c.newPage();
     const onAbort = () => void page.close().catch(() => undefined);
@@ -140,14 +165,26 @@ export function createGeminiWebImages(opts: { chrome: string; profileDir: string
         const upload = await openTool(page, /Tải tệp lên|Upload files?/);
         const [chooser] = await Promise.all([page.waitForEvent("filechooser", { timeout: 15_000 }), upload.click()]);
         await chooser.setFiles(refs);
-        // Uploads finish before the send button takes the prompt; give the previews time to settle.
-        await page.waitForTimeout(3000 + 1500 * refs.length);
+        // Wait for uploaded file previews to settle and upload spinners to clear, with a bounded timeout fallback.
+        const previews = page.locator("uploader-file-preview, [data-test-id='uploaded-file-preview'], .file-preview-container img, button[aria-label*='Xoá tệp'], button[aria-label*='Remove file']");
+        const uploading = page.locator("mat-progress-spinner:visible, [role='progressbar']:visible");
+        const uploadDeadline = Date.now() + Math.max(15_000, 5_000 + 4_000 * refs.length);
+        while (Date.now() < uploadDeadline) {
+          if (signal?.aborted) throw new Error("Đã huỷ vẽ ảnh.");
+          const shown = await previews.count().catch(() => 0);
+          const busy = await uploading.count().catch(() => 0);
+          if (shown >= refs.length && busy === 0) break;
+          await page.waitForTimeout(400);
+        }
+        await page.waitForTimeout(800);
       }
       await (await openTool(page, /^\s*(Tạo hình ảnh|Create image)\s*$/)).click();
       await page.waitForTimeout(700);
       const box = page.locator("[aria-label='Nhập câu lệnh cho Gemini'], [aria-label='Enter a prompt for Gemini']").first();
       await box.click();
       await box.fill(prompt);
+      const sendBtn = page.locator("button.send-button:not([disabled]), button[aria-label='Gửi']:not([disabled]), button[aria-label='Send message']:not([disabled]), button[aria-label='Send']:not([disabled])").first();
+      await sendBtn.waitFor({ state: "visible", timeout: 10_000 }).catch(() => undefined);
       await page.keyboard.press("Enter");
 
       const response = page.locator("model-response").last();

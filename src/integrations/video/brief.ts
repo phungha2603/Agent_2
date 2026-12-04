@@ -1,3 +1,5 @@
+import { lookup } from "node:dns/promises";
+import { isIP } from "node:net";
 import type { Audience, Hook, VideoJob } from "./types.js";
 
 /**
@@ -36,6 +38,134 @@ const MAX_LINKS = 3;
 const MAX_DOC = 6000;
 /** All reference text that goes into one prompt. */
 const MAX_IN_PROMPT = 14_000;
+const MAX_BODY_BYTES = 2 * 1024 * 1024;
+const MAX_REDIRECTS = 5;
+
+function isPrivateIpv4(ip: string): boolean {
+  const parts = ip.split(".");
+  if (parts.length !== 4) return true;
+  const nums = parts.map((p) => Number(p));
+  if (nums.some((n) => !Number.isInteger(n) || n < 0 || n > 255)) return true;
+  const [a, b] = nums;
+  return (
+    a === 0 ||
+    a === 10 ||
+    a === 127 ||
+    (a === 169 && b === 254) ||
+    (a === 172 && b >= 16 && b <= 31) ||
+    (a === 192 && b === 168) ||
+    (a === 100 && b >= 64 && b <= 127) ||
+    a >= 224
+  );
+}
+
+function parseIpv6(raw: string): number[] | null {
+  const addr = raw.toLowerCase().replace(/^\[|\]$/g, "").split("%")[0];
+  const halves = addr.split("::");
+  if (halves.length > 2) return null;
+
+  const parseSide = (side: string, allowIpv4Tail: boolean): number[] | null => {
+    if (!side) return [];
+    const tokens = side.split(":");
+    const out: number[] = [];
+    for (let i = 0; i < tokens.length; i++) {
+      const tok = tokens[i];
+      if (allowIpv4Tail && i === tokens.length - 1 && tok.includes(".")) {
+        if (isIP(tok) !== 4) return null;
+        const [a, b, c, d] = tok.split(".").map(Number);
+        out.push((a << 8) | b, (c << 8) | d);
+      } else {
+        if (!/^[0-9a-f]{1,4}$/.test(tok)) return null;
+        out.push(Number.parseInt(tok, 16));
+      }
+    }
+    return out;
+  };
+
+  if (halves.length === 1) {
+    const groups = parseSide(halves[0], true);
+    return groups && groups.length === 8 ? groups : null;
+  }
+  const left = parseSide(halves[0], false);
+  const right = parseSide(halves[1], true);
+  if (!left || !right) return null;
+  const fill = 8 - left.length - right.length;
+  if (fill < 1) return null;
+  return [...left, ...new Array<number>(fill).fill(0), ...right];
+}
+
+function isPrivateIpv6(raw: string): boolean {
+  const groups = parseIpv6(raw);
+  if (!groups) return true;
+  if (groups.every((g) => g === 0)) return true; // ::
+  if (groups.slice(0, 7).every((g) => g === 0) && groups[7] === 1) return true; // ::1
+  // IPv4-mapped (::ffff:a.b.c.d) or IPv4-compatible (::a.b.c.d)
+  if (groups.slice(0, 5).every((g) => g === 0) && (groups[5] === 0xffff || groups[5] === 0)) {
+    const ipv4 = `${(groups[6] >> 8) & 0xff}.${groups[6] & 0xff}.${(groups[7] >> 8) & 0xff}.${groups[7] & 0xff}`;
+    if (isPrivateIpv4(ipv4)) return true;
+  }
+  if ((groups[0] & 0xfe00) === 0xfc00) return true; // fc00::/7 (ULA)
+  if ((groups[0] & 0xffc0) === 0xfe80) return true; // fe80::/10 (link-local)
+  if ((groups[0] & 0xffc0) === 0xfec0) return true; // fec0::/10 (site-local)
+  if ((groups[0] & 0xff00) === 0xff00) return true; // ff00::/8 (multicast)
+  return false;
+}
+
+async function assertPublicUrl(rawUrl: string, resolveDns: boolean): Promise<URL> {
+  const parsed = new URL(rawUrl);
+  if (parsed.protocol !== "http:" && parsed.protocol !== "https:") {
+    throw new Error("chỉ hỗ trợ đường dẫn http/https");
+  }
+  const host = parsed.hostname.toLowerCase().replace(/\.+$/, "");
+  const bare = host.startsWith("[") && host.endsWith("]") ? host.slice(1, -1) : host;
+  if (!bare || bare === "localhost" || bare.endsWith(".localhost") || bare.endsWith(".local") || bare.endsWith(".internal")) {
+    throw new Error("không cho phép truy cập địa chỉ nội bộ");
+  }
+  const ipVer = isIP(bare);
+  if (ipVer === 4) {
+    if (isPrivateIpv4(bare)) throw new Error("không cho phép truy cập địa chỉ nội bộ");
+    return parsed;
+  }
+  if (ipVer === 6) {
+    if (isPrivateIpv6(bare)) throw new Error("không cho phép truy cập địa chỉ nội bộ");
+    return parsed;
+  }
+  if (resolveDns) {
+    const records = await lookup(bare, { all: true });
+    if (!records.length) throw new Error("không phân giải được tên miền");
+    for (const rec of records) {
+      if ((rec.family === 4 && isPrivateIpv4(rec.address)) || (rec.family === 6 && isPrivateIpv6(rec.address))) {
+        throw new Error("không cho phép truy cập địa chỉ nội bộ");
+      }
+    }
+  }
+  return parsed;
+}
+
+async function readTextLimited(res: Response, maxBytes: number): Promise<string> {
+  if (!res.body) return (await res.text()).slice(0, maxBytes);
+  const reader = res.body.getReader();
+  const decoder = new TextDecoder("utf-8", { fatal: false });
+  let total = 0;
+  let out = "";
+  try {
+    while (true) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      if (total + value.byteLength >= maxBytes) {
+        out += decoder.decode(value.subarray(0, maxBytes - total), { stream: false });
+        await reader.cancel().catch(() => {});
+        return out;
+      }
+      total += value.byteLength;
+      out += decoder.decode(value, { stream: true });
+    }
+    out += decoder.decode();
+    return out;
+  } finally {
+    reader.releaseLock();
+  }
+}
 
 export function linksIn(text: string): string[] {
   const found = text.match(/https?:\/\/[^\s<>"')\]]+/g) ?? [];
@@ -54,7 +184,14 @@ export function htmlText(html: string): string {
     .replace(/&gt;/g, ">")
     .replace(/&quot;/g, '"')
     .replace(/&#39;|&apos;/g, "'")
-    .replace(/&#(\d+);/g, (_, n) => String.fromCodePoint(Number(n)))
+    .replace(/&#(\d+);/g, (m, n) => {
+      const code = Number(n);
+      return Number.isInteger(code) && code >= 0 && code <= 0x10ffff ? String.fromCodePoint(code) : m;
+    })
+    .replace(/&#x([0-9a-f]+);/gi, (m, h) => {
+      const code = Number.parseInt(h, 16);
+      return Number.isInteger(code) && code >= 0 && code <= 0x10ffff ? String.fromCodePoint(code) : m;
+    })
     .replace(/[ \t]+/g, " ")
     .replace(/\n\s*\n+/g, "\n")
     .trim();
@@ -62,14 +199,30 @@ export function htmlText(html: string): string {
 
 /** Reads each link in the pasted material; a link that fails is listed with its error and the writers are told. */
 export async function fetchSources(text: string, fetchImpl: typeof fetch = fetch): Promise<{ url: string; text?: string; error?: string }[]> {
+  const resolveDns = fetchImpl === fetch;
   return Promise.all(
     linksIn(text).map(async (url) => {
       try {
-        const res = await fetchImpl(url, { signal: AbortSignal.timeout(15_000), headers: { "User-Agent": "Mozilla/5.0 (compatible; AutoVideo/1.0)", Accept: "text/html,text/plain" } });
+        const signal = AbortSignal.timeout(15_000);
+        let currentUrl = url;
+        let res!: Response;
+        for (let hop = 0; ; hop++) {
+          await assertPublicUrl(currentUrl, resolveDns);
+          res = await fetchImpl(currentUrl, {
+            signal,
+            redirect: "manual",
+            headers: { "User-Agent": "Mozilla/5.0 (compatible; AutoVideo/1.0)", Accept: "text/html,text/plain" },
+          });
+          const loc = res.status >= 300 && res.status < 400 ? res.headers.get("location") : null;
+          if (!loc) break;
+          await res.body?.cancel().catch(() => {});
+          if (hop >= MAX_REDIRECTS) return { url, error: "chuyển hướng quá nhiều lần" };
+          currentUrl = new URL(loc, currentUrl).toString();
+        }
         if (!res.ok) return { url, error: `HTTP ${res.status}` };
         const type = res.headers.get("content-type") ?? "";
         if (!/text\/(html|plain)|xhtml/.test(type)) return { url, error: `không đọc được loại ${type || "không rõ"}` };
-        const body = await res.text();
+        const body = await readTextLimited(res, MAX_BODY_BYTES);
         const plain = (type.includes("html") ? htmlText(body) : body.trim()).slice(0, MAX_DOC);
         return plain.length < 200 ? { url, error: "trang gần như không có chữ (có thể cần đăng nhập hoặc chạy JavaScript)" } : { url, text: plain };
       } catch (e) {
