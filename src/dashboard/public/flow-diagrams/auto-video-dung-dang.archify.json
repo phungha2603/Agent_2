@@ -133,7 +133,7 @@
       "col": 0,
       "type": "database",
       "label": "Giọng đọc VieNeu",
-      "sublabel": "giọng riêng từng nhân vật; căn mốc từ theo sóng âm"
+      "sublabel": "giọng riêng; căn mốc từ theo sóng âm"
     },
     {
       "id": "requests",
@@ -156,7 +156,7 @@
       "col": 2,
       "type": "cloud",
       "label": "Vẽ ảnh",
-      "sublabel": "Neon high trên iPhone (một cảnh một lúc); xoá logo 9:16, 16:9, 1:1",
+      "sublabel": "Neon high (iPhone); xoá logo 3 tỉ lệ",
       "sources": [
         {
           "path": "src/integrations/video/service.ts",
@@ -181,7 +181,7 @@
       "col": 2,
       "type": "external",
       "label": "Video dừng, báo CEO",
-      "sublabel": "Muse không vẽ thay; sửa xong bấm Chạy lại"
+      "sublabel": "Muse không vẽ thay; sửa rồi Chạy lại"
     },
     {
       "id": "textFix",
@@ -289,7 +289,7 @@
       "col": 4,
       "type": "database",
       "label": "Dựng Remotion",
-      "sublabel": "giọng + nhạc ACE-Step cân theo LUFS, -14 LUFS; cache bundle",
+      "sublabel": "nhạc cân LUFS, -14 LUFS; cache bundle",
       "sources": [
         {
           "path": "src/integrations/video/service.ts",
@@ -319,7 +319,7 @@
       "col": 5,
       "type": "cloud",
       "label": "Gói đăng (SEO)",
-      "sublabel": "flash-lite: tiêu đề, mô tả, hashtag (bỏ < >, ≤ 5.000 ký tự)",
+      "sublabel": "flash-lite: tiêu đề, mô tả (≤5k)",
       "sources": [
         {
           "path": "src/integrations/video/service.ts",
@@ -334,7 +334,7 @@
       "col": 5,
       "type": "external",
       "label": "Xem video, đăng",
-      "sublabel": "YouTube · Facebook chia mảnh, hẹn giờ kiểm lại; dừng được",
+      "sublabel": "YT · FB tải chia mảnh, hẹn giờ; huỷ được",
       "sources": [
         {
           "path": "src/integrations/video/service.ts",
@@ -354,7 +354,7 @@
       "col": 5,
       "type": "cloud",
       "label": "Gemini xem clip",
-      "sublabel": "Hydrogen qua agy, chạy cạnh Muse; huỷ được khi dừng",
+      "sublabel": "Hydrogen qua agy; huỷ được khi dừng",
       "sources": [
         {
           "path": "src/integrations/video/service.ts",
