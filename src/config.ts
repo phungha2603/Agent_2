@@ -276,6 +276,7 @@ export function buildSchedulerSettings(): SchedulerSettings {
     handoffOn,
     planMaxRounds: Math.max(1, num("PLAN_MAX_REVIEW_ROUNDS", 3)),
     planModel: process.env.CLAUDE_MODEL_PLAN || undefined,
+    planReviewModel: process.env.GEMINI_MODEL_PLAN_REVIEW?.trim() || undefined,
     planLimits: { maxEpics: Math.max(1, num("PLAN_MAX_EPICS", 3)), maxSubtasks: Math.max(1, num("PLAN_MAX_SUBTASKS", 8)) },
   };
 }

@@ -436,6 +436,8 @@ export async function draftAndReviewPlan(
     revisionFeedback?: string;
     previous?: WorkPlan;
     send?: SendOptions;
+    /** Antigravity model for the plan review (GEMINI_MODEL_PLAN_REVIEW); unset = GEMINI_MODEL_STRONG. */
+    reviewModel?: string;
     onRound?: (round: number, phase: "draft" | "review") => void;
     /** Facts about this machine the plan's commands depend on (e.g. installed iOS simulators). */
     environment?: string;
@@ -475,7 +477,7 @@ export async function draftAndReviewPlan(
     let verdict: "approve" | "reject" | undefined;
     let reviewText = "";
     try {
-      const review = await sendReview(agents.gemini, PLAN_REVIEW_PROMPT, { title: goal, ideaBrief: renderPlan(last.plan) }, { ...opts.send, tier: "strong" });
+      const review = await sendReview(agents.gemini, PLAN_REVIEW_PROMPT, { title: goal, ideaBrief: renderPlan(last.plan) }, { ...opts.send, tier: "strong", strongModel: opts.reviewModel });
       verdict = review.verdict;
       reviewText = review.content;
     } catch (err) {

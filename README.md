@@ -103,6 +103,12 @@ in `.env` as you wire each one up, with these keys:
   next key in the pool (so concurrent calls spread across accounts instead
   of piling onto one), and on a 429 it also fails over to the next key
   immediately within that same call (no backoff wait) before giving up.
+  The API keys serve only the light model (`GEMINI_MODEL`: summaries,
+  and reviews that carry images). The strong model (`GEMINI_MODEL_STRONG`,
+  e.g. `gemini-4-neon-medium`) runs through Antigravity (`agy`) on a Google
+  AI Pro account and handles idea briefs, architecture review and the code
+  review of tasks without images; `GEMINI_MODEL_PLAN_REVIEW` (e.g.
+  `gemini-4-neon-high`) sets a higher thinking level for the plan review only.
 - **Claude** — two ways to run it, no code change needed:
   - `CLAUDE_PROVIDER=api` + `ANTHROPIC_API_KEY` — calls `api.anthropic.com`
     directly, billed per token via the Claude Console (separate from any

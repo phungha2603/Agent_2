@@ -65,6 +65,8 @@ export interface SchedulerSettings {
   planMaxRounds: number;
   /** Claude model for drafting plans and rebalance proposals (CLAUDE_MODEL_PLAN); unset = the agent's own. */
   planModel?: string;
+  /** Gemini model (Antigravity) for the plan review; unset = GEMINI_MODEL_STRONG. */
+  planReviewModel?: string;
   planLimits: PlanLimits;
   /** Only used when a provider doesn't report its own cost. */
 }
@@ -1989,6 +1991,7 @@ export class Company extends EventEmitter {
         survey: await this.projectSurvey(plan),
         playbook: await this.bossPlaybook(),
         send: { taskId: key, onChunk: (t) => this.onChunk(key, t), signal: this.planController.signal, model: this.settings.planModel },
+        reviewModel: this.settings.planReviewModel,
         onRound: (round, phase) => {
           this.planPhase = phase === "draft" ? `Vòng ${round}: Claude đang soạn` : `Vòng ${round}: Gemini đang thẩm định`;
           this.resetLive(key);

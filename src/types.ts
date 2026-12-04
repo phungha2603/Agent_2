@@ -60,6 +60,8 @@ export interface SendOptions {
   model?: string;
   /** Gemini: "strong" sends this call to GEMINI_MODEL_STRONG through Antigravity instead of the API keys. */
   tier?: "strong";
+  /** Gemini strong calls: another Antigravity model for this call only (e.g. GEMINI_MODEL_PLAN_REVIEW); unset = GEMINI_MODEL_STRONG. Separate from `model`, which may be a Claude model. */
+  strongModel?: string;
   /** Muse pool: keep this chat on the accounts set aside for talking (those that cannot make videos), leaving the clip accounts' browsers closed. */
   talkOnly?: boolean;
   /** Claude CLI: report the tokens this call used in `AgentResponse.usage` (only styled films ask). */

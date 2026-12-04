@@ -625,7 +625,7 @@ export async function advance(task: TaskRecord, agents: Agents, config: Pipeline
 
   switch (task.stage) {
     case "ideation": {
-      const res = await agents.gemini.send(withRole(PROMPTS.ideation, await roleGuidance(task, config, "ideation")), ctx("ideation"), opts);
+      const res = await agents.gemini.send(withRole(PROMPTS.ideation, await roleGuidance(task, config, "ideation")), ctx("ideation"), { ...opts, tier: "strong" });
       task.context.ideaBrief = res.content;
       log(task, task.stage, "gemini", "Idea brief drafted.");
       await ensureReferenceImage(task, config);
@@ -825,7 +825,10 @@ export async function advance(task: TaskRecord, agents: Agents, config: Pipeline
       // stand-in for a round, not a permanent reassignment: the next task
       // (or even a later round of this one) tries Gemini again.
       try {
-        const res = await sendReview(agents.gemini, withRole(PROMPTS.reviewGemini, await roleGuidance(task, config, "review")), ctx("review_gemini"), opts);
+        const reviewCtx = ctx("review_gemini");
+        // The strong route is text only: a review that carries the reference image or screenshot stays on the model that can see them.
+        const hasImages = Boolean(reviewCtx.referenceImagePath || reviewCtx.implementationScreenshotPath);
+        const res = await sendReview(agents.gemini, withRole(PROMPTS.reviewGemini, await roleGuidance(task, config, "review")), reviewCtx, hasImages ? opts : { ...opts, tier: "strong" });
         log(task, task.stage, "gemini", `Verdict: ${res.verdict}.`);
         clearAlert(task, "gemini_down");
         // Whatever this independent review's verdict, it goes to Claude next —

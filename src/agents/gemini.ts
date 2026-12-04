@@ -81,7 +81,7 @@ export function createGeminiAgent(opts: { apiKeys: string[]; model?: string; str
 
       if (strong && (sendOpts?.tier === "strong" || sendOpts?.model === strong.model)) {
         try {
-          const { text } = await strong.ask(`${prompt}\n\n${formatContext(context)}`, sendOpts?.signal, sendOpts?.session);
+          const { text } = await strong.ask(`${prompt}\n\n${formatContext(context)}`, sendOpts?.signal, sendOpts?.session, sendOpts?.strongModel ? { model: sendOpts.strongModel } : undefined);
           onChunk?.(text);
           return { role: "gemini", content: text, verdict: verdictFor(prompt, text) };
         } catch (err) {
