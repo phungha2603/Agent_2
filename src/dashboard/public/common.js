@@ -119,6 +119,7 @@ const PAGES = [
   { href: "/seo", label: "Auto Content SEO", key: "seo" },
   { href: "/video", label: "Auto Video", key: "video" },
   { href: "/flows", label: "Luồng nghiệp vụ", key: "flows" },
+  { href: "/trends", label: "Xu hướng", key: "trends" },
   { href: "/github", label: "Nguồn GitHub", key: "github" },
 ];
 function renderAppNav() {

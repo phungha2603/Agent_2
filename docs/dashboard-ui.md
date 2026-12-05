@@ -15,4 +15,5 @@ Quy ước giao diện và cách kiểm tra. Tổng quan ở [AGENTS.md](../AGEN
   - thẻ video mặc định thu gọn, duyệt chỉ làm trong màn duyệt.
 - unslop (`claude plugin install unslop@heydamir --scope local`) và Impeccable (`npx impeccable install --providers=claude --project`) cài cục bộ, không commit: `.claude/skills/impeccable`, `.claude/agents`, `.claude/settings.local.json`, `.impeccable/` nằm trong `.gitignore`. Impeccable thêm hook dò lỗi thiết kế sau mỗi lần sửa file giao diện.
 - Chụp giao diện: dùng Playwright trong `node_modules` (`chromium.launch({ executablePath: Chrome })`); `chrome --headless --screenshot` không chạy timer nên đường nối SVG không hiện.
-- Trang `/github` (Nguồn GitHub): thẻ repo lọc theo tab và tiến trình, dữ liệu tĩnh ở `public/github-sources.json`; trang thứ năm trong thanh chuyển trang (`PAGES` ở `common.js`).
+- Trang `/github` (Nguồn GitHub): thẻ repo lọc theo tab và tiến trình, dữ liệu tĩnh ở `public/github-sources.json`; trang cuối trong thanh chuyển trang (`PAGES` ở `common.js`).
+- Trang `/trends` (Xu hướng), đứng ngay sau "Luồng nghiệp vụ": danh sách chủ đề theo điểm, lọc theo lĩnh vực / hợp 18–40 / ẩn tin nhạy cảm, tình trạng từng nguồn, nút "Thu ngay". Khung trang vẽ một lần để ô tìm kiếm giữ chữ khi SSE cập nhật. Sáu trang không vừa một hàng trên điện thoại nên `.app-nav` được phép xuống dòng.

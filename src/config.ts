@@ -14,6 +14,7 @@ import { createGeminiWebImages, type GeminiWebImages } from "./integrations/vide
 import { createIphoneGeminiImages } from "./integrations/video/iphoneGemini.js";
 import { createSfxLibrary } from "./integrations/video/sfx.js";
 import { videoModelMap } from "./integrations/video/modelMap.js";
+import type { TrendRadarDeps } from "./integrations/trendRadar.js";
 import { createGeminiImageGenerator } from "./agents/geminiImage.js";
 import { createClaudeAgent } from "./agents/claude.js";
 import { createClaudeCliAgent } from "./agents/claude-cli.js";
@@ -323,6 +324,26 @@ function requireEnv(name: string): string {
  */
 /** `muse`: the company's Muse pool, shared so a Muse profile never has two browsers. */
 const clipWatchModel = () => process.env.VIDEO_CLIP_WATCH_MODEL || "gemini-4-hydrogen-medium";
+
+/**
+ * The "Xu hướng" tab: TRENDRADAR_DIR is the Trend Radar tool's folder (a
+ * project of its own). Its topics are classified by TRENDRADAR_MODEL through
+ * agy; with no strong Gemini configured they are shown unclassified.
+ */
+export function buildTrendRadarDeps(): TrendRadarDeps | undefined {
+  const dir = process.env.TRENDRADAR_DIR?.trim();
+  if (!dir) return undefined;
+  const model = process.env.TRENDRADAR_MODEL?.trim() || "gemini-4-hydrogen-medium";
+  const strong = geminiStrong();
+  return {
+    dir,
+    model,
+    python: process.env.TRENDRADAR_PYTHON?.trim() || undefined,
+    intervalHours: Math.max(0, num("TRENDRADAR_INTERVAL_HOURS", 6)),
+    youtubeApiKey: process.env.YOUTUBE_API_KEY?.trim() || undefined,
+    ask: strong ? async (prompt, signal) => (await strong.ask(prompt, signal, undefined, { model })).text : undefined,
+  };
+}
 
 export function buildVideoDeps(muse?: MuseAgent): VideoDeps {
   const writer = (process.env.VIDEO_WRITER ?? (provider("GEMINI_PROVIDER") === "real" && claudeProvider() !== "mock" ? "real" : "mock")).toLowerCase();

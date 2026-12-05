@@ -177,11 +177,14 @@ function planProjectBlock(plan, editable) {
   const warnings = [...(p.warnings ?? []), ...(p.commandWarnings ?? [])].map((w) => `<div class="feedback-box is-error">${ico("alert")} ${esc(w)}</div>`).join("");
   const missing = !p.verifyCommands?.length ? `<div class="feedback-box is-error">${ico("alert")} Chưa có lệnh kiểm tra: không duyệt được cho tới khi điền.</div>` : "";
   if (!editable) {
-    return `<div class="plan-project small"><div>${ico("folder")} <code>${esc(p.dir || "(chưa chọn)")}</code>${p.autoApprove ? ` · <span class="why">${ico("zap")} tự duyệt khi xanh</span>` : ""}${p.skipClaudeReviewWhenGreen ? ` · <span class="why">bỏ Claude review khi xanh</span>` : ""}${p.githubUrl ? ` · <a href="${esc(safeUrl(p.githubUrl))}" target="_blank" rel="noopener">GitHub</a>` : p.githubRepo ? ` · <span class="why">sẽ tạo repo GitHub</span>` : ""}</div><div>${ico("flask")} ${p.verifyCommands?.length ? p.verifyCommands.map((c) => `<code>${esc(c)}</code>`).join(" → ") : "<em>chưa có lệnh</em>"}</div>${warnings}${missing}</div>`;
+    return `<div class="plan-project small"><div>${ico("folder")} <code>${esc(p.dir || "(chưa chọn)")}</code>${p.autoApprove ? ` · <span class="why">${ico("zap")} tự duyệt khi xanh</span>` : ""}${p.skipClaudeReviewWhenGreen ? ` · <span class="why">bỏ Claude review khi xanh</span>` : ""}${p.githubUrl ? ` · <a href="${esc(safeUrl(p.githubUrl))}" target="_blank" rel="noopener">GitHub</a>` : p.githubExisting ? ` · <span class="why">sẽ kết nối repo <code>${esc(p.githubExisting)}</code></span>` : p.githubRepo ? ` · <span class="why">sẽ tạo repo GitHub</span>` : ""}</div><div>${ico("flask")} ${p.verifyCommands?.length ? p.verifyCommands.map((c) => `<code>${esc(c)}</code>`).join(" → ") : "<em>chưa có lệnh</em>"}</div>${warnings}${missing}</div>`;
   }
   return `<div class="plan-project">
     <label class="panel-sub">Thư mục dự án (Muse ghi code vào đây, lệnh kiểm tra chạy ở đây)</label>
-    <input class="feedback-input" data-plan-dir="${esc(plan.id)}" value="${esc(p.dir)}" placeholder="/đường/dẫn/tuyệt/đối" />
+    <div class="row-inline"><input class="feedback-input" data-plan-dir="${esc(plan.id)}" value="${esc(p.dir)}" placeholder="/đường/dẫn/tuyệt/đối" />
+    <button type="button" class="btn btn-small-inline" data-action="pick-folder" data-target="[data-plan-dir='${esc(plan.id)}']">Chọn thư mục…</button></div>
+    <label class="panel-sub">Repo GitHub có sẵn (tuỳ chọn): owner/tên hoặc URL. Thư mục trống thì clone vào, thư mục có code thì đặt làm origin</label>
+    <input class="feedback-input" data-plan-ghexisting="${esc(plan.id)}" value="${esc(p.githubExisting ?? "")}" placeholder="owner/tên" />
     <label class="panel-sub">Lệnh kiểm tra nền (mọi task đều chạy): mỗi dòng một lệnh${p.commandsByCeo ? "" : ", Claude đề xuất"}. Lệnh riêng của từng task xem trong cây việc.</label>
     <textarea class="feedback-input" rows="3" data-plan-cmds="${esc(plan.id)}" placeholder="ví dụ: swift build&#10;swift test">${esc((p.verifyCommands ?? []).join("\n"))}</textarea>
     ${warnings}${missing}
@@ -213,6 +216,8 @@ function planProjectInputs(planId) {
   if (skip) out.skipClaudeReviewWhenGreen = skip.checked;
   const ghBox = document.querySelector(`[data-plan-github="${CSS.escape(planId)}"]`);
   if (ghBox) out.githubRepo = ghBox.checked;
+  const ghExisting = document.querySelector(`[data-plan-ghexisting="${CSS.escape(planId)}"]`);
+  if (ghExisting) out.githubExisting = ghExisting.value.trim();
   return out;
 }
 
@@ -2629,6 +2634,17 @@ document.addEventListener("change", (e) => {
   if (e.target.id === "talk-follow") state.talk.follow = e.target.checked;
 });
 
+// The native folder dialog opens on the machine running the dashboard (macOS), so it works only when the CEO sits at it.
+document.addEventListener("click", (e) => {
+  const btn = e.target.closest?.('[data-action="pick-folder"]');
+  if (!btn) return;
+  guarded(btn, async () => {
+    const r = await post("/api/pick-folder", {});
+    const input = document.querySelector(btn.dataset.target);
+    if (r?.path && input) input.value = r.path;
+  });
+});
+
 $("#run-all-btn").addEventListener("click", (e) => guarded(e.currentTarget, runAll));
 async function runAll() {
   const goal = goalInput.value.trim();
@@ -2638,9 +2654,11 @@ async function runAll() {
   const autoApprove = $("#opt-autoapprove").checked;
   const skipClaudeReviewWhenGreen = $("#opt-skipreview").checked;
   const githubRepo = $("#opt-github").checked && !$("#opt-github").disabled;
-  if (await post("/api/run-all", { goal, projectDir, autoApprove, skipClaudeReviewWhenGreen, githubRepo })) {
+  const githubExisting = $("#github-existing-input").value.trim();
+  if (await post("/api/run-all", { goal, projectDir, autoApprove, skipClaudeReviewWhenGreen, githubRepo, githubExisting })) {
     // Left in the box, the goal would become a new task at the next "Chạy riêng khung này".
     goalInput.value = "";
+    $("#github-existing-input").value = "";
     fitGoalInput();
     toast("Đã giao mục tiêu cho Sếp: đang lập cây công việc.");
   }

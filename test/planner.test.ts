@@ -1,5 +1,8 @@
 import { describe, expect, it } from "vitest";
-import { buildPlanPrompt, commandWarnings, draftAndReviewPlan, materializePlan, parsePlan, type Department, type WorkPlanRecord } from "../src/orchestrator/planner.js";
+import { mkdtemp, mkdir, writeFile } from "node:fs/promises";
+import os from "node:os";
+import path from "node:path";
+import { assertDirHoldsExistingCode, validateProjectDir, buildPlanPrompt, commandWarnings, draftAndReviewPlan, materializePlan, parsePlan, type Department, type WorkPlanRecord } from "../src/orchestrator/planner.js";
 import { MOCK_PLAN, createMockAgent } from "../src/agents/mock.js";
 import type { Agent, AgentResponse } from "../src/types.js";
 
@@ -194,5 +197,30 @@ describe("per-task verification commands", () => {
     expect(commandWarnings(["python3 -I -m footpredict backtest --data tests/fixtures"])).toHaveLength(1);
     expect(commandWarnings(['python3 -I -c "import footpredict"'])).toHaveLength(1);
     expect(commandWarnings(["python3 -m footpredict backtest", "python3 -m unittest discover -s tests -v", "python3 -I scripts/check.py"])).toEqual([]);
+  });
+});
+
+describe("validateProjectDir names", () => {
+  it("rejects brackets, colons and padded folder names", () => {
+    for (const dir of ["/Users/someone/Work/trend-radar (3/4)", "/Users/someone/Work/trend-radar(1:4)", "/Users/someone/Work/ app", "/Users/someone/Work/app [x]"]) {
+      expect(() => validateProjectDir(dir), dir).toThrow(/ngoặc|hai chấm|khoảng trắng/);
+    }
+    expect(() => validateProjectDir("/Users/someone/Work/trend-radar")).not.toThrow();
+  });
+});
+
+describe("assertDirHoldsExistingCode", () => {
+  it("blocks a goal that says the code exists when the folder is missing or empty", async () => {
+    const root = await mkdtemp(path.join(os.tmpdir(), "dir-guard-"));
+    const goal = "Dự án Python đã có sẵn lệnh collect; thêm lệnh apply.";
+    await expect(assertDirHoldsExistingCode(goal, path.join(root, "missing"))).rejects.toThrow(/nhập sai thư mục/);
+    await mkdir(path.join(root, "empty"));
+    await expect(assertDirHoldsExistingCode(goal, path.join(root, "empty"))).rejects.toThrow(/nhập sai thư mục/);
+    await writeFile(path.join(root, "empty", "SPEC.md"), "x");
+    await expect(assertDirHoldsExistingCode(goal, path.join(root, "empty"))).resolves.toBeUndefined();
+  });
+
+  it("ignores goals that do not claim existing code", async () => {
+    await expect(assertDirHoldsExistingCode("Xây dựng ứng dụng mới", "/nonexistent/folder")).resolves.toBeUndefined();
   });
 });

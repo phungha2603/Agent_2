@@ -3,7 +3,7 @@
 > Chi tiết của một hạng mục trong [PLAN.md](../PLAN.md) (danh sách việc đang chờ). Chỉ mở file này khi làm hạng mục Trend Radar.
 > Dòng trạng thái của hạng mục này ở `PLAN.md` phải khớp với file này.
 
-- Trạng thái chung: **Giai đoạn 0 — D1–D8 đã chốt (2026-12-04); chờ mày nói "chốt" để bắt đầu viết code (Giai đoạn 1)**
+- Trạng thái chung: **Giai đoạn 1 — Đang làm (chốt 2026-12-04).** Tiến độ từng bước ở [plan-trend-radar-workflow.md](plan-trend-radar-workflow.md) mục 3
 - Người chốt: chủ repo. AI chỉ đề xuất, chỉ bắt đầu viết code sau khi mục "Quyết định cần chốt" bên dưới được đánh dấu xong.
 
 ---
@@ -36,7 +36,7 @@ Tự động thu thập các thông tin **mới, hot, đang trending** từ nhi�
 | D4 | Facebook | Không cào trong Giai đoạn 1–2; xem lại ở Giai đoạn 3 | [x] 2026-12-04: theo gợi ý (không cào Facebook ở Giai đoạn 1–2) |
 | D5 | Có cho phép trả phí dịch vụ ngoài (Apify…) không? | Chưa; chỉ cân nhắc ở Giai đoạn 3 | [x] 2026-12-04: không trả phí dịch vụ ngoài |
 | D6 | Danh sách báo ban đầu | VnExpress, Tuổi Trẻ, Thanh Niên, Dân trí, Zing, VietnamNet, Tiền Phong | [x] 2026-12-04: đồng ý danh sách báo |
-| D7 | Chủ đề quan tâm | Chưa rõ: toàn bộ, hay lọc theo lĩnh vực của mày? | [x] 2026-12-04: lấy toàn bộ chủ đề, ưu tiên (cộng điểm) chủ đề trending, mới, phù hợp độ tuổi 18–40; **Gemini phân loại bằng model `gemini-4-hydrogen`** (chạy qua `agy`, mức medium/high chưa chọn) |
+| D7 | Chủ đề quan tâm | Chưa rõ: toàn bộ, hay lọc theo lĩnh vực của mày? | [x] 2026-12-04: lấy toàn bộ chủ đề, ưu tiên (cộng điểm) chủ đề trending, mới, phù hợp độ tuổi 18–40; **Gemini phân loại bằng model `gemini-4-hydrogen-medium`** (chạy qua `agy`) |
 | D8 | Thời gian lưu dữ liệu | 30 ngày, sau đó chỉ giữ chủ đề + điểm | [x] 2026-12-04: theo gợi ý (30 ngày, sau đó chỉ giữ chủ đề + điểm) |
 
 ## 3b. Nguồn, URL đã kiểm tra và hạn mức
@@ -75,6 +75,8 @@ Nguồn tham khảo: [YouTube quota cost](https://developers.google.com/youtube/
 
 ## 4. Kiến trúc đề xuất
 
+> Cập nhật 2026-12-04: cách chia việc, hợp đồng dữ liệu và prompt giao việc nằm ở [plan-trend-radar-workflow.md](plan-trend-radar-workflow.md). Chỗ nào file đó khác mục 4–6 dưới đây thì theo file đó.
+
 ```
 Bộ thu theo nguồn (collector, mỗi nguồn một module, chạy độc lập)
   → chuẩn hoá về một dạng chung
@@ -112,13 +114,13 @@ SourceRun { source, startedAt, endedAt, ok, itemCount, error? }
 
 Trạng thái mỗi giai đoạn: `Chưa bắt đầu` / `Đang làm` / `Chờ duyệt` / `Xong` / `Hoãn` / `Bỏ`.
 
-### Giai đoạn 0 — Chốt kế hoạch  · **Đang làm**
+### Giai đoạn 0 — Chốt kế hoạch  · **Xong**
 - [x] Khảo sát hiện trạng repo (chưa có phần thu tin/xu hướng)
 - [x] Viết PLAN.md
 - [x] Chốt các quyết định D1–D8 (2026-12-04)
-- [ ] Mày nói "chốt" thì mới sang Giai đoạn 1
+- [x] Mày nói "chốt" thì mới sang Giai đoạn 1 (2026-12-04)
 
-### Giai đoạn 1 — Nguồn rủi ro thấp  · **Chưa bắt đầu**
+### Giai đoạn 1 — Nguồn rủi ro thấp  · **Đang làm**
 Báo RSS, Google News RSS, Google Trends VN, YouTube mostPopular.
 - [ ] Khung collector + dạng dữ liệu chung + `SourceRun`
 - [ ] Collector: báo RSS
@@ -171,6 +173,8 @@ Chỉ làm nếu Giai đoạn 1–2 chưa đủ. Chọn một: dịch vụ ngoà
 
 ## 11. Nhật ký thay đổi
 
+- 2026-12-04 — Chốt triển khai; Q1–Q8 và mọi mục đề xuất thêm theo đề xuất. Thêm 15 feed so với danh sách đầu (10 chuyên mục Znews vì Znews không có feed tổng; 4 chuyên mục Google News) và giãn cách 10 giây cho `news.google.com`. Vì sao: đo thật cùng ngày — Znews `/rss` trả 403, Google News trả 429 khi gọi dồn cách 1 giây.
+- 2026-12-04 — Chốt model `gemini-4-hydrogen-medium`. Thêm [plan-trend-radar-workflow.md](plan-trend-radar-workflow.md): quy trình, hợp đồng dữ liệu, 4 prompt Goal cho công ty AI, việc của Claude Code. Đổi kiến trúc: công cụ thu tin là dự án riêng ngoài repo (công ty AI không ghi được vào repo dashboard — `validateProjectDir`), tab "Xu hướng" vẫn ở repo này và là nơi gọi Gemini. Điểm thêm thành phần `audience` (độ tuổi 18–40).
 - 2026-12-04 — Chốt cách ưu tiên chủ đề: Gemini phân loại độ tuổi 18–40 bằng `gemini-4-hydrogen` qua `agy`. Vì sao: mày chọn. Lưu ý đã đo ở repo: khoá API free gọi Hydrogen chỉ 20 lượt/ngày mỗi khoá, nên đi qua `agy` (gói Google AI Pro), 24–54 giây mỗi lượt; phải gom lô.
 - 2026-12-04 — Chốt D1–D8: tab cạnh "luồng nghiệp vụ"; Việt Nam-tiếng Việt; thu 6 giờ/lần (thay 30 phút/2 giờ); Facebook theo gợi ý; không trả phí ngoài; giữ danh sách báo; lấy mọi chủ đề, ưu tiên giới trẻ và người trưởng thành; lưu 30 ngày. Thêm mục 3b (URL đã kiểm tra, hạn mức). Vì sao: mày chốt; URL kiểm tra bằng curl cùng ngày.
 - 2026-12-04 — Tạo PLAN.md. Đề xuất 4 giai đoạn; Facebook để cuối và hoãn; thu tin chạy nền riêng, công ty AI chỉ viết công cụ. Lý do: Facebook không có API đọc công khai hợp lệ, phần còn lại rẻ và ổn định.
@@ -178,6 +182,7 @@ Chỉ làm nếu Giai đoạn 1–2 chưa đủ. Chọn một: dịch vụ ngoà
 ## 12. Câu hỏi mở
 
 - ~~Cách nhận biết "giới trẻ và người trưởng thành"~~ — đã chốt 2026-12-04: Gemini phân loại độ tuổi 18–40 bằng `gemini-4-hydrogen`.
-- Hydrogen mức nào: `gemini-4-hydrogen-medium` (nhanh, repo đang dùng cho kiểm tra) hay `gemini-4-hydrogen-high`?
+- ~~Hydrogen mức nào~~ — đã chốt 2026-12-04: `gemini-4-hydrogen-medium`.
+- ~~Các câu Q1–Q8~~ — đã chốt 2026-12-04, tất cả theo đề xuất ([plan-trend-radar-workflow.md](plan-trend-radar-workflow.md) mục 7).
 - Telegram: gửi tổng hợp theo giờ cố định, hay chỉ báo khi có chủ đề vượt ngưỡng điểm?
 - Có cần xem lịch sử xu hướng (biểu đồ theo ngày) hay chỉ danh sách hiện tại?

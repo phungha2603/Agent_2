@@ -100,6 +100,8 @@ export interface PlanProject {
   skipClaudeReviewWhenGreen?: boolean;
   /** Give the project its own (private) GitHub repository on approval and push every approved task to it. */
   githubRepo?: boolean;
+  /** An existing GitHub repository ("owner/name") to work in instead of creating one: cloned into the folder (or set as its origin) on approval. */
+  githubExisting?: string;
   /** That repository, once created (or the folder's existing origin). */
   githubUrl?: string;
 }
@@ -176,6 +178,25 @@ export function validateProjectDir(dir: string): void {
   const cwd = process.cwd();
   if (within(cwd, abs)) bad("trùng hoặc chứa thư mục của chính dashboard");
   if (["src", "data", ".git", "node_modules", "playbooks"].some((n) => within(abs, path.join(cwd, n)))) bad("nằm trong mã nguồn hoặc dữ liệu của dashboard");
+  // "trend-radar (2/4)" became two nested folders and a GitHub repo called "4-": brackets, colons and padded names are never what the CEO meant.
+  const odd = abs.split(path.sep).find((seg) => /[()[\]{}:]/.test(seg) || seg !== seg.trim());
+  if (odd) bad(`tên thư mục "${odd}" có ngoặc, dấu hai chấm hoặc khoảng trắng đầu/cuối (dấu "/" tách thành thư mục lồng nhau, tên repo GitHub cũng bị cắt) — đặt tên chỉ gồm chữ, số, dấu gạch ngang hoặc gạch dưới`);
+}
+
+const EXISTING_CODE_RE = /đã có sẵn|có sẵn trong thư mục|mã hiện có|code hiện có|đã có lệnh/i;
+
+/** A goal that says "the code already exists" must point at a folder that exists: a typo here made three plans work blind. Throws UserError. */
+export async function assertDirHoldsExistingCode(goal: string, dir: string): Promise<void> {
+  if (!EXISTING_CODE_RE.test(goal)) return;
+  let entries: string[] = [];
+  try {
+    entries = (await readdir(dir)).filter((e) => !IGNORED_ENTRIES.has(e));
+  } catch {
+    // missing folder: handled below
+  }
+  if (!entries.length) {
+    throw new UserError(`Mục tiêu nói mã đã có sẵn nhưng thư mục "${dir}" chưa tồn tại hoặc đang trống — gần như chắc chắn nhập sai thư mục. Kiểm tra lại đường dẫn (cả phần Goal trước đã ghi vào đâu) rồi thử lại.`);
+  }
 }
 
 const IGNORED_ENTRIES = new Set([".DS_Store", ".git", ".gitignore", ".gitkeep"]);
