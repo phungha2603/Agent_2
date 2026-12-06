@@ -136,3 +136,32 @@ process.stdin.on("end", () => {
     await expect(agent.send("x", { title: "t" }, { tools: "Read", maxTurns: 1 })).rejects.toBeInstanceOf(MaxTurnsReached);
   });
 });
+
+describe("Claude CLI keeps what it read when it runs out of turns", () => {
+  it("attaches the tool results of the turns that did run to MaxTurnsReached", async () => {
+    const { MaxTurnsReached } = await import("../src/agents/claude-cli.js");
+    const file = path.join(mkdtempSync(path.join(tmpdir(), "fake-claude-opened-")), "claude");
+    writeFileSync(
+      file,
+      `#!/usr/bin/env node
+process.stdin.resume(); process.stdin.on("data", () => {});
+process.stdin.on("end", () => {
+  const out = (o) => console.log(JSON.stringify(o));
+  out({ type: "assistant", message: { content: [{ type: "tool_use", id: "t1", name: "Read", input: { file_path: "/p/src/big.py" } }] } });
+  out({ type: "user", message: { content: [{ type: "tool_result", tool_use_id: "t1", content: "1\tdef important(): pass" }] } });
+  out({ type: "assistant", message: { content: [{ type: "tool_use", id: "t2", name: "Grep", input: { pattern: "important" } }] } });
+  out({ type: "user", message: { content: [{ type: "tool_result", tool_use_id: "t2", content: [{ type: "text", text: "src/big.py:1:def important" }] }] } });
+  out({ type: "result", subtype: "error_max_turns", is_error: true, num_turns: 3 });
+});
+`,
+    );
+    chmodSync(file, 0o755);
+    const agent = createClaudeCliAgent({ command: file });
+    const err: any = await agent.send("x", { title: "t" }, { tools: "Read", maxTurns: 2, onChunk: () => {} }).catch((e) => e);
+    expect(err).toBeInstanceOf(MaxTurnsReached);
+    expect(err.opened).toEqual([
+      { label: "Read /p/src/big.py", text: "1\tdef important(): pass" },
+      { label: "Grep important", text: "src/big.py:1:def important" },
+    ]);
+  });
+});

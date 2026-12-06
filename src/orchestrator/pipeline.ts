@@ -1,3 +1,4 @@
+import { allSkippedTestFiles, evidenceSummary, parseTestOutput } from "./evidence.js";
 import type {
   Agent,
   AgentResponse,
@@ -15,18 +16,19 @@ import type {
 import type { VerifyConfig } from "../verify/runner.js";
 import { runVerification } from "../verify/runner.js";
 import { newTaskId } from "../store/taskStore.js";
-import { parseFileBlocks, writeFiles } from "../apply/applyFiles.js";
+import { parseFileBlocks, renderFileBlocks, writeFiles } from "../apply/applyFiles.js";
+import { resolvePatchFiles } from "../apply/applyPatches.js";
 import { readFile } from "node:fs/promises";
 import path from "node:path";
 import { isAbortError } from "../agents/abort.js";
-import { checkFiles, checkWrittenFiles, formatFileProblems } from "../verify/fileChecks.js";
+import { checkFiles, checkWrittenFiles, docLinkProblems, formatFileProblems, isDocOnlyFile } from "../verify/fileChecks.js";
 import { prepareShadow, type IsolationConfig } from "../verify/workspace.js";
 import { failureDigest } from "../verify/failureDigest.js";
 import { sendReview, VERDICT_INSTRUCTION } from "../agents/verdict.js";
 import { pruneContext } from "./contextPruning.js";
 import { applyArchitectureRevision } from "./archRevision.js";
 import { compressForClaude } from "./compressForClaude.js";
-import { collectProjectFiles } from "./projectFiles.js";
+import { collectProjectFiles, PER_FILE_CHARS } from "./projectFiles.js";
 import { MaxTurnsReached } from "../agents/claude-cli.js";
 import type { RoleCheckFinding, RoleCheckInput } from "../verify/roleChecks.js";
 import type { GuidanceStage } from "../org/playbooks.js";
@@ -55,6 +57,8 @@ export interface PlannedTaskInput {
   acceptanceCriteria: string[];
   sharedBrief: string;
   planRef: { planId: string; epicId: string; subtaskId?: string };
+  /** From the plan's readFiles/writeFiles. */
+  plannedFiles?: string[];
 }
 
 /**
@@ -71,6 +75,7 @@ export function createPlannedTask(input: PlannedTaskInput, projectConfig?: Proje
   task.context.ideaBrief = input.ideaBrief;
   task.context.acceptanceCriteria = input.acceptanceCriteria;
   task.context.sharedBrief = input.sharedBrief;
+  if (input.plannedFiles?.length) task.context.plannedFiles = input.plannedFiles;
   log(task, "architecture", "ceo", `Created from approved plan ${input.planRef.planId} — starts at architecture (the plan approval covers the idea checkpoint).`);
   return task;
 }
@@ -221,10 +226,13 @@ const PROMPTS = {
     VERDICT_INSTRUCTION,
   implementation:
     "You are the engineer. Implement the following architecture spec in code, making sure every acceptance criterion listed is met (with a test where possible).\n" +
-    "For every file you create or change, write a line starting with exactly:\n" +
-    "FILE: relative/path/to/file.ext\n" +
-    "followed by the FULL contents of that file (not a diff) inside ONE fenced code block: a line of three backticks (plus the language) before it and a line of three backticks after it. " +
-    "If the file itself contains a line of three backticks (e.g. a Markdown file with code samples), fence it with four or more backticks instead. " +
+    "For every NEW file, or an existing file of fewer than about 250 lines that you change a lot, write a line starting with exactly:\n" +
+    "FILE: `relative/path/to/file.ext`\n" +
+    "(path in backticks, as shown: otherwise a chat window turns `__main__.py` into bold \"main\".py and the path is refused), followed by the FULL contents of that file (not a diff) inside ONE fenced code block: a line of three backticks (plus the language) before it and a line of three backticks after it. " +
+    "If the file itself contains a line of three backticks (e.g. a Markdown file with code samples such as a README), fence it with four or more backticks (or ~~~~) instead. " +
+    "For an EXISTING large file (or one marked as cut in the included project files) of which you change only parts, do NOT retype it: write `PATCH: \`relative/path/to/file.ext\`` and, in one fenced code block, one or more edits of exactly this form:\n" +
+    "<<<<<<< SEARCH\nexact existing lines, copied character for character (enough of them to occur only once in the file)\n=======\nthe lines that replace them\n>>>>>>> REPLACE\n" +
+    "Edits are applied in order against the file as it is now. A SEARCH text that is not found, or occurs twice, rejects the whole reply with the real lines around it. A file that was cut in the included project files can only be changed with PATCH:. "+
     "Only what is inside each file's code block is written to disk — put any explanation, notes or logs outside the code blocks, never inside them. " +
     "To remove a file that must no longer exist (only one on the guide's `FILES:` line), write a line `DELETE: relative/path/to/file.ext` with no code block. " +
     "Do not skip writing a file's contents, and do not just describe what a file would contain. " +
@@ -320,6 +328,23 @@ export function specProblem(spec: string, opts: { requireLength: boolean }): str
   if (opts.requireLength && !allowedFilesFrom(spec)) {
     return "it has no closing `FILES: ...` line listing the files the engineer may write";
   }
+  return undefined;
+}
+
+/** The architecture guide says the work cannot start (missing input): a person has to act, so the task pauses instead of looping through review rounds. */
+export class SpecBlocked extends Error {}
+
+const BLOCKED_MARKERS: [RegExp, string][] = [
+  [/\bSTATUS:\s*BLOCKED\b/i, "STATUS: BLOCKED"],
+  [/\bMuse:\s*do not start( yet)?\b/i, "\"Muse: do not start yet\""],
+  [/\[(SPEC|S\d+)\]/, "placeholder [SPEC]/[S1]… left in the guide"],
+];
+
+/** Why a guide that looks complete is really a "blocked" note, or undefined for a real guide. */
+export function specBlocker(spec: string): string | undefined {
+  for (const [re, why] of BLOCKED_MARKERS) if (re.test(spec)) return why;
+  const files = allowedFilesFrom(spec);
+  if (files && files.every((f) => /^(none|n\/a|-|\(none\)|nothing|tbd)$/i.test(f))) return "its FILES: line lists no file to write";
   return undefined;
 }
 
@@ -487,7 +512,7 @@ export function isTerminal(task: TaskRecord): boolean {
  * actually touches disk, needs it.
  */
 export async function draftImplementation(task: TaskRecord, agents: Agents, hooks: AdvanceHooks = {}, config?: Pick<PipelineConfig, "roles" | "verify">): Promise<void> {
-  const opts: SendOptions = { onChunk: hooks.onChunk, taskId: task.id, signal: hooks.signal };
+  const opts: SendOptions = { onChunk: hooks.onChunk, taskId: task.id, signal: hooks.signal, stage: task.stage, slotId: task.slotId };
   const feedback = task.context.reviewFeedback?.length
     ? `\n\nAddress this feedback from the previous attempt:\n${task.context.reviewFeedback.join("\n")}`
     : "";
@@ -495,9 +520,26 @@ export async function draftImplementation(task: TaskRecord, agents: Agents, hook
   // the files it may write, instead of letting it rebuild them from memory.
   task.context.projectFiles = await collectProjectFiles(task, config ? resolveVerify(task, config as PipelineConfig).cwd : task.projectConfig?.verifyCwd, allowedFilesFrom(task.context.architectureSpec) ?? []);
   const role = await roleGuidance(task, config, "implementation");
-  const res = await agents.muse.send(PROMPTS.implementation + (role ?? "") + feedback, pruneContext("implementation", task.context), opts);
+  const prompt = PROMPTS.implementation + (role ?? "") + feedback;
+  let res = await agents.muse.send(prompt, pruneContext("implementation", task.context), opts);
+  // A reply that stops at "let me read the file first" is not an attempt: ask again once, at no cost to the attempt budget.
+  if (isIntermediateReply(res.content)) {
+    log(task, task.stage, "system", `Muse's reply was only a status message ("${res.content.trim().slice(0, 120)}") — asking once more for the files.`);
+    res = await agents.muse.send(
+      `${prompt}\n\nYour previous reply was only a status message and contained no files. Do not use any tools or ask to read anything: everything you need is in this message. Reply with the files now.`,
+      pruneContext("implementation", task.context),
+      opts,
+    );
+  }
   task.context.implementationDiff = res.content;
   task.implementationAttempts += 1;
+}
+
+/** A short reply that announces a tool step ("Let me read…", "The write tool needs a prior read…") and carries no file. */
+export function isIntermediateReply(text: string): boolean {
+  const t = text.trim();
+  if (t.length >= 400 || /(^|\n)\s*(?:\*\*|`)?(FILE|PATCH|DELETE):/.test(t) || t.includes("```")) return false;
+  return /\b(let me|i'll|i will|i need to|first,? i|going to)\b[^.\n]{0,60}\b(read|open|check|look|inspect|view)\b|\b(write|read|edit) tool\b|\bprior read\b|\btool (call|use)\b/i.test(t);
 }
 
 /**
@@ -537,15 +579,19 @@ export async function applyImplementation(task: TaskRecord, config: PipelineConf
     );
     return;
   }
-  const unfenced = files.filter((f) => !f.fenced).map((f) => ({ path: f.path, problems: ["its contents are not inside a complete fenced code block (missing, or never closed), so they can't be told apart from prose"] }));
+  const unfenced = files.filter((f) => !f.fenced && !f.patch).map((f) => ({ path: f.path, problems: ["its contents are not inside a complete fenced code block (missing, or never closed), so they can't be told apart from prose"] }));
   const allowed = allowedFilesFrom(task.context.architectureSpec);
   const outside = allowed
     ? files
         .filter((f) => !fileAllowed(f.path, allowed))
         .map((f) => ({ path: f.path, problems: [`not on the guide's FILES: line (${allowed.join(", ")}) — only those files may be written`] }))
     : [];
-  const broken = await checkFiles(files.filter((f) => f.fenced && !f.deleted));
-  const problems = [...outside, ...unfenced, ...broken];
+  // PATCH: blocks become whole files here, against the project as it is now; the rest of the pipeline only ever sees whole files.
+  const resolved = await resolvePatchFiles(resolveVerify(task, config).cwd, files);
+  const resolvedFiles = resolved.files;
+  const tooBig = await refusedRewrites(resolveVerify(task, config).cwd, resolvedFiles, new Set(files.filter((f) => f.patch).map((f) => f.path)));
+  const broken = await checkFiles(resolvedFiles.filter((f) => f.fenced && !f.deleted));
+  const problems = [...outside, ...unfenced, ...resolved.problems, ...tooBig, ...broken];
   if (problems.length) {
     setAlert(
       task,
@@ -561,23 +607,48 @@ export async function applyImplementation(task: TaskRecord, config: PipelineConf
     );
     return;
   }
+  if (resolved.patched.length) {
+    // From here on the reply is the whole files, so what is verified, reviewed and promoted is exactly what is on the page.
+    task.context.implementationDiff = renderFileBlocks(resolvedFiles);
+    log(task, task.stage, "system", `Applied PATCH edits to ${resolved.patched.length} existing file(s): ${resolved.patched.join(", ")}.`);
+  }
   if (config.isolation) {
     // Nothing touches the project yet: verification writes these into its
     // own copy and promotes them only if every check passes.
-    task.context.implementationFiles = files.map((f) => f.path);
+    task.context.implementationFiles = resolvedFiles.map((f) => f.path);
     log(
       task,
       task.stage,
       "muse",
-      `Implementation attempt #${task.implementationAttempts}: ${files.length} file(s) ready for verification in an isolated copy of the project: ${files.map((f) => f.path).join(", ")}.`,
+      `Implementation attempt #${task.implementationAttempts}: ${resolvedFiles.length} file(s) ready for verification in an isolated copy of the project: ${resolvedFiles.map((f) => f.path).join(", ")}.`,
     );
     task.stage = "verification";
     return;
   }
-  const written = await writeFiles(resolveVerify(task, config).cwd, files);
+  const written = await writeFiles(resolveVerify(task, config).cwd, resolvedFiles);
   task.context.implementationFiles = written;
   log(task, task.stage, "muse", `Implementation attempt #${task.implementationAttempts}: wrote ${written.length} file(s): ${written.join(", ")}.`);
   task.stage = "verification";
+}
+
+/**
+ * A whole-file FILE: block for an existing file too big to have been shown in full is refused: the engineer
+ * could only rebuild the part it never saw from memory, and the tail of a test file it can't see is where
+ * protective tests get lost. Such a file is changed with PATCH: blocks.
+ */
+async function refusedRewrites(cwd: string, files: { path: string; deleted?: boolean }[], patched: Set<string>): Promise<{ path: string; problems: string[] }[]> {
+  const out: { path: string; problems: string[] }[] = [];
+  for (const f of files) {
+    if (f.deleted || patched.has(f.path)) continue;
+    const content = await readFile(path.join(cwd, f.path), "utf8").catch(() => undefined);
+    if (content !== undefined && content.length > PER_FILE_CHARS) {
+      out.push({
+        path: f.path,
+        problems: [`this existing file is ${content.length} characters — more than was shown to you (${PER_FILE_CHARS}), so rewriting it whole would lose what you could not see. Change it with PATCH: \`${f.path}\` and SEARCH/REPLACE blocks instead`],
+      });
+    }
+  }
+  return out;
 }
 
 /**
@@ -626,6 +697,8 @@ function attemptFiles(task: TaskRecord) {
  */
 function coversWrittenFiles(log: string, commands: string[], files: string[]): boolean {
   if (!files.length) return true;
+  // A README or licence is not something a test run can name: nothing to cover.
+  if (files.every(isDocOnlyFile)) return true;
   const haystack = `${commands.join("\n")}\n${log}`;
   return files.some((f) => {
     const base = f.split("/").pop()!;
@@ -641,7 +714,7 @@ function coversWrittenFiles(log: string, commands: string[], files: string[]): b
  * resolveCheckpoint for the former.
  */
 export async function advance(task: TaskRecord, agents: Agents, config: PipelineConfig, hooks: AdvanceHooks = {}): Promise<TaskRecord> {
-  const opts: SendOptions = { onChunk: hooks.onChunk, taskId: task.id, signal: hooks.signal };
+  const opts: SendOptions = { onChunk: hooks.onChunk, taskId: task.id, signal: hooks.signal, stage: task.stage, slotId: task.slotId };
   const ctx = (stage: Stage): TaskContext => pruneContext(stage, task.context);
 
   switch (task.stage) {
@@ -669,8 +742,12 @@ export async function advance(task: TaskRecord, agents: Agents, config: Pipeline
         } catch (err) {
           if (!(err instanceof MaxTurnsReached)) throw err;
           log(task, task.stage, "system", `Claude used its ${ARCH_MAX_TURNS}-turn file-reading budget without answering — asking again without tools, from the included file contents.`);
+          // What those turns read is not thrown away: it goes into the retry, apart from files already included above.
+          const included = new Set((archContext.projectFiles ?? []).map((f) => f.path));
+          const material = err.opened.filter((o) => ![...included].some((p) => o.label.endsWith(p)));
+          const readSoFar = material.length ? `\n\nWhat you read in those turns (tool results):\n${material.map((o) => `### ${o.label}\n${o.text}`).join("\n\n")}` : "";
           return agents.claude.send(
-            `${prompt}\n\nYour file-reading budget for this step is used up: write the complete answer now from what is in this message.`,
+            `${prompt}\n\nYour file-reading budget for this step is used up: write the complete answer now from what is in this message.${readSoFar}`,
             archContext,
             { ...claudeOpts, tools: "", maxTurns: undefined },
           );
@@ -718,6 +795,14 @@ export async function advance(task: TaskRecord, agents: Agents, config: Pipeline
           log(task, task.stage, "claude", "Architecture spec revised (complete guide, after the diff could not be used).");
         }
       }
+      const blocker = specBlocker(task.context.architectureSpec ?? "");
+      if (blocker) {
+        // Not for Gemini to argue with for 20 rounds: the work can't start until a person supplies what is missing.
+        const blockedSpec = task.context.architectureSpec;
+        task.context.architectureSpec = undefined;
+        log(task, task.stage, "system", `Claude's guide says the task is blocked (${blocker}). Guide: ${(blockedSpec ?? "").slice(0, 400)}`);
+        throw new SpecBlocked(`Thiết kế báo task bị chặn: ${blocker}. Bổ sung đầu vào còn thiếu (file, thư mục, cấu hình) rồi bấm Thử lại.`);
+      }
       // Also checked here, not just in ideation: a task can reach
       // architecture for the first time well after ideation (e.g. the
       // visual loop was turned on partway through, it was created from a
@@ -737,7 +822,7 @@ export async function advance(task: TaskRecord, agents: Agents, config: Pipeline
         task.stage = "implementation";
       } else {
         task.architectureRounds = (task.architectureRounds ?? 0) + 1;
-        const maxRounds = config.maxArchitectureRounds ?? 20;
+        const maxRounds = config.maxArchitectureRounds ?? 6;
         task.context.reviewFeedback = [`Gemini's architecture feedback (round ${task.architectureRounds}):\n${res.content}`];
         recordFeedback(task, "gemini", "architecture", res.content);
         task.stage = task.architectureRounds < maxRounds ? "architecture" : "rejected";
@@ -804,6 +889,19 @@ export async function advance(task: TaskRecord, agents: Agents, config: Pipeline
       } else {
         clearAlert(task, "role_warnings");
       }
+      // A test file whose every test was skipped passes "OK (skipped=N)" while proving nothing: it is not a pass.
+      const skippedFiles = allSkippedTestFiles(parseTestOutput(result.log), files);
+      if (skippedFiles.length) {
+        result.passed = false;
+        result.log += `\n\n== Skipped-test check: ${skippedFiles.length} FAILED ==\n${skippedFiles.map((f) => `- ${f}: every test in it was skipped, none ran. Make the tests run (create the fixture or condition they wait for, or test something that exists) — a skipped test proves nothing.`).join("\n")}`;
+        setAlert(task, "tests_skipped", "warn", `Mọi test trong ${skippedFiles.join(", ")} đều bị bỏ qua (skipped): không có gì được kiểm chứng.`);
+        recordFeedback(task, "system", "role_check", `Every test in ${skippedFiles.join(", ")} was skipped.`);
+      } else clearAlert(task, "tests_skipped");
+      const docProblems = await docLinkProblems(runCwd, attemptFiles(task).filter((f) => !f.deleted && !f.patch).map((f) => ({ path: f.path, content: f.content })));
+      if (docProblems.length) {
+        result.log += `\n\n== Document links: ${docProblems.reduce((n, p) => n + p.problems.length, 0)} broken ==\n${formatFileProblems(docProblems)}`;
+        setAlert(task, "doc_links", "warn", `Tài liệu trỏ tới file không có trong dự án: ${docProblems.map((p) => p.path).join(", ")}.`);
+      } else clearAlert(task, "doc_links");
       if (result.passed && !coversWrittenFiles(result.log, verify.commands, files)) {
         setAlert(
           task,
@@ -814,6 +912,7 @@ export async function advance(task: TaskRecord, agents: Agents, config: Pipeline
       } else if (result.passed) {
         clearAlert(task, "verify_coverage");
       }
+      result.log += `\n\n${evidenceSummary({ log: result.log, written: files, upstreamFiles: (task.context.upstream ?? []).flatMap((u) => u.files) })}`;
       task.context.verificationLog = result.log;
       log(task, task.stage, "system", result.passed ? "Verification passed." : "Verification FAILED.");
       if (result.passed && config.isolation && staged.length) {

@@ -59,6 +59,20 @@ describe("lessons", () => {
     expect(lesson?.original).toMatch(/phải sửa 1 lần/);
   });
 
+  it("proposes nothing when the rejections were the system's missing evidence, not the role's mistake", async () => {
+    const l = await lessons();
+    const lesson = await l.proposeLessonFrom(shippedTask("t-skip"), async () => "SKIP_LESSON");
+    expect(lesson).toBeUndefined();
+    expect((await l.loadLessons()).filter((x) => x.source?.taskId === "t-skip")).toEqual([]);
+    expect(l.buildLessonPrompt(shippedTask("t-skip"))).toContain("SKIP_LESSON");
+  });
+
+  it("records which step the feedback came from", async () => {
+    const l = await lessons();
+    const task = { id: "t-stage", slotId: "AG-08", context: { title: "T" }, feedbackLog: [{ by: "claude", kind: "review", text: "tests missing", at: "x" }] } as unknown as TaskRecord;
+    expect((await l.proposeLessonFrom(task))?.stage).toBe("review");
+  });
+
   it("falls back to the raw feedback when the summary fails or is empty", async () => {
     const l = await lessons();
     const failed = await l.proposeLessonFrom(shippedTask("t3"), async () => { throw new Error("quota"); });

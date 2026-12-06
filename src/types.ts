@@ -31,7 +31,13 @@ export interface TokenUsage {
   turns: number;
 }
 
+/** Which step of the company's work a call belongs to, for the call log. */
+export type CallStage = Stage | "plan_draft" | "plan_review" | "compress" | "lesson" | "rebalance";
+
 export interface SendOptions {
+  /** For the call log only: the step and the role this call is made for. */
+  stage?: CallStage;
+  slotId?: string;
   /** Called with each piece of output as it arrives, for agents that can stream. */
   onChunk?: (text: string) => void;
   /** Which task (or "plan:<id>") this call is for — used for engine activity tracking. */
@@ -106,6 +112,8 @@ export interface TaskContext {
   acceptanceCriteria?: string[];
   /** Results handed over by the tasks this one depends on. */
   upstream?: HandoffArtifact[];
+  /** Files the plan said this task reads or writes: their current content is always loaded for it (see projectFiles.ts). */
+  plannedFiles?: string[];
   /** CEO steering instructions, company-wide and for this task's slot — they override earlier instructions. */
   directives?: string[];
   /**
@@ -208,7 +216,9 @@ export interface TaskAlert {
     | "gemini_down"
     | "files_overwritten"
     | "role_checks"
-    | "role_warnings";
+    | "role_warnings"
+    | "tests_skipped"
+    | "doc_links";
   level: "warn" | "info";
   at: string;
   stage: Stage;

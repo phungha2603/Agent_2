@@ -83,6 +83,7 @@ describe("role guidance", () => {
     expect(await support.guidance(task(undefined), "architecture")).toBeUndefined();
     expect(await support.guidance(task("AG-14"), "architecture")).toContain("AG-14");
     expect(support.claudeModel(task("AG-15"), "review")).toBe("strong-model");
+    expect(support.claudeModel(task("AG-08"), "review")).toBe("strong-model"); // the QA lead owns the final acceptance of an epic
     expect(support.claudeModel(task("AG-09"), "architecture")).toBe("light-model");
     expect(support.claudeModel(task("AG-09"), "review")).toBeUndefined(); // reviews never get the light model
     expect(support.claudeModel(task("AG-13"), "architecture")).toBeUndefined();

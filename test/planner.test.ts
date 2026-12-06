@@ -2,7 +2,7 @@ import { describe, expect, it } from "vitest";
 import { mkdtemp, mkdir, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
-import { assertDirHoldsExistingCode, validateProjectDir, buildPlanPrompt, commandWarnings, draftAndReviewPlan, materializePlan, parsePlan, type Department, type WorkPlanRecord } from "../src/orchestrator/planner.js";
+import { missingRequiredInputs, assertDirHoldsExistingCode, validateProjectDir, buildPlanPrompt, commandWarnings, draftAndReviewPlan, materializePlan, parsePlan, type Department, type WorkPlanRecord } from "../src/orchestrator/planner.js";
 import { MOCK_PLAN, createMockAgent } from "../src/agents/mock.js";
 import type { Agent, AgentResponse } from "../src/types.js";
 
@@ -64,6 +64,23 @@ describe("draftAndReviewPlan", () => {
     expect(res.plan.epics).toHaveLength(3);
     expect(prompts[0]).toMatch(/no tools in this step/);
     expect(prompts[1]).toMatch(/tried to run a tool or command/);
+  });
+
+  it("puts the boss's review playbook into the plan review prompt, before the verdict line (no NaN)", async () => {
+    const reviews: string[] = [];
+    const claude: Agent = { role: "claude", async send(): Promise<AgentResponse> { return { role: "claude", content: JSON.stringify(MOCK_PLAN) }; } };
+    const gemini: Agent = {
+      role: "gemini",
+      async send(prompt): Promise<AgentResponse> {
+        reviews.push(prompt);
+        return { role: "gemini", verdict: "approve", content: "ok" };
+      },
+    };
+    await draftAndReviewPlan({ claude, gemini }, "goal", DEPTS, { maxRounds: 1, reviewGuidance: "\n## Khi review\nKiem tra requiredInputs." });
+    expect(reviews[0]).toMatch(/^REVIEW:/);
+    expect(reviews[0]).not.toContain("NaN");
+    expect(reviews[0]).toContain("Kiem tra requiredInputs.");
+    expect(reviews[0].indexOf("Kiem tra requiredInputs.")).toBeLessThan(reviews[0].indexOf("End your reply with exactly one final line"));
   });
 
   it("feeds Gemini's rejection back to Claude for a revised plan", async () => {
@@ -222,5 +239,59 @@ describe("assertDirHoldsExistingCode", () => {
 
   it("ignores goals that do not claim existing code", async () => {
     await expect(assertDirHoldsExistingCode("Xây dựng ứng dụng mới", "/nonexistent/folder")).resolves.toBeUndefined();
+  });
+});
+
+describe("plan files and required inputs", () => {
+  const withFiles = (id: string, owner: string, writeFiles: string[], dependsOn: string[] = [], readFiles: string[] = []) => ({ ...sub(id, owner, dependsOn), writeFiles, readFiles });
+
+  it("makes two unrelated subtasks that write the same file run one after the other", () => {
+    const { plan: p, notes } = parsePlan(
+      plan([epic("E1", "AG-05", [withFiles("E1.S1", "AG-03", ["pkg/__main__.py", "a.py"]), withFiles("E1.S2", "AG-04", ["pkg/__main__.py"]), withFiles("E1.S3", "AG-06", ["c.py"])])]),
+      DEPTS,
+    );
+    const subs = p.epics[0].subtasks;
+    expect(subs[1].dependsOn).toEqual(["E1.S1"]);
+    expect(subs[2].dependsOn).toEqual([]); // no shared file: stays parallel
+    expect(notes.join(" ")).toMatch(/E1\.S2 now waits for E1\.S1/);
+  });
+
+  it("leaves subtasks alone when one already depends on the other", () => {
+    const { plan: p, notes } = parsePlan(plan([epic("E1", "AG-05", [withFiles("E1.S1", "AG-03", ["x.py"]), withFiles("E1.S2", "AG-04", ["x.py"], ["E1.S1"])])]), DEPTS);
+    expect(p.epics[0].subtasks[1].dependsOn).toEqual(["E1.S1"]);
+    expect(notes.join(" ")).not.toMatch(/now waits/);
+  });
+
+  it("sends a subtask that touches too many files back to be split", () => {
+    const many = (n: number) => Array.from({ length: n }, (_, i) => `f${i}.py`);
+    expect(() => parsePlan(plan([epic("E1", "AG-05", [withFiles("E1.S1", "AG-03", many(7))])]), DEPTS)).toThrow(/writes 7 files.*split/);
+    expect(() => parsePlan(plan([epic("E1", "AG-05", [withFiles("E1.S1", "AG-03", ["a.py"], [], many(11))])]), DEPTS)).toThrow(/reads 11 files/);
+  });
+
+  it("keeps requiredInputs and drops unusable ones", () => {
+    const text = JSON.stringify({
+      summary: "s",
+      epics: [epic("E1", "AG-05", [sub("E1.S1", "AG-03")])],
+      verifyCommands: ["npm test"],
+      requiredInputs: [{ path: "SPEC.md", kind: "file", reason: "contract" }, { path: "../../etc/passwd", kind: "file", reason: "x" }, { path: "API_KEY", kind: "env", reason: "key" }, { path: "fixtures", kind: "dir", reason: "real data" }],
+    });
+    const { plan: p, notes } = parsePlan(text, DEPTS);
+    expect(p.requiredInputs?.map((r) => `${r.kind}:${r.path}`)).toEqual(["file:SPEC.md", "env:API_KEY", "dir:fixtures"]);
+    expect(notes.join(" ")).toMatch(/unusable path/);
+  });
+
+  it("reports which required inputs are missing on disk, including an empty fixtures folder", async () => {
+    const dir = await mkdtemp(path.join(os.tmpdir(), "inputs-"));
+    await writeFile(path.join(dir, "SPEC.md"), "# s");
+    await mkdir(path.join(dir, "fixtures"));
+    const inputs = [
+      { path: "SPEC.md", kind: "file" as const, reason: "" },
+      { path: "fixtures", kind: "dir" as const, reason: "" },
+      { path: "config/sources.json", kind: "file" as const, reason: "" },
+      { path: "TRENDRADAR_TEST_KEY_NOT_SET", kind: "env" as const, reason: "" },
+    ];
+    expect((await missingRequiredInputs(dir, inputs)).map((m) => m.path)).toEqual(["fixtures", "config/sources.json", "TRENDRADAR_TEST_KEY_NOT_SET"]);
+    await writeFile(path.join(dir, "fixtures", "a.json"), "{}");
+    expect((await missingRequiredInputs(dir, inputs)).map((m) => m.path)).toEqual(["config/sources.json", "TRENDRADAR_TEST_KEY_NOT_SET"]);
   });
 });

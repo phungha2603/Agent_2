@@ -35,10 +35,11 @@ ideation (Gemini)
 it, Gemini reads it against the idea brief and either signs off or rejects
 with specifics (what's missing, ambiguous, or risky). A rejection sends it
 back to Claude for a real revision — not just the previous draft again —
-and Gemini reads the new version next round. This can go on indefinitely
-(`MAX_ARCHITECTURE_ROUNDS`, default 20, is a safety ceiling meant to never
-actually trigger, not a real limit); if it ever does trigger, the task is
-marked `rejected` rather than silently shipping an unreviewed design.
+and Gemini reads the new version next round. Good designs settle in 1-3 rounds:
+`MAX_ARCHITECTURE_ROUNDS` (default 6) bounds it, and when it triggers the task
+is marked `rejected` rather than silently shipping an unreviewed design. A guide
+that says it is blocked (`STATUS: BLOCKED`, `FILES: none`) pauses the task for the
+CEO at once instead of going through the rounds.
 
 **Claude always makes the real call on a code review, never Gemini alone.**
 `review_gemini`'s verdict — approve or reject — always flows into

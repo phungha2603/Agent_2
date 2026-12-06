@@ -5,7 +5,9 @@ import { UserError } from "../errors.js";
 import { isAbortError } from "../agents/abort.js";
 import type { Agent, ProjectConfig, SendOptions, TaskRecord } from "../types.js";
 import { sendReview, VERDICT_INSTRUCTION } from "../agents/verdict.js";
-import { createPlannedTask, FAKE_TOOL_CALL_RE, trace } from "./pipeline.js";
+import { normalizeRelPath } from "../apply/applyFiles.js";
+import { dirtyFiles } from "../verify/gitProject.js";
+import { createPlannedTask, FAKE_TOOL_CALL_RE, trace, withRole } from "./pipeline.js";
 
 export interface Department {
   id: string;
@@ -45,7 +47,17 @@ export interface PlanSubtask {
   inputs: string;
   /** Extra commands that exercise this subtask's own files, run after the plan's baseline commands. */
   verifyCommands?: string[];
+  /** Project files this subtask reads or builds on / creates or changes: loaded for its architecture step, and two subtasks writing the same file are never run side by side. */
+  readFiles?: string[];
+  writeFiles?: string[];
   taskId?: string;
+}
+
+/** Something only a human can supply (the spec, real fixtures, a config, an environment variable): checked on disk before approval, never invented by the AI. */
+export interface RequiredInput {
+  path: string;
+  reason: string;
+  kind: "file" | "dir" | "env";
 }
 
 export interface PlanEpic {
@@ -67,6 +79,7 @@ export interface WorkPlan {
   epics: PlanEpic[];
   /** Claude's proposal for how to build and test this goal's project; the CEO confirms or edits it. */
   verifyCommands?: string[];
+  requiredInputs?: RequiredInput[];
 }
 
 /**
@@ -149,12 +162,18 @@ export interface WorkPlanRecord extends Partial<WorkPlan> {
   revisionFeedback?: string;
   error?: string;
   project?: PlanProject;
+  /** What earlier goals on the same folder built (the project ledger), copied into every task's shared brief when the plan is approved. */
+  ledgerNote?: string;
 }
 
 export interface PlanLimits {
   maxEpics: number;
   maxSubtasks: number;
 }
+
+/** A subtask touching more files than this is too big for one architecture step (8 file-reading turns) and one reply. */
+export const MAX_READ_FILES = 10;
+export const MAX_WRITE_FILES = 6;
 
 export const DEFAULT_PLAN_LIMITS: PlanLimits = { maxEpics: 3, maxSubtasks: 8 };
 
@@ -212,7 +231,11 @@ export async function projectDirWarnings(dir: string): Promise<string[]> {
   }
   if (!entries.length) return [];
   const shown = entries.slice(0, 8).join(", ");
+  const dirty = await dirtyFiles(dir);
   return [
+    ...(dirty.length
+      ? [`CẢNH BÁO ĐỎ: git của thư mục có ${dirty.length} file đang sửa dở chưa commit (${dirty.slice(0, 8).join(", ")}${dirty.length > 8 ? ", …" : ""}). Kế hoạch mới sẽ ghi lẫn vào và khi task bị từ chối, việc hoàn tác file có thể động tới các file này. Commit làm mốc hoặc dọn trước, rồi mới duyệt.`]
+      : []),
     `Thư mục đã có ${entries.length} mục (${shown}${entries.length > 8 ? ", …" : ""}). Nếu đó là dự án khác, code mới sẽ trộn vào và lệnh kiểm tra có thể chạy nhầm sang code cũ — nên dùng một thư mục riêng.`,
   ];
 }
@@ -283,9 +306,11 @@ export function buildPlanPrompt(
     "- verifyCommands on a subtask or epic: extra commands, run after the baseline, that exercise exactly the files that task writes and the baseline doesn't cover — e.g. \"python3 -m pytest -q content/scripts/test_x.py\", \"bash -n scripts/run.sh\", running a generator script and building what it produces. Every kind of file a task writes (Python, shell, generators, configs) must be exercised by the baseline or by its own commands. All commands run in a disposable copy of the project, so commands with side effects are safe.",
     "- Never use python3 -I (or -P) in a command that runs or imports the project's own code (python3 -m <package>, python3 -c \"import <package>...\"): isolated mode drops the project directory from sys.path, so the import fails however correct the code is — a task once failed 15 attempts on this alone. Plain python3 runs from the project root, which is what these commands need.",
     "- An iOS app build must target a concrete simulator, the way Xcode's Run does: xcodebuild ... build -destination 'platform=iOS Simulator,name=<an installed iPhone simulator>'. \"generic/platform=iOS Simulator\" alone is not enough — it passed while Run on a real simulator failed.",
+    "- requiredInputs (top level): files, folders or environment variables that a HUMAN must provide and that no task may invent — the spec the goal refers to, real fixtures, a config with real values, a required API key. Only list ones the work cannot start without; the project survey below says what already exists, and a listed input that is already there is simply fine. kind is \"file\", \"dir\" or \"env\"; path is relative to the project folder (or the variable name for env).",
+    "- readFiles / writeFiles on a subtask: the project files (paths relative to the project folder) it must read to do its work, and the ones it creates or changes. Required whenever the project already has code. At most " + MAX_READ_FILES + " readFiles and " + MAX_WRITE_FILES + " writeFiles per subtask: if it needs more, split it. Two subtasks that write the same file are run one after the other, so put shared wiring (a __main__.py, a config, a types file) in ONE subtask, or in the epic's integration task, instead of in several.",
     "You have no tools in this step and cannot read any files: plan from the goal text alone. If the goal says files must be read or inspected, that is work for the tasks — each task's architecture step can open the project's files — so put it into their descriptions instead of trying to do it now.",
     "Reply with ONLY one JSON object, no prose before or after, in exactly this shape:",
-    '{"summary": "...", "epics": [{"id": "E1", "title": "...", "owner": "AG-05", "goal": "...", "rationale": "...", "acceptanceCriteria": ["..."], "subtasks": [{"id": "E1.S1", "title": "...", "owner": "AG-03", "description": "...", "rationale": "...", "inputs": "...", "acceptanceCriteria": ["..."], "dependsOn": [], "verifyCommands": []}], "verifyCommands": []}], "verifyCommands": ["..."]}',
+    '{"summary": "...", "epics": [{"id": "E1", "title": "...", "owner": "AG-05", "goal": "...", "rationale": "...", "acceptanceCriteria": ["..."], "subtasks": [{"id": "E1.S1", "title": "...", "owner": "AG-03", "description": "...", "rationale": "...", "inputs": "...", "acceptanceCriteria": ["..."], "dependsOn": [], "readFiles": [], "writeFiles": [], "verifyCommands": []}], "verifyCommands": []}], "requiredInputs": [{"path": "SPEC.md", "kind": "file", "reason": "..."}], "verifyCommands": ["..."]}',
     ...(environment ? ["", `This machine: ${environment}`] : []),
     ...(survey
       ? [
@@ -307,12 +332,12 @@ export function buildPlanPrompt(
 
 /** The role's own review standards go last, before the verdict line (the mock agent and verdict.ts key off the leading "REVIEW:"). */
 function planReviewPrompt(guidance?: string): string {
-  return (
+  return withRole(
   "REVIEW: You are reviewing the boss's work plan before the CEO sees it and before any team starts. Check that: the epics and subtasks together actually achieve the goal (nothing important missing, nothing off-goal); each subtask is concrete and owned by a fitting specialist; acceptance criteria are specific and testable; dependencies are real and don't serialize work that could run in parallel. " +
   "Also check verifyCommands: they must really build and test this goal's code (not a placeholder, not some other project). " +
-  "Approve if it's sound. Otherwise reject and list exactly what to change (which epic/subtask, what to add/remove/reword). " + +
-    (guidance ?? "") +
-    VERDICT_INSTRUCTION
+  "Approve if it's sound. Otherwise reject and list exactly what to change (which epic/subtask, what to add/remove/reword). " +
+    VERDICT_INSTRUCTION,
+    guidance,
   );
 }
 
@@ -452,6 +477,8 @@ export function parsePlan(text: string, departments: Department[], limits: PlanL
         rationale: typeof s?.rationale === "string" ? s.rationale.trim() : "",
         inputs: typeof s?.inputs === "string" ? s.inputs.trim() : "",
         verifyCommands: commandList(s?.verifyCommands),
+        readFiles: fileList(s?.readFiles),
+        writeFiles: fileList(s?.writeFiles),
       };
     });
     return {
@@ -476,10 +503,96 @@ export function parsePlan(text: string, departments: Department[], limits: PlanL
     s.dependsOn = [...new Set(kept)];
   }
   assertAcyclic(new Map(allSubtasks.map((s) => [s.id, s.dependsOn])));
+  for (const s of allSubtasks) {
+    if ((s.readFiles?.length ?? 0) > MAX_READ_FILES) throw new Error(`subtask ${s.id} reads ${s.readFiles!.length} files (limit ${MAX_READ_FILES}) — split it into smaller subtasks`);
+    if ((s.writeFiles?.length ?? 0) > MAX_WRITE_FILES) throw new Error(`subtask ${s.id} writes ${s.writeFiles!.length} files (limit ${MAX_WRITE_FILES}) — split it into smaller subtasks`);
+  }
+  serializeSharedWrites(allSubtasks, notes);
 
   const verifyCommands = commandList(raw.verifyCommands);
   if (!verifyCommands.length) notes.push("Plan: Claude proposed no verification commands — set them before approving.");
-  return { plan: { summary: typeof raw.summary === "string" ? raw.summary.trim() : "", epics, verifyCommands }, notes };
+  const requiredInputs = parseRequiredInputs(raw.requiredInputs, notes);
+  return { plan: { summary: typeof raw.summary === "string" ? raw.summary.trim() : "", epics, verifyCommands, ...(requiredInputs.length ? { requiredInputs } : {}) }, notes };
+}
+
+/** Project-relative file paths, cleaned and without duplicates; anything that is not a usable path is dropped. */
+function fileList(v: unknown): string[] {
+  if (!Array.isArray(v)) return [];
+  const out: string[] = [];
+  for (const item of v) {
+    if (typeof item !== "string") continue;
+    const rel = normalizeRelPath(item.trim().replace(/^`|`$/g, ""));
+    if (rel && !rel.includes("*") && !out.includes(rel)) out.push(rel);
+  }
+  return out;
+}
+
+function parseRequiredInputs(v: unknown, notes: string[]): RequiredInput[] {
+  if (!Array.isArray(v)) return [];
+  const out: RequiredInput[] = [];
+  for (const item of v) {
+    const raw = typeof item?.path === "string" ? item.path.trim() : "";
+    const kind = item?.kind === "dir" || item?.kind === "env" ? item.kind : "file";
+    const p = kind === "env" ? (/^[A-Za-z_][A-Za-z0-9_]*$/.test(raw) ? raw : undefined) : normalizeRelPath(raw);
+    if (!p) {
+      notes.push(`Plan: ignored a requiredInputs entry with an unusable path "${raw}".`);
+      continue;
+    }
+    if (!out.some((o) => o.path === p && o.kind === kind)) out.push({ path: p, kind, reason: typeof item?.reason === "string" ? item.reason.trim() : "" });
+  }
+  return out;
+}
+
+/** True when `from` already waits (directly or through others) for `to`. */
+function reaches(deps: Map<string, string[]>, from: string, to: string, seen = new Set<string>()): boolean {
+  if (from === to) return true;
+  if (seen.has(from)) return false;
+  seen.add(from);
+  return (deps.get(from) ?? []).some((d) => reaches(deps, d, to, seen));
+}
+
+/**
+ * Two subtasks that write the same file and could run at the same time would each start from the file as it was on
+ * disk and the later one would overwrite the earlier one's work: the later one (in plan order) now waits for the earlier.
+ */
+function serializeSharedWrites(subtasks: PlanSubtask[], notes: string[]): void {
+  const deps = new Map(subtasks.map((s) => [s.id, s.dependsOn]));
+  for (let j = 1; j < subtasks.length; j++) {
+    for (let i = 0; i < j; i++) {
+      const a = subtasks[i];
+      const b = subtasks[j];
+      const shared = (a.writeFiles ?? []).filter((f) => b.writeFiles?.includes(f));
+      if (!shared.length || reaches(deps, b.id, a.id) || reaches(deps, a.id, b.id)) continue;
+      b.dependsOn = [...b.dependsOn, a.id];
+      notes.push(`Subtask ${b.id} now waits for ${a.id}: both write ${shared.join(", ")}, and running them side by side would overwrite one with the other.`);
+    }
+  }
+}
+
+/** Required inputs that are not there: the CEO is told which, and approval waits until they exist (or is confirmed anyway). */
+export async function missingRequiredInputs(dir: string, inputs: RequiredInput[] | undefined): Promise<RequiredInput[]> {
+  const missing: RequiredInput[] = [];
+  for (const input of inputs ?? []) {
+    if (input.kind === "env") {
+      if (!process.env[input.path]) missing.push(input);
+      continue;
+    }
+    const abs = path.resolve(dir, input.path);
+    if (abs !== path.resolve(dir) && !abs.startsWith(path.resolve(dir) + path.sep)) continue;
+    try {
+      const info = await lstat(abs);
+      if (input.kind === "dir") {
+        if (!info.isDirectory() || !(await readdir(abs)).some((e) => e !== ".DS_Store" && e !== ".gitkeep")) missing.push(input);
+      } else if (!info.isFile()) missing.push(input);
+    } catch {
+      missing.push(input);
+    }
+  }
+  return missing;
+}
+
+export function describeMissingInputs(missing: RequiredInput[]): string {
+  return missing.map((m) => `- ${m.kind === "env" ? "biến môi trường " : m.kind === "dir" ? "thư mục " : "file "}${m.path}${m.reason ? ` — ${m.reason}` : ""}`).join("\n");
 }
 
 /** Plain-text rendering of a plan, for the reviewer. */
@@ -491,8 +604,10 @@ export function renderPlan(plan: WorkPlan): string {
       lines.push(`  ${s.id} [${s.owner}] ${s.title}${s.dependsOn.length ? ` (after ${s.dependsOn.join(", ")})` : ""}`, `    ${s.description}`, `    Why this owner: ${s.rationale || "(not given)"} · Builds on: ${s.inputs || "(not given)"}`);
       lines.push(...s.acceptanceCriteria.map((c) => `    AC: ${c}`));
       if (s.verifyCommands?.length) lines.push(`    Own verifyCommands: ${s.verifyCommands.join(" && ")}`);
+      if (s.readFiles?.length || s.writeFiles?.length) lines.push(`    Reads: ${s.readFiles?.join(", ") || "-"} · Writes: ${s.writeFiles?.join(", ") || "-"}`);
     }
   }
+  if (plan.requiredInputs?.length) lines.push("", "Required inputs from the CEO:", ...plan.requiredInputs.map((r) => `  ${r.kind} ${r.path}: ${r.reason}`));
   lines.push("", `Baseline verifyCommands (every task): ${plan.verifyCommands?.length ? plan.verifyCommands.join(" && ") : "(none proposed)"}`);
   for (const e of plan.epics) if (e.verifyCommands?.length) lines.push(`${e.id} integration verifyCommands: ${e.verifyCommands.join(" && ")}`);
   return lines.join("\n");
@@ -546,7 +661,7 @@ export async function draftAndReviewPlan(
     opts.onRound?.(round, "draft");
     const asked = [feedback, unusable].filter(Boolean).join("\n\n");
     const prompt = buildPlanPrompt(goal, departments, limits, asked ? { previous, feedback: asked } : undefined, opts.environment, opts.survey, opts.playbook);
-    const draft = await agents.claude.send(prompt, { title: goal }, opts.send);
+    const draft = await agents.claude.send(prompt, { title: goal }, { ...opts.send, stage: "plan_draft", slotId: "AG-01" });
     if (FAKE_TOOL_CALL_RE.test(draft.content)) {
       unusable =
         "Your previous reply tried to run a tool or command. You have no tools in this step and cannot read files — plan from the goal text alone, and leave any file reading to the tasks' architecture step. Reply with only the JSON object in the required shape.";
@@ -564,7 +679,7 @@ export async function draftAndReviewPlan(
     let verdict: "approve" | "reject" | undefined;
     let reviewText = "";
     try {
-      const review = await sendReview(agents.gemini, planReviewPrompt(opts.reviewGuidance), { title: goal, ideaBrief: renderPlan(last.plan) }, { ...opts.send, tier: "strong", strongModel: opts.reviewModel });
+      const review = await sendReview(agents.gemini, planReviewPrompt(opts.reviewGuidance), { title: goal, ideaBrief: renderPlan(last.plan) }, { ...opts.send, tier: "strong", strongModel: opts.reviewModel, stage: "plan_review", slotId: "AG-01" });
       verdict = review.verdict;
       reviewText = review.content;
     } catch (err) {
@@ -592,6 +707,7 @@ function sharedBriefFor(record: WorkPlanRecord, plan: WorkPlan, epic: PlanEpic, 
     `Your epic: ${epic.id} — ${epic.title}${epic.goal ? `: ${epic.goal}` : ""}`,
     `Epic acceptance criteria:\n${epic.acceptanceCriteria.map((c) => `- ${c}`).join("\n")}`,
     others.length ? `Other work in this plan, owned by teammates (don't duplicate it):\n${others.join("\n")}` : "",
+    record.ledgerNote ?? "",
   ]
     .filter(Boolean)
     .join("\n\n");
@@ -621,10 +737,11 @@ export function materializePlan(record: WorkPlanRecord, projectConfig?: ProjectC
         {
           title: `${s.id} · ${s.title}`,
           slotId: s.owner,
-          ideaBrief: s.description,
+          ideaBrief: s.readFiles?.length || s.writeFiles?.length ? `${s.description}\n\nPlanned files — reads: ${s.readFiles?.join(", ") || "none"}; writes: ${s.writeFiles?.join(", ") || "none"}.` : s.description,
           acceptanceCriteria: s.acceptanceCriteria,
           sharedBrief: sharedBriefFor(record, plan, epic, s.id),
           planRef: { planId: record.id, epicId: epic.id, subtaskId: s.id },
+          plannedFiles: [...new Set([...(s.writeFiles ?? []), ...(s.readFiles ?? [])])],
         },
         forTask(s.verifyCommands),
       );

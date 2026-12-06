@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { PRUNE_LIMITS, pruneContext } from "../src/orchestrator/contextPruning.js";
+import { PRUNE_LIMITS, condenseVerificationLog, pruneContext } from "../src/orchestrator/contextPruning.js";
 import { formatContext } from "../src/agents/context.js";
 import type { TaskContext } from "../src/types.js";
 
@@ -38,7 +38,7 @@ describe("pruneContext", () => {
     expect(out.verificationLog!.length).toBeLessThan(PRUNE_LIMITS.verificationLogTail + 100);
     expect(out.verificationLog).toContain("THE ACTUAL FAILURE");
     expect(out.implementationDiff!.length).toBeLessThan(PRUNE_LIMITS.implementationDiffHead + 100);
-    expect(out.ideaBrief).toBeUndefined();
+    expect(out.ideaBrief).toBe("brief");
   });
 
   it("gives the engineer the spec, criteria and handoffs — and its previous attempt only on a fix round", () => {
@@ -57,6 +57,32 @@ describe("pruneContext", () => {
     const full = formatContext(ctx).length;
     for (const stage of ["architecture", "architecture_review", "implementation", "review_gemini", "review_claude"] as const) {
       expect(formatContext(pruneContext(stage, ctx)).length).toBeLessThan(full * 0.6);
+    }
+  });
+});
+
+describe("review evidence for epic integration tasks", () => {
+  const filler = Array.from({ length: 200 }, (_, i) => `noise line ${i} ${"x".repeat(20)}`);
+
+  it("keeps test lines of the upstream tasks' files, not just the file this task wrote", () => {
+    const log = ["$ python -m unittest -v", ...filler, "test_parse (tests.test_parse.ParseCase.test_parse) ... ok", "Ran 1 tests", "OK"].join("\n");
+    const out = condenseVerificationLog(log, ["tests/test_integration.py", "tests/test_parse.py"]);
+    expect(out).toContain("test_parse (tests.test_parse.ParseCase.test_parse) ... ok");
+    expect(condenseVerificationLog(log, ["tests/test_integration.py"])).not.toContain("test_parse (tests.test_parse");
+  });
+
+  it("keeps the result line that follows a warning printed in the middle of a test line", () => {
+    const log = ["$ python -m unittest -v", ...filler, "test_bomb (tests.test_http.BombOverHttpPath.test_bomb) ... ", "ResourceWarning: unclosed socket", "ok", ...filler].join("\n");
+    expect(condenseVerificationLog(log, ["tests/test_http.py"])).toMatch(/BombOverHttpPath[^\n]*\n[^\n]*ResourceWarning[^\n]*\nok/);
+  });
+
+  it("gives both reviewers the upstream summary and the idea brief", () => {
+    const ctx = { ...bigContext(), implementationFiles: ["tests/test_integration.py"] };
+    for (const stage of ["review_gemini", "review_claude"] as const) {
+      const pruned = pruneContext(stage, ctx);
+      expect(pruned.upstream?.[0].files).toEqual(["a.ts"]);
+      expect(pruned.upstream?.[0].specExcerpt).toBe("");
+      expect(pruned.ideaBrief).toBe("brief");
     }
   });
 });

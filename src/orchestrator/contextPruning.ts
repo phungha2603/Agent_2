@@ -13,7 +13,14 @@ export const PRUNE_LIMITS = {
 /** A review's verification log: evidence lines first, then the length cap — capping first cut off the passing tests of the file under review. */
 function reviewLog(ctx: TaskContext): string | undefined {
   if (!ctx.verificationLog) return ctx.verificationLog;
-  return tail(condenseVerificationLog(ctx.verificationLog, ctx.implementationFiles ?? []), PRUNE_LIMITS.verificationLogTail);
+  // An epic's integration task writes one file but must prove its subtasks' files too, so their test lines are evidence as well.
+  const upstreamFiles = (ctx.upstream ?? []).flatMap((u) => u.files);
+  return tail(condenseVerificationLog(ctx.verificationLog, [...(ctx.implementationFiles ?? []), ...upstreamFiles]), PRUNE_LIMITS.verificationLogTail);
+}
+
+/** What the reviewers need of each upstream task to judge the epic's scope: who, what, which files — not its spec. */
+function compactUpstream(ctx: TaskContext): TaskContext["upstream"] {
+  return ctx.upstream?.map((u) => ({ ...u, specExcerpt: "" }));
 }
 
 function head(text: string | undefined, max: number): string | undefined {
@@ -98,6 +105,7 @@ export function pruneContext(stage: Stage, ctx: TaskContext): TaskContext {
         ...base,
         sharedBrief: ctx.sharedBrief,
         ideaBrief: ctx.ideaBrief,
+        upstream: compactUpstream(ctx),
         acceptanceCriteria: ctx.acceptanceCriteria,
         architectureSpec: ctx.architectureSpec,
         implementationFiles: ctx.implementationFiles,
@@ -110,6 +118,8 @@ export function pruneContext(stage: Stage, ctx: TaskContext): TaskContext {
     case "review_claude":
       return {
         ...base,
+        ideaBrief: head(ctx.ideaBrief, 4000),
+        upstream: compactUpstream(ctx),
         acceptanceCriteria: ctx.acceptanceCriteria,
         architectureSpec: ctx.architectureSpec,
         implementationFiles: ctx.implementationFiles,
@@ -135,6 +145,9 @@ const KEY_LINE = [
 // The runner's own "FAILED:" line or a test runner's failure header — not any
 // "error" text, which passing tests print on purpose when testing error paths.
 const FAILURE = /^FAILED\b|^(FAIL|ERROR): |^== .* FAILED ==$/m;
+// unittest -v: "test_x (pkg.Mod.Class.test_x) ... " then maybe stderr, then "ok" / "FAIL" / "skipped ..." on a later line.
+const TEST_RESULT = /\.\.\. (ok|FAIL|ERROR|skipped\b.*|expected failure|unexpected success)$|^(ok|FAIL|ERROR|skipped\b.*)$/;
+const TEST_NAME_NO_RESULT = / \.\.\.\s*$/;
 const SMALL_SECTION_CHARS = 1500;
 const FAILURE_TAIL_LINES = 80;
 
@@ -168,11 +181,17 @@ export function condenseVerificationLog(log: string, writtenFiles: string[]): st
         if (omitted) kept.push(`… (${omitted} line(s) omitted)`);
         omitted = 0;
       };
+      // A warning printed between a test's name and its "... ok" splits the line: keep the next lines up to the result.
+      let carry = 0;
       lines.forEach((line, i) => {
-        if (i >= tailStart || isKey(line)) {
+        const keep = i >= tailStart || isKey(line) || carry > 0;
+        if (keep) {
           flush();
           kept.push(line);
         } else omitted++;
+        if (TEST_RESULT.test(line)) carry = 0;
+        else if (isKey(line) && TEST_NAME_NO_RESULT.test(line)) carry = 3;
+        else if (carry > 0) carry--;
       });
       flush();
       return kept.join("\n");

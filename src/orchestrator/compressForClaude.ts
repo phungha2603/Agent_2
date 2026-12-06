@@ -40,7 +40,7 @@ export async function compressForClaude(gemini: Agent, context: TaskContext, sig
 
   let reply: string;
   try {
-    reply = (await gemini.send(prompt, { title: context.title }, { signal, taskId })).content;
+    reply = (await gemini.send(prompt, { title: context.title }, { signal, taskId, stage: "compress" })).content;
   } catch (err) {
     if (isAbortError(err, signal)) throw err;
     return context;

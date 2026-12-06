@@ -91,6 +91,10 @@ export interface ClaudeCliEvent {
   tools?: string[];
   /** Text of a completed assistant turn — a fallback when there are no partial deltas. */
   assistantText?: string;
+  /** Calls the model made in a completed assistant turn, with what they asked for ("Read src/a.ts"). */
+  toolCalls?: { id: string; label: string }[];
+  /** What tools returned, in the user turn that follows. */
+  toolResults?: { id: string; text: string }[];
   /** The final result line. */
   result?: { text: string; isError: boolean; subtype?: string; usage?: TokenUsage };
 }
@@ -120,7 +124,20 @@ export function parseClaudeCliLine(line: string): ClaudeCliEvent {
     const blocks: any[] = obj.message?.content ?? [];
     const tools = blocks.filter((b) => b?.type === "tool_use").map((b) => String(b.name ?? "tool"));
     const text = blocks.filter((b) => b?.type === "text").map((b) => b.text ?? "").join("");
-    return { tools: tools.length ? tools : undefined, assistantText: text || undefined };
+    const toolCalls = blocks
+      .filter((b) => b?.type === "tool_use" && typeof b.id === "string")
+      .map((b) => ({ id: String(b.id), label: `${b.name ?? "tool"} ${b.input?.file_path ?? b.input?.pattern ?? b.input?.path ?? ""}`.trim() }));
+    return { tools: tools.length ? tools : undefined, assistantText: text || undefined, toolCalls: toolCalls.length ? toolCalls : undefined };
+  }
+  if (obj?.type === "user") {
+    const blocks: any[] = Array.isArray(obj.message?.content) ? obj.message.content : [];
+    const toolResults = blocks
+      .filter((b) => b?.type === "tool_result" && typeof b.tool_use_id === "string")
+      .map((b) => ({
+        id: String(b.tool_use_id),
+        text: typeof b.content === "string" ? b.content : Array.isArray(b.content) ? b.content.map((c: any) => (typeof c?.text === "string" ? c.text : "")).join("") : "",
+      }));
+    return toolResults.length ? { toolResults } : {};
   }
   if (obj?.type === "result") {
     const isError = obj.is_error === true || (typeof obj.subtype === "string" && obj.subtype !== "success");

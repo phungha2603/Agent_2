@@ -223,7 +223,7 @@ export function buildPipelineConfig(): PipelineConfig {
     },
     maxImplementationAttempts: num("MAX_IMPLEMENTATION_ATTEMPTS", 3),
     maxReviewRejections: num("MAX_REVIEW_REJECTIONS", 3),
-    maxArchitectureRounds: num("MAX_ARCHITECTURE_ROUNDS", 20),
+    maxArchitectureRounds: num("MAX_ARCHITECTURE_ROUNDS", 6),
     maxAutoRecoveries: num("MAX_AUTO_RECOVERIES", 1),
     isolation: buildIsolationConfig(),
     claudeModels: {

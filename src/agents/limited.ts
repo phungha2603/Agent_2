@@ -1,4 +1,4 @@
-import type { Agent, AgentResponse, SendOptions, TaskContext } from "../types.js";
+import type { Agent, AgentResponse, CallStage, SendOptions, TaskContext } from "../types.js";
 import type { Semaphore } from "../orchestrator/semaphore.js";
 import { formatContext } from "./context.js";
 
@@ -16,6 +16,11 @@ export interface CallRecord {
   output: string;
   verdict?: string;
   error?: string;
+  /** False when the call threw (timed out, out of turns, stopped…): `error` says why. Older log lines lack it; readCalls fills it in. */
+  ok: boolean;
+  stage?: CallStage;
+  slotId?: string;
+  model?: string;
 }
 
 export interface EngineActivityHooks {
@@ -77,6 +82,10 @@ export function limitAgent(agent: Agent, sem: Semaphore, engine: EngineName, hoo
           output,
           verdict: res?.verdict,
           error,
+          ok: error === undefined,
+          ...(opts?.stage ? { stage: opts.stage } : {}),
+          ...(opts?.slotId ? { slotId: opts.slotId } : {}),
+          ...(opts?.model || opts?.strongModel ? { model: opts.model ?? opts.strongModel } : {}),
         });
       }
     },

@@ -192,7 +192,7 @@ function planProjectBlock(plan, editable) {
     <input class="feedback-input" data-plan-ghexisting="${esc(plan.id)}" value="${esc(p.githubExisting ?? "")}" placeholder="owner/tên" />
     <label class="panel-sub">Lệnh kiểm tra nền (mọi task đều chạy): mỗi dòng một lệnh${p.commandsByCeo ? "" : ", Claude đề xuất"}. Lệnh riêng của từng task xem trong cây việc.</label>
     <textarea class="feedback-input" rows="3" data-plan-cmds="${esc(plan.id)}" placeholder="ví dụ: swift build&#10;swift test">${esc((p.verifyCommands ?? []).join("\n"))}</textarea>
-    ${warnings}${missing}
+    ${warnings}${missing}${confirmBlock(plan, p)}
     <label class="panel-sub">Khi nào task sau được bắt đầu</label>
     <select class="feedback-input" data-plan-handoff="${esc(plan.id)}">
       <option value="done"${p.handoffOn === "done" ? " selected" : ""}>Chỉ sau khi tôi duyệt task trước (an toàn: nên dùng khi sửa dự án có sẵn)</option>
@@ -203,6 +203,18 @@ function planProjectBlock(plan, editable) {
     <label class="check"><input type="checkbox" data-plan-skipreview="${esc(plan.id)}"${p.skipClaudeReviewWhenGreen ? " checked" : ""} /> Bỏ Claude review khi Gemini đã duyệt và không có cảnh báo đỏ (task nghiệm thu và yêu cầu sửa của bạn luôn qua Claude)</label>
     <div class="row-inline"><button class="btn btn-small-inline" data-action="plan-project-save" data-plan="${esc(plan.id)}">Lưu thư mục & lệnh</button></div>
   </div>`;
+}
+
+/** Inputs only the CEO can supply and a dirty git tree: approval stops on both until fixed, or confirmed on purpose. */
+function confirmBlock(plan, p) {
+  const inputs = plan.requiredInputs ?? [];
+  const dirty = (p.warnings ?? []).some((w) => w.includes("git của thư mục"));
+  const list = inputs.length
+    ? `<div class="feedback-box">${ico("alert")} Kế hoạch cần bạn cung cấp (kiểm tra thật trên đĩa khi bấm Duyệt):<ul>${inputs.map((r) => `<li><code>${esc(r.path)}</code>${r.reason ? ` — ${esc(r.reason)}` : ""}</li>`).join("")}</ul></div>
+       <label class="check"><input type="checkbox" data-plan-allow-inputs="${esc(plan.id)}" /> Vẫn duyệt dù còn thiếu các đầu vào trên (AI có thể phải tự đoán)</label>`
+    : "";
+  const gitBox = dirty ? `<label class="check"><input type="checkbox" data-plan-allow-dirty="${esc(plan.id)}" /> Vẫn duyệt dù git đang có file sửa dở (không khuyến nghị: commit hoặc dọn trước)</label>` : "";
+  return list + gitBox;
 }
 
 function planProjectInputs(planId) {
@@ -226,6 +238,10 @@ function planProjectInputs(planId) {
   if (ghBox) out.githubRepo = ghBox.checked;
   const ghExisting = q(`[data-plan-ghexisting="${CSS.escape(planId)}"]`);
   if (ghExisting) out.githubExisting = ghExisting.value.trim();
+  const allowInputs = q(`[data-plan-allow-inputs="${CSS.escape(planId)}"]`);
+  if (allowInputs?.checked) out.allowMissingInputs = true;
+  const allowDirty = q(`[data-plan-allow-dirty="${CSS.escape(planId)}"]`);
+  if (allowDirty?.checked) out.allowDirtyTree = true;
   return out;
 }
 

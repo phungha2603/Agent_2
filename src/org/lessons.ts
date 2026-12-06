@@ -20,6 +20,8 @@ export interface Lesson {
   createdAt: string;
   decidedAt?: string;
   source?: { taskId: string; title: string };
+  /** Where in the pipeline the feedback it came from was given (the last entry's step); absent on older lessons and on CEO send-backs. */
+  stage?: "architecture" | "implementation" | "review";
   /** The raw feedback the proposal was written from, kept when `text` is an AI summary of it. */
   original?: string;
 }
@@ -42,6 +44,7 @@ export function buildLessonPrompt(task: TaskRecord): string {
     "Yêu cầu: trả lời BẰNG TIẾNG VIỆT, đúng 1–2 câu, là một QUY TẮC CHUNG áp dụng được cho các task sau",
     "(không kể lại task này, không nhắc tên file hay tên task). Bắt đầu bằng động từ hoặc \"Khi …\".",
     "Không dùng markdown, không tiêu đề, không giải thích thêm. Chỉ trả về nội dung bài học.",
+    "NGOẠI LỆ: nếu phản hồi từ chối chỉ vì hệ thống không đưa đủ bằng chứng cho người duyệt (log bị cắt, thiếu kết quả test), hoặc vì thiếu file/đầu vào mà con người phải cung cấp — tức là không phải lỗi thiết kế hay lỗi code của vị trí này — thì trả về đúng một từ: SKIP_LESSON",
   ].join("\n");
 }
 
@@ -146,6 +149,9 @@ export function decideLesson(id: string, decision: "accept" | "dismiss" | "remov
  * away from them — pending until the CEO turns it into a general rule.
  * Nothing is proposed for a task that went through cleanly.
  */
+const STAGE_OF_FEEDBACK: Record<string, Lesson["stage"]> = { architecture: "architecture", review: "review", role_check: "implementation" };
+const SKIP_LESSON_RE = /^\W*SKIP_LESSON\b/i;
+
 export async function proposeLessonFrom(task: TaskRecord, summarize?: LessonSummarizer): Promise<Lesson | undefined> {
   const log = task.feedbackLog ?? [];
   if (!task.slotId || !log.length) return undefined;
@@ -157,7 +163,10 @@ export async function proposeLessonFrom(task: TaskRecord, summarize?: LessonSumm
   // Skip the AI call when this task already has a pending proposal; the locked check below is still the real guard.
   if (summarize && !(await loadLessons()).some((l) => l.source?.taskId === task.id && l.status === "pending")) {
     try {
-      const rule = cleanSummary((await summarize(buildLessonPrompt(task), task)) ?? "");
+      const reply = (await summarize(buildLessonPrompt(task), task)) ?? "";
+      // The rejection was the environment's fault (missing evidence, missing human input): nothing for this role to learn.
+      if (SKIP_LESSON_RE.test(reply.trim())) return undefined;
+      const rule = cleanSummary(reply);
       if (rule.length >= 15) {
         text = rule;
         summarized = true;
@@ -167,11 +176,12 @@ export async function proposeLessonFrom(task: TaskRecord, summarize?: LessonSumm
     }
   }
   const slotId = task.slotId;
+  const stage = STAGE_OF_FEEDBACK[log[log.length - 1].kind];
   const now = new Date().toISOString();
   // The duplicate check lives inside the locked update: two shipments of one task at once would both pass it outside.
   return update((lessons) => {
     if (lessons.some((l) => l.source?.taskId === task.id && l.status === "pending")) return undefined;
-    const lesson: Lesson = { id: randomUUID(), slotId, text, status: "pending", createdAt: now, source: { taskId: task.id, title: task.context.title }, ...(summarized ? { original: raw } : {}) };
+    const lesson: Lesson = { id: randomUUID(), slotId, text, status: "pending", createdAt: now, source: { taskId: task.id, title: task.context.title }, ...(stage ? { stage } : {}), ...(summarized ? { original: raw } : {}) };
     lessons.push(lesson);
     return lesson;
   });

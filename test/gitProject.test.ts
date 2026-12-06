@@ -3,7 +3,7 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from 
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { describe, expect, it } from "vitest";
-import { commitTaskFiles, discardTaskFiles, ensureProjectRepo, isGitRepo } from "../src/verify/gitProject.js";
+import { commitTaskFiles, dirtyFiles, discardTaskFiles, ensureProjectRepo, isGitRepo, repoNameFor } from "../src/verify/gitProject.js";
 
 function repo(): string {
   const dir = mkdtempSync(path.join(tmpdir(), "git-project-"));
@@ -95,5 +95,25 @@ describe("deleted files", () => {
     expect(existsSync(nodePath.join(dir, "old.txt"))).toBe(true);
     rmSync(nodePath.join(dir, "old.txt"));
     expect(await commitTaskFiles(dir, ["old.txt"], "remove old")).toBeTruthy(); // approved: the deletion is a commit
+  });
+});
+
+describe("dirty tree and repository names", () => {
+  it("lists modified and untracked files, and nothing for a clean or non-repo folder", async () => {
+    const dir = repo();
+    expect(await dirtyFiles(dir)).toEqual([]);
+    writeFileSync(path.join(dir, "keep.txt"), "edited\n");
+    mkdirSync(path.join(dir, "sub"));
+    writeFileSync(path.join(dir, "sub", "new.txt"), "x\n");
+    expect((await dirtyFiles(dir)).sort()).toEqual(["keep.txt", "sub/new.txt"]);
+    expect(await dirtyFiles(mkdtempSync(path.join(tmpdir(), "plain-")))).toEqual([]);
+  });
+
+  it("never builds a repository name like '4-' from a folder name", () => {
+    expect(repoNameFor("4-")).toBe("project-4");
+    expect(repoNameFor("4--2")).toBe("project-42");
+    expect(repoNameFor("--")).toBe("project-app");
+    expect(repoNameFor("trend-radar")).toBe("trend-radar");
+    expect(repoNameFor("ứng dụng chi tiêu")).toBe("ng-d-ng-chi-ti-u");
   });
 });

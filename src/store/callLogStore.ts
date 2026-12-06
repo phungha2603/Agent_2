@@ -57,7 +57,8 @@ export async function readCalls(id: string, opts: { summary?: boolean } = {}): P
   for (const line of text.split("\n")) {
     if (!line.trim()) continue;
     try {
-      const rec = JSON.parse(line) as CallRecord;
+      const parsed = JSON.parse(line) as CallRecord;
+      const rec: CallRecord = { ...parsed, ok: parsed.ok ?? !parsed.error };
       out.push(opts.summary ? { ...rec, prompt: "", output: "", promptChars: rec.prompt?.length ?? 0, outputChars: rec.output?.length ?? 0 } : rec);
     } catch {
       // A line cut off by a crash mid-append — skip it, keep the rest.
