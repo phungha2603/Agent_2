@@ -5,8 +5,8 @@ import path from "node:path";
 import { writeFileAtomic } from "../store/atomicWrite.js";
 import { UserError } from "../orchestrator/scheduler.js";
 import { childEnv } from "./video/env.js";
-import { buildReport, formatReport, type TrendReport } from "./trendReport.js";
-import { dayStart, formatSlot, lastSlot, nextSlot, VN_OFFSET_MS } from "./trendSlots.js";
+import { buildReport, formatTelegramReport, type TrendReport } from "./trendReport.js";
+import { COVER_MS, dayStart, formatSlot, lastSlot, nextSlot, VN_OFFSET_MS } from "./trendSlots.js";
 
 export { nextSlot, parseSlots } from "./trendSlots.js";
 
@@ -34,6 +34,8 @@ export interface TrendTopic {
   angles: string[];
   classified: boolean;
   score: number;
+  /** How the tool built `score` (weighted parts and the single-source factor); absent in older data. */
+  scoreParts?: { recency: number; breadth: number; velocity: number; audience: number; penalty: number };
 }
 
 export interface TrendFeed {
@@ -55,6 +57,8 @@ export interface TrendRun {
   step?: TrendStep;
   ok?: boolean;
   error?: string;
+  /** Set when the CEO pressed Stop: not a failure, and the slot it was running for is not retried. */
+  userStopped?: boolean;
   /** Batches the tool asked for and how many Gemini answered; `error` is why the rest were left unclassified. */
   classify?: { batches: number; answered: number; error?: string };
   topics?: number;
@@ -100,11 +104,11 @@ const MAX_RUNS = 120;
 const REPORT_AFTER_LAST_SLOT_MIN = 30;
 /** After the dashboard starts, wait this long before catching up a missed slot, so a quick stop-and-start starts nothing half-way. */
 const BOOT_GRACE_MS = 2 * 60_000;
-/** A good run this soon before a slot already covers it: no second run right after one. */
-const COVER_MS = 3 * 3_600_000;
 const RETRY_GAP_MS = 10 * 60_000;
 const MAX_ATTEMPTS_PER_SLOT = 3;
 const TICK_MS = 60_000;
+/** Safety cap on the batches the tool asks Gemini to classify in one run; the tool's own `maxBatchesPerRun` is the real limit. */
+const MAX_CLASSIFY_BATCHES = 10;
 const MAX_TOPICS = 200;
 const STEP_TIMEOUT_MS: Record<Exclude<TrendStep, "classify">, number> = { collect: 15 * 60_000, cluster: 5 * 60_000, apply: 5 * 60_000 };
 const TRENDS = new Set(["new", "up", "flat", "down"]);
@@ -123,6 +127,8 @@ export function catchUpAt(nowMs: number, slots: number[], runs: TrendRun[], boot
   const slot = lastSlot(nowMs, slots);
   if (slot === null) return null;
   if (runs.some((r) => r.ok && Date.parse(r.startedAt) >= slot - COVER_MS)) return null;
+  // The CEO stopped a run for this slot: leave it until the next one (Thu ngay still works).
+  if (runs.some((r) => r.userStopped && Date.parse(r.startedAt) >= slot)) return null;
   const tries = runs.filter((r) => r.trigger === "timer" && r.ok === false && !stopped(r) && Date.parse(r.startedAt) >= slot);
   if (tries.length >= MAX_ATTEMPTS_PER_SLOT) return null;
   const last = tries[0];
@@ -158,6 +164,9 @@ export function sanitizeTopics(raw: unknown): TrendTopic[] {
       .filter((i) => i.url && i.title)
       .slice(0, 20);
     const fit = typeof t.audienceFit === "number" && t.audienceFit >= 0 && t.audienceFit <= 3 ? t.audienceFit : null;
+    const sp = t.scoreParts as Record<string, unknown> | undefined;
+    const keys = ["recency", "breadth", "velocity", "audience", "penalty"] as const;
+    const scoreParts = sp && typeof sp === "object" && keys.every((k) => typeof sp[k] === "number" && Number.isFinite(sp[k] as number)) ? Object.fromEntries(keys.map((k) => [k, Math.round((sp[k] as number) * 100) / 100])) as NonNullable<TrendTopic["scoreParts"]> : undefined;
     const strings = (v: unknown, n: number, max: number) => (Array.isArray(v) ? v.map((s) => text(s, max)).filter(Boolean).slice(0, n) : []);
     out.push({
       id,
@@ -176,6 +185,7 @@ export function sanitizeTopics(raw: unknown): TrendTopic[] {
       angles: strings(t.angles, 3, 200),
       classified: t.classified === true,
       score: typeof t.score === "number" && Number.isFinite(t.score) ? Math.max(0, Math.min(100, t.score)) : 0,
+      ...(scoreParts ? { scoreParts } : {}),
     });
     if (out.length >= MAX_TOPICS) break;
   }
@@ -278,6 +288,20 @@ export class TrendRadarService extends EventEmitter {
     return run;
   }
 
+  /** Stops the run in progress; a stop is recorded as "Đã dừng.", not as a failure. */
+  stopRun(): { stopped: boolean } {
+    if (!this.current || !this.abort) throw new UserError("Không có lượt thu nào đang chạy.");
+    this.current.userStopped = true;
+    this.abort.abort();
+    return { stopped: true };
+  }
+
+  /** What needs a look, for the count on the page switcher: failing sources, a tool that is not ready, a failed last run. */
+  attentionCount(): number {
+    const last = this.runs[0];
+    return this.feeds.filter((f) => !f.ok).length + (this.lastCheck?.ok === false ? 1 : 0) + (last && last.ok === false && !last.userStopped ? 1 : 0);
+  }
+
   /** Resolves when the run that is in progress (if any) has ended. */
   async idle(): Promise<void> {
     while (this.current) await new Promise((r) => this.once("finished", r));
@@ -311,9 +335,11 @@ export class TrendRadarService extends EventEmitter {
       const at = catchUpAt(this.now(), this.deps.slots, this.runs, this.bootMs);
       if (at !== null && this.now() >= at) this.startRun("timer");
     }
-    if (this.reportedDate !== this.today() && this.now() >= this.reportAt()) {
+    // Not while the last slot's run is still going: the report would miss it.
+    if (!this.current && this.reportedDate !== this.today() && this.now() >= this.reportAt()) {
       this.reportedDate = this.today();
-      this.emit("report", this.report(), formatReport(this.report()));
+      const report = this.report();
+      this.emit("report", report, formatTelegramReport(report));
     }
   }
 
@@ -383,7 +409,7 @@ export class TrendRadarService extends EventEmitter {
       const req = JSON.parse(await readFile(path.join(this.deps.dir, "data", "classify-request.json"), "utf8"));
       batches = (Array.isArray(req?.batches) ? req.batches : [])
         .filter((b: Record<string, unknown>) => /^[A-Za-z0-9_-]{1,20}$/.test(String(b?.batchId)) && typeof b.prompt === "string" && b.prompt.length > 0)
-        .slice(0, 5);
+        .slice(0, MAX_CLASSIFY_BATCHES);
     } catch {
       return [];
     }

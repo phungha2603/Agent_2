@@ -3,7 +3,7 @@ import { readFile } from "node:fs/promises";
 import path from "node:path";
 import { createTelegramNotifier } from "../dashboard/telegram.js";
 import type { TrendRun } from "../integrations/trendRadar.js";
-import { buildReport, formatReport } from "../integrations/trendReport.js";
+import { buildReport, formatReport, formatTelegramReport } from "../integrations/trendReport.js";
 import { parseSlots } from "../integrations/trendSlots.js";
 
 /**
@@ -38,12 +38,13 @@ async function main(): Promise<void> {
     const latest = list.reduce((m, r) => (r.runId > m ? r.runId : m), "");
     failing = list.filter((r) => r.runId === latest && r.ok !== true).map((r) => r.feedId);
   }
-  const text = formatReport(buildReport(runs as TrendRun[], Date.now(), { slots: parseSlots(process.env.TRENDRADAR_SLOTS), days: Number.isFinite(days) ? days : 7, failingFeeds: failing }));
-  console.log(text);
+  const report = buildReport(runs as TrendRun[], Date.now(), { slots: parseSlots(process.env.TRENDRADAR_SLOTS), days: Number.isFinite(days) ? days : 7, failingFeeds: failing });
+  console.log(formatReport(report));
   if (args.includes("--send")) {
     const send = createTelegramNotifier();
     if (!send) return console.log("Chưa cấu hình Telegram (TELEGRAM_BOT_TOKEN / TELEGRAM_CHAT_ID) nên không gửi.");
-    send("Xu hướng · Báo cáo", text, "/trends");
+    send("Xu hướng · Báo cáo", formatTelegramReport(report), "/trends");
+    await send.flush();
     console.log("Đã gửi Telegram.");
   }
 }

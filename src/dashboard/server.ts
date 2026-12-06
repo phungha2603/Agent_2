@@ -283,7 +283,7 @@ video.on("finished", (job) => {
 });
 trends?.on("change", debounced(300, () => broadcast("trends", trends.snapshot()), "trends"));
 trends?.on("finished", (run: TrendRun, fresh: TrendTopic[]) => {
-  if (!run.ok) return void notifier?.("Xu hướng · Lỗi", run.error ?? "");
+  if (!run.ok) return void (run.userStopped || notifier?.("Xu hướng · Lỗi", run.error ?? ""));
   // Nothing new since the last round = nothing sent.
   if (!fresh.length) return;
   const lines = fresh.map((t, i) => `${i + 1}. ${t.title} (điểm ${Math.round(t.score)} · ${t.sources.length} nguồn)`);
@@ -458,6 +458,7 @@ const needTrends = () => {
   return trends;
 };
 app.post("/api/trends/run", route(async (_req, res) => ok(res, { run: needTrends().startRun("manual") })));
+app.post("/api/trends/stop", route(async (_req, res) => ok(res, needTrends().stopRun())));
 app.post("/api/trends/check", route(async (_req, res) => ok(res, { check: await needTrends().check() })));
 // ---------- Auto Content SEO tab (an existing project, run as-is) ----------
 app.get("/api/contentseo", (_req, res) => res.json(contentSeo ? contentSeo.snapshot() : null));
@@ -474,7 +475,7 @@ app.post("/api/contentseo/check", route(async (_req, res) => ok(res, await needC
 // What waits for you on each page, for the counts on the page switcher.
 app.get("/api/nav-badges", route(async (_req, res) => {
   const t = await company.telemetry();
-  res.json({ company: t.waitingAll, video: video.waitingCount(), seo: 0 });
+  res.json({ company: t.waitingAll, video: video.waitingCount(), seo: 0, trends: trends ? trends.attentionCount() : 0 });
 }));
 
 // ---------- Auto Video tab ----------
