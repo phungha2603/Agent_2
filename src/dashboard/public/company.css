@@ -1,0 +1,173 @@
+/* Company AI page only (index.html). Loaded after style.css; the other tabs never load this file,
+   so nothing here can change them. New components use the co- prefix. */
+
+/* ---------- overlay layers: topbar < inbox < drawers < modal < toast ---------- */
+.topbar { z-index: 30; }
+#inbox-backdrop { z-index: 49; }
+#inbox { z-index: 50; }
+#drawer-backdrop, #role-backdrop { z-index: 59; }
+#drawer, #role-drawer { z-index: 60; }
+#modal-backdrop { z-index: 69; }
+#modal { z-index: 70; }
+#toast { z-index: 80; }
+
+/* ---------- P0: slimmer topbar ---------- */
+.topbar { padding-top: 8px; padding-bottom: 8px; gap: 8px 16px; }
+.brand h1 { font-size: 16px; }
+/* The flow sentence moves into the title's tooltip; it was a second line on every screen. */
+.topbar-sub { display: none; }
+.topbar .app-nav { margin-bottom: 0; padding-bottom: 0; }
+@media (max-width: 1100px) {
+  .btn-group .btn-label { display: none; }
+}
+
+/* ---------- Model button sits in the engines row ---------- */
+.engine[data-action="models-open"] { display: inline-flex; align-items: center; gap: 5px; cursor: pointer; }
+.engine[data-action="models-open"]:hover { border-color: var(--accent); }
+.models-body { max-height: 60vh; overflow: auto; }
+
+/* ---------- contextual directive bar ---------- */
+.steer-bar { padding-top: 6px; padding-bottom: 6px; }
+.steer-bar[hidden], .steer-form[hidden] { display: none; }
+.steer-bar .directive-chips { width: auto; flex: 1 1 auto; }
+.steer-form { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; flex: 1 1 100%; }
+.steer-form #company-steer { flex: 1 1 320px; }
+
+/* ---------- inbox bulk-approve row ---------- */
+.inbox-bulk { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 8px 0 12px; }
+
+/* ---------- P1: org chart ---------- */
+.org-layout.side-collapsed { grid-template-columns: minmax(0, 1fr); }
+.org-layout.side-collapsed .org-side { display: none; }
+.org-layout:not(.side-collapsed) { grid-template-columns: minmax(0, 1fr) minmax(320px, 360px); }
+@media (max-width: 1500px) {
+  .org-layout:not(.side-collapsed) { grid-template-columns: 1fr; }
+}
+.team-members { padding-left: 18px; }
+.level-teams { gap: 14px; }
+/* With the side column open on a laptop the four columns would shrink under 210px: use two rows of two. */
+@media (min-width: 1501px) and (max-width: 1760px) {
+  .org-layout:not(.side-collapsed) .level-teams { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .org-layout:not(.side-collapsed) .edges-tree { display: none; }
+}
+.level-ceo { margin-bottom: 14px; }
+.level-boss { margin-bottom: 28px; }
+button.auditor { font: inherit; font-size: 12px; color: inherit; cursor: pointer; text-align: left; }
+button.auditor:hover { border-color: var(--accent) !important; }
+
+/* Compact cards: tools stay quiet until the card is hovered or focused; touch screens always show them. */
+.org.compact .card-tools .pin,
+.org.compact .card-tools .parallel { display: none; }
+.org.compact .card:hover .card-tools .pin,
+.org.compact .card:focus-within .card-tools .pin,
+.org.compact .card:hover .card-tools .parallel,
+.org.compact .card:focus-within .card-tools .parallel { display: inline-flex; }
+@media (hover: none) {
+  .org.compact .card-tools .pin, .org.compact .card-tools .parallel { display: inline-flex; }
+}
+.org.compact .card { position: relative; }
+.org.compact .card .card-footer {
+  display: flex; position: absolute; right: 8px; bottom: 8px; gap: 6px; padding: 4px;
+  background: var(--card-bg); border: 1px solid var(--card-border); border-radius: 8px;
+  opacity: 0; pointer-events: none; transition: opacity 0.12s ease;
+}
+.org.compact .card:hover .card-footer,
+.org.compact .card:focus-within .card-footer { opacity: 1; pointer-events: auto; }
+@media (hover: none) { .org.compact .card .card-footer { display: none; } }
+.cmp-task[data-action] { cursor: pointer; }
+
+/* ---------- plan panel: sticky decision footer ---------- */
+.org-side #plan-panel [data-part="plan-actions"]:not(:empty) {
+  position: sticky; bottom: 0; z-index: 2; margin-top: 12px; padding: 10px 0 4px;
+  max-height: 55vh; overflow-y: auto;
+  background: var(--card-bg); border-top: 1px solid var(--card-border);
+}
+
+/* ---------- P2: inbox as list + detail ---------- */
+.drawer.inbox { width: min(960px, 94vw); }
+.inbox .drawer-body { display: flex; flex-direction: column; min-height: 0; padding: 0; overflow: hidden; }
+.inbox-split { display: grid; grid-template-columns: 300px minmax(0, 1fr); flex: 1; min-height: 0; }
+.inbox-list { display: flex; flex-direction: column; gap: 6px; padding: 12px; overflow-y: auto; border-right: 1px solid var(--card-border); }
+.inbox-detail { padding: 12px 16px 0; overflow-y: auto; min-width: 0; }
+.inbox-detail > .rv-item { margin-bottom: 0; display: flex; flex-direction: column; }
+.inbox:not(:has(.inbox-split)) .drawer-body { padding: 12px 16px 24px; overflow-y: auto; }
+.inbox-bulk { display: flex; flex-direction: column; align-items: stretch; gap: 6px; padding: 0 0 8px; }
+.rv-li {
+  display: flex; flex-direction: column; align-items: flex-start; gap: 4px; width: 100%;
+  padding: 8px 10px; text-align: left; font: inherit; color: var(--text);
+  background: var(--panel-2); border: 1px solid var(--card-border); border-radius: 8px; cursor: pointer;
+}
+.rv-li:hover { border-color: var(--border-hover); }
+.rv-li.active { border-color: var(--accent); background: var(--card-bg); }
+.rv-li-head { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }
+.rv-li-title { font-size: 13px; line-height: 1.4; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
+.qv { margin: 8px 0; }
+.qv-tabs { display: flex; flex-wrap: wrap; gap: 2px; border-bottom: 1px solid var(--card-border); }
+.qv-tab { background: transparent; border: none; border-bottom: 2px solid transparent; padding: 6px 10px; font: inherit; font-size: 13px; color: var(--text-dim); cursor: pointer; }
+.qv-tab:hover { color: var(--text); }
+.qv-tab.active { color: var(--text); border-bottom-color: var(--accent); }
+.qv-body { padding: 8px 0; max-height: 46vh; overflow: auto; font-size: 13px; }
+.qv-body .out-pre { margin: 0; }
+/* The decision bar stays at the bottom of the detail pane while its content scrolls. */
+.inbox-detail .rv-decision {
+  position: sticky; bottom: 0; z-index: 2; margin: 8px -16px 0; padding: 10px 16px 12px;
+  background: var(--card-bg); border-top: 1px solid var(--card-border);
+}
+.inbox-detail .rv-decision textarea { width: 100%; }
+.inbox-keys { padding: 6px 16px; border-top: 1px solid var(--card-border); }
+@media (pointer: coarse) { .inbox-keys { display: none; } }
+@media (max-width: 959px) {
+  .inbox .drawer-body { overflow-y: auto; display: block; }
+  .inbox-split { display: block; }
+  .inbox-list { max-height: 34vh; border-right: none; border-bottom: 1px solid var(--card-border); }
+  .inbox-detail { overflow: visible; }
+}
+
+/* Markdown rendered from miniMarkdown outside the playbook drawer (inbox quick view, task output). */
+.md { font-size: 13px; line-height: 1.6; }
+.md h3 { font-size: 15px; margin: 4px 0 6px; }
+.md h4 { font-size: 13px; margin: 14px 0 4px; color: var(--accent-ink); }
+.md blockquote { margin: 0 0 8px; padding: 6px 10px; background: var(--panel); border-radius: 6px; color: var(--text-soft); }
+.md ul { margin: 2px 0 6px; padding-left: 20px; }
+.md code { font-family: var(--mono); font-size: 12px; }
+.out-tools { display: inline-flex; gap: 6px; margin-left: 8px; vertical-align: middle; }
+.out-tool { font-size: 12px; padding: 1px 8px; }
+
+/* ---------- P3: secondary views ---------- */
+.flow-arrow { display: none; }
+.flow-teams { margin-bottom: 8px; }
+.fc-quick { margin-top: 6px; }
+.tl-picker { display: inline-block; }
+.tl-picker > summary { display: inline-block; padding: 3px 10px; border: 1px solid var(--card-border); border-radius: 999px; font-size: 12px; cursor: pointer; color: var(--text-soft); }
+.tl-agent-pop { display: flex; flex-wrap: wrap; gap: 4px; max-width: 520px; padding: 8px 0; }
+.sb-filters { margin-bottom: 10px; }
+.th-sort { background: none; border: none; padding: 0; font: inherit; color: inherit; cursor: pointer; display: inline-flex; align-items: center; gap: 4px; }
+.th-sort:hover { color: var(--text); }
+th.sorted { color: var(--text); }
+.n-zero { color: var(--text-dim); opacity: 0.55; }
+.n-hot { color: var(--text); font-weight: 600; }
+.sb-back span + span::before { content: "·"; margin: 0 6px; color: var(--text-dim); font-weight: 400; }
+.art-content.md { padding: 12px 14px; overflow: auto; background: var(--panel-2); border: 1px solid var(--card-border); border-radius: 8px; }
+.clamp-long { max-height: 20em; overflow: hidden; }
+.talk-collapsed .talk-reply .out-pre, .talk-collapsed .talk-reply [data-action="talk-expand"] { display: none; }
+
+/* ---------- P3.5: phone ---------- */
+.tm-more, .co-mobile-bar { display: none; }
+@media (max-width: 720px) {
+  .app-nav { flex-wrap: nowrap; overflow-x: auto; }
+  .edges, .edges-tree, #edges-toggle, .org-legend, .org-toolbar .seg-group { display: none; }
+  #side-toggle { display: none; }
+  .org-layout, .org-layout.side-collapsed { grid-template-columns: 1fr; }
+  .org-layout.side-collapsed .org-side { display: block; }
+  /* telemetry becomes one summary line; "Chi tiết" brings the rest back */
+  .telemetry:not(.open) .kpi-group:nth-of-type(2), .telemetry:not(.open) .engines, .telemetry:not(.open) .q-queued, .telemetry:not(.open) .q-done { display: none; }
+  .tm-more { display: inline-flex; align-self: center; padding: 4px 10px; background: var(--panel); border: 1px solid var(--card-border); border-radius: 999px; color: var(--text-soft); font: inherit; font-size: 12px; cursor: pointer; }
+  .drawer, .drawer.inbox, .role-drawer { width: 100vw; height: 100vh; height: 100dvh; }
+  .inbox-detail .rv-decision, .drawer-body { padding-bottom: calc(12px + env(safe-area-inset-bottom)); }
+  .co-mobile-bar:not([hidden]) {
+    display: flex; position: fixed; left: 0; right: 0; bottom: 0; z-index: 40;
+    padding: 8px 12px calc(8px + env(safe-area-inset-bottom)); background: var(--bg); border-top: 1px solid var(--card-border);
+  }
+  .co-mobile-bar .btn { width: 100%; justify-content: center; }
+  main { padding-bottom: 72px; }
+}

@@ -7,7 +7,7 @@ afterEach(async () => page?.close());
 const tick = (ms = 10) => new Promise((r) => setTimeout(r, ms));
 
 describe("dashboard page", () => {
-  it("loads index.html and app.js without a script error", async () => {
+  it("loads index.html and the company scripts without a script error", async () => {
     page = await loadDashboard();
     expect(page.run("typeof state")).toBe("object");
     expect(page.run("typeof confirmDialog")).toBe("function");

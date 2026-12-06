@@ -141,6 +141,21 @@ function checkIosDestination(input: RoleCheckInput): RoleCheckFinding[] {
     : [];
 }
 
+/** A .json file that does not parse costs a whole review round for a missing comma; catch it here. */
+async function checkJsonValid(input: RoleCheckInput): Promise<RoleCheckFinding[]> {
+  const bad: string[] = [];
+  for (const f of input.files.filter((x) => ext(x) === "json")) {
+    const content = await read(input.cwd, f);
+    if (content === undefined) continue;
+    try {
+      JSON.parse(content.replace(/^\uFEFF/, ""));
+    } catch (e) {
+      bad.push(`${f} (${(e as Error).message})`);
+    }
+  }
+  return bad.length ? [{ check: "json_valid", level: "fail", text: `File JSON không parse được: ${bad.join("; ")}. Sửa cú pháp JSON.` }] : [];
+}
+
 export async function runRoleChecks(checks: RoleCheck[], input: RoleCheckInput): Promise<RoleCheckFinding[]> {
   if (!input.files.length) return [];
   const out: RoleCheckFinding[] = [];
@@ -148,6 +163,7 @@ export async function runRoleChecks(checks: RoleCheck[], input: RoleCheckInput):
     if (check === "secrets") out.push(...(await checkSecrets(input)));
     else if (check === "stubs") out.push(...(await checkStubs(input)));
     else if (check === "tests") out.push(...checkTests(input));
+    else if (check === "json_valid") out.push(...(await checkJsonValid(input)));
     else if (check === "ios_destination") out.push(...checkIosDestination(input));
   }
   return out;

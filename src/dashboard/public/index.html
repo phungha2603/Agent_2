@@ -10,6 +10,7 @@
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
   <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Be+Vietnam+Pro:wght@400;500;600&family=JetBrains+Mono:wght@400;500&display=swap" />
   <link rel="stylesheet" href="style.css" />
+  <link rel="stylesheet" href="company.css" />
 </head>
 <body>
   <header class="topbar">
@@ -17,17 +18,16 @@
     <div class="brand">
       <div class="logo" aria-hidden="true">AI</div>
       <div class="brand-text">
-        <h1>AI Agent Company</h1>
-        <p class="topbar-sub">Sếp lập cây việc → Gemini thẩm định → bạn duyệt → cả đội chạy song song → bạn chốt kết quả.</p>
+        <h1 title="Sếp lập cây việc → Gemini thẩm định → bạn duyệt → cả đội chạy song song → bạn chốt kết quả.">AI Agent Company</h1>
+        <p class="topbar-sub" id="topbar-sub">Sếp lập cây việc → Gemini thẩm định → bạn duyệt → cả đội chạy song song → bạn chốt kết quả.</p>
       </div>
     </div>
     <div class="controls">
       <span id="review-badges" class="review-badges"></span>
-      <button id="approve-all-btn" class="btn btn-approve" hidden></button>
       <div class="btn-group" role="group" aria-label="Điều khiển luồng chạy">
-        <button id="pause-btn" class="btn btn-ghost" title="Không bắt đầu bước mới; các lượt đang chạy được làm nốt"><span data-ico="pause"></span>Tạm dừng</button>
-        <button id="stop-btn" class="btn btn-ghost btn-danger-ghost" title="Huỷ ngay mọi lượt đang chạy (bước đó sẽ chạy lại khi bấm Tiếp tục)"><span data-ico="stop"></span>Dừng</button>
-        <button id="reset-btn" class="btn btn-ghost" title="Bỏ gán task, xoá chỉ thị, huỷ kế hoạch đang chờ"><span data-ico="refresh"></span>Đặt lại</button>
+        <button id="pause-btn" class="btn btn-ghost" title="Không bắt đầu bước mới; các lượt đang chạy được làm nốt"><span data-ico="pause"></span><span class="btn-label">Tạm dừng</span></button>
+        <button id="stop-btn" class="btn btn-ghost btn-danger-ghost" title="Huỷ ngay mọi lượt đang chạy (bước đó sẽ chạy lại khi bấm Tiếp tục)"><span data-ico="stop"></span><span class="btn-label">Dừng</span></button>
+        <button id="reset-btn" class="btn btn-ghost" title="Bỏ gán task, xoá chỉ thị, huỷ kế hoạch đang chờ"><span data-ico="refresh"></span><span class="btn-label">Đặt lại</span></button>
       </div>
       <button id="composer-toggle" class="btn btn-soft" aria-expanded="true" aria-controls="composer"><span data-ico="plus"></span>Dự án mới</button>
       <button id="theme-btn" class="btn btn-ghost btn-square" title="Đổi giao diện sáng / tối" aria-label="Đổi giao diện sáng / tối"><span data-ico="sun"></span></button>
@@ -63,14 +63,15 @@
   <section id="agy-banner" class="agy-banner" hidden aria-live="polite"></section>
 
   <section class="telemetry" id="telemetry" aria-label="Tóm tắt luồng chạy"></section>
-  <details class="models-panel" id="models-panel"><summary>Model đang dùng</summary><div id="models-body" class="models-body"></div></details>
 
-  <section class="steer-bar">
-    <span class="bar-label">Chỉ thị cả đội</span>
-    <input id="company-steer" type="text" placeholder="Ví dụ: Mọi giao diện viết bằng tiếng Việt; ưu tiên hiệu năng hơn tính năng phụ" />
-    <label class="check"><input type="checkbox" id="company-redo" /> làm lại phần đã thiết kế</label>
-    <button id="company-steer-btn" class="btn btn-small-inline">Gửi chỉ thị</button>
+  <section class="steer-bar" id="steer-bar">
+    <button id="steer-open-btn" class="btn btn-small-inline" aria-expanded="false" aria-controls="steer-form"><span data-ico="plus"></span>Chỉ thị cả đội</button>
     <div id="company-directives" class="directive-chips"></div>
+    <div class="steer-form" id="steer-form" hidden>
+      <input id="company-steer" type="text" placeholder="Ví dụ: Mọi giao diện viết bằng tiếng Việt; ưu tiên hiệu năng hơn tính năng phụ" aria-label="Chỉ thị cả đội" />
+      <label class="check"><input type="checkbox" id="company-redo" /> làm lại phần đã thiết kế</label>
+      <button id="company-steer-btn" class="btn btn-small-inline">Gửi chỉ thị</button>
+    </div>
   </section>
 
   <nav class="viewbar">
@@ -105,6 +106,7 @@
               <button class="seg" data-action="org-density" data-value="compact">Gọn</button>
               <button class="seg" data-action="org-density" data-value="detailed">Chi tiết</button>
             </div>
+            <button class="btn btn-small-inline" id="side-toggle" data-action="side-toggle" aria-controls="org-side" aria-expanded="true">Thu gọn bảng kế hoạch</button>
             <div class="org-legend" aria-hidden="true">
               <span><i class="lg lg-tree"></i>cấp bậc</span>
               <span><i class="lg lg-flow"></i>bàn giao (rê chuột vào một người để xem)</span>
@@ -125,7 +127,7 @@
             <div class="org-level level-loose" id="row-3"></div>
           </div>
         </div>
-        <aside class="org-side" aria-label="Kế hoạch và luồng bàn giao">
+        <aside class="org-side" id="org-side" aria-label="Kế hoạch và luồng bàn giao">
           <div class="side-tabs" role="tablist">
             <button class="side-tab" data-action="side-tab" data-tab="plan">Cây việc</button>
             <button class="side-tab" data-action="side-tab" data-tab="flow">Bàn giao &amp; nghẽn <span id="flow-tab-badge" class="side-badge" hidden></span></button>
@@ -152,6 +154,8 @@
   <div id="inbox-backdrop" class="backdrop" hidden></div>
   <aside id="inbox" class="drawer inbox" hidden role="dialog" aria-modal="true" aria-label="Hộp duyệt" tabindex="-1"></aside>
 
+  <div id="co-mobile-bar" class="co-mobile-bar" hidden><button class="btn btn-approve" data-action="inbox-open" data-tab="waiting"></button></div>
+
   <div id="g-tip" class="g-tip" hidden></div>
 
   <div id="modal-backdrop" class="backdrop" hidden></div>
@@ -160,6 +164,14 @@
   <div id="toast" class="toast" hidden role="status" aria-live="polite"></div>
 
   <script src="common.js"></script>
-  <script src="app.js"></script>
+  <script src="company/state.js"></script>
+  <script src="company/org.js"></script>
+  <script src="company/inbox.js"></script>
+  <script src="company/edges.js"></script>
+  <script src="company/views.js"></script>
+  <script src="company/drawer.js"></script>
+  <script src="company/events.js"></script>
+  <script src="company/roles.js"></script>
+  <script src="company/main.js"></script>
 </body>
 </html>

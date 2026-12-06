@@ -30,7 +30,7 @@ const SECTION_TITLES: Record<SectionKey, string> = {
 /** Which sections each step gets, so a prompt only carries the part of the playbook that step needs. */
 export type GuidanceStage = "ideation" | "architecture" | "architecture_review" | "implementation" | "review";
 export const STAGE_SECTIONS: Record<GuidanceStage, SectionKey[]> = {
-  ideation: ["skills", "boundaries"],
+  ideation: ["skills", "boundaries", "lessons"],
   architecture: ["skills", "design", "boundaries", "lessons"],
   architecture_review: ["design", "review", "lessons"],
   implementation: ["code", "lessons"],

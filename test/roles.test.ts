@@ -63,7 +63,7 @@ describe("role guidance", () => {
     const review = formatGuidance("AG-14", pb, "review")!;
     expect(review).toContain("REVIEW");
     expect(review).not.toContain("CODE");
-    expect(STAGE_SECTIONS.ideation).not.toContain("lessons");
+    expect(STAGE_SECTIONS.ideation).toContain("lessons");
   });
 
   it("is added after the step's own instructions and before a review's verdict instruction", () => {
@@ -143,6 +143,13 @@ describe("role checks", () => {
   it("recognises test files across languages", () => {
     for (const f of ["Tests/AppTests/FooTests.swift", "tests/test_x.py", "src/x.test.ts", "pkg/x_test.go", "AppUITests/LaunchTests.swift", "__tests__/a.js"]) expect(isTestFile(f), f).toBe(true);
     for (const f of ["src/Test.md", "src/testing.ts", "App/ContentView.swift"]) expect(isTestFile(f), f).toBe(false);
+  });
+
+  it("fails a .json file that does not parse and passes a valid one", async () => {
+    const cwd = project({ "a.json": '{"x": 1,}', "b.json": '{"x": 1}' });
+    const bad = await runRoleChecks(["json_valid"], { cwd, files: ["a.json"], commands: [] });
+    expect(bad[0]?.level).toBe("fail");
+    expect(await runRoleChecks(["json_valid"], { cwd, files: ["b.json"], commands: [] })).toEqual([]);
   });
 
   it("warns when an iOS build only targets the generic simulator", async () => {
@@ -243,4 +250,5 @@ describe("roles in the pipeline", () => {
     expect(task.alerts?.some((x) => x.kind === "role_checks")).toBe(true);
     expect(task.feedbackLog?.at(-1)?.kind).toBe("role_check");
   });
+
 });
