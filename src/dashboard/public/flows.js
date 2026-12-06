@@ -1,5 +1,5 @@
 /* The business-flow page: Archify diagrams (standalone HTML in flow-diagrams/), one at a time — the AI company, then Auto Video by build style. */
-const FLOWS = ["cong-ty-ai", "auto-video-kich-ban", "auto-video-dung-dang", "auto-video-sua-lo-ai", "lemo-opuscar-kich-ban", "lemo-opuscar-dung-dang"];
+const FLOWS = ["cong-ty-ai", "auto-video-kich-ban", "auto-video-dung-dang", "auto-video-sua-lo-ai", "lemo-opuscar-kich-ban", "lemo-opuscar-dung-dang", "trend-radar"];
 
 function showFlow(name) {
   const flow = FLOWS.includes(name) ? name : FLOWS[0];

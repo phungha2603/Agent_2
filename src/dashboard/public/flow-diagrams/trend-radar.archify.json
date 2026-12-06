@@ -1,0 +1,267 @@
+{
+  "schema_version": 2,
+  "diagram_type": "workflow",
+  "meta": {
+    "title": "Xu hướng (Trend Radar): từ nguồn tin đến chủ đề có điểm",
+    "locale": "vi",
+    "quality_profile": "showcase",
+    "feedback_links": false,
+    "output": ".archify/workflow-trend-radar/trend-radar.html",
+    "translations": {
+      "page.title": "{title}",
+      "legend.title": "Chú thích",
+      "viewer.outline.title": "Danh sách bước",
+      "viewer.motion.live": "Chạy",
+      "viewer.motion.still": "Dừng",
+      "viewer.motion.pause": "Dừng chuyển động",
+      "viewer.motion.resume": "Chạy chuyển động",
+      "viewer.export.button": "Xuất",
+      "viewer.export.menu": "Xuất",
+      "viewer.export.diagram": "Xuất sơ đồ",
+      "viewer.preset.classic": "Cổ điển",
+      "viewer.preset.classic.short": "Cổ điển",
+      "viewer.nav.zoomIn": "Phóng to",
+      "viewer.nav.zoomOut": "Thu nhỏ",
+      "viewer.theme.dark": "Tối",
+      "viewer.theme.light": "Sáng",
+      "diagram.description.workflow": "Sơ đồ luồng nghiệp vụ."
+    },
+    "legend": {
+      "entries": {
+        "external": {
+          "label": "CEO (bạn xem)"
+        },
+        "backend": {
+          "label": "Dashboard (Node)"
+        },
+        "cloud": {
+          "label": "Gemini qua Antigravity"
+        },
+        "database": {
+          "label": "Công cụ Trend Radar (Python, máy bạn)"
+        }
+      }
+    },
+    "repository": {
+      "url": "https://github.com/phungha2603/Agent_2.git",
+      "provider": "github",
+      "link_mode": "local-only",
+      "revision": "649fe70094b60ebdf42598b2238befbd96657fac"
+    }
+  },
+  "lanes": [
+    {
+      "id": "ceo",
+      "label": "CEO"
+    },
+    {
+      "id": "dash",
+      "label": "Dashboard"
+    },
+    {
+      "id": "tool",
+      "label": "Công cụ Trend Radar"
+    },
+    {
+      "id": "gemini",
+      "label": "Gemini (qua Antigravity)"
+    }
+  ],
+  "phases": [
+    {
+      "id": "gather",
+      "label": "Thu và gom",
+      "fromCol": 0,
+      "toCol": 2
+    },
+    {
+      "id": "classify",
+      "label": "Phân loại",
+      "fromCol": 3,
+      "toCol": 4,
+      "variant": "emphasis"
+    },
+    {
+      "id": "show",
+      "label": "Chấm điểm và báo",
+      "fromCol": 5,
+      "toCol": 5
+    }
+  ],
+  "mainPath": [
+    "start",
+    "collect",
+    "cluster",
+    "send",
+    "classify",
+    "apply",
+    "tab"
+  ],
+  "nodes": [
+    {
+      "id": "start",
+      "lane": "dash",
+      "col": 0,
+      "type": "backend",
+      "label": "Bắt đầu lượt thu",
+      "sublabel": "hẹn giờ 00/06/12/18 giờ VN hoặc nút Thu ngay",
+      "sources": [
+        {
+          "path": "src/integrations/trendRadar.ts",
+          "line": 254,
+          "label": "hẹn giờ"
+        }
+      ]
+    },
+    {
+      "id": "collect",
+      "lane": "tool",
+      "col": 1,
+      "type": "database",
+      "label": "collect",
+      "sublabel": "26 nguồn: báo, Google, YouTube; khoá data/.lock",
+      "sources": [
+        {
+          "path": "src/integrations/trendRadar.ts",
+          "line": 292,
+          "label": "chuỗi các lệnh"
+        }
+      ]
+    },
+    {
+      "id": "cluster",
+      "lane": "tool",
+      "col": 2,
+      "type": "database",
+      "label": "cluster",
+      "sublabel": "gom chủ đề, chấm điểm, soạn lô prompt"
+    },
+    {
+      "id": "send",
+      "lane": "dash",
+      "col": 3,
+      "type": "backend",
+      "label": "Gửi từng lô",
+      "sublabel": "tiêu đề tin chỉ là dữ liệu, không là lệnh",
+      "sources": [
+        {
+          "path": "src/integrations/trendRadar.ts",
+          "line": 315,
+          "label": "gửi từng lô cho Gemini"
+        }
+      ]
+    },
+    {
+      "id": "classify",
+      "lane": "gemini",
+      "col": 4,
+      "type": "cloud",
+      "label": "Phân loại chủ đề",
+      "sublabel": "hydrogen medium: nhóm, độ hợp 18–40, nhạy cảm"
+    },
+    {
+      "id": "apply",
+      "lane": "tool",
+      "col": 5,
+      "type": "database",
+      "label": "apply",
+      "sublabel": "kiểm từng trường, ghi chủ đề, nhãn mới/tăng/giảm",
+      "sources": [
+        {
+          "path": "src/integrations/trendRadar.ts",
+          "line": 292,
+          "label": "apply hoặc apply --skip"
+        }
+      ]
+    },
+    {
+      "id": "tab",
+      "lane": "dash",
+      "col": 5,
+      "type": "backend",
+      "label": "Tab Xu hướng",
+      "sublabel": "danh sách theo điểm, tình trạng từng nguồn"
+    },
+    {
+      "id": "phone",
+      "lane": "ceo",
+      "col": 5,
+      "type": "external",
+      "label": "Tin Telegram",
+      "sublabel": "tối đa 5 chủ đề mới, bỏ chủ đề nhạy cảm",
+      "sources": [
+        {
+          "path": "src/dashboard/server.ts",
+          "line": 284,
+          "label": "tin sau mỗi lượt"
+        }
+      ]
+    }
+  ],
+  "edges": [
+    {
+      "from": "start",
+      "to": "collect",
+      "label": "chạy lệnh",
+      "variant": "emphasis"
+    },
+    {
+      "from": "collect",
+      "to": "cluster",
+      "label": "tin đã thu",
+      "variant": "emphasis"
+    },
+    {
+      "from": "cluster",
+      "to": "send",
+      "label": "classify-request",
+      "variant": "emphasis"
+    },
+    {
+      "from": "send",
+      "to": "classify",
+      "label": "prompt từng lô",
+      "variant": "emphasis"
+    },
+    {
+      "from": "classify",
+      "to": "apply",
+      "label": "trả lời JSON hoặc --skip",
+      "variant": "emphasis"
+    },
+    {
+      "from": "apply",
+      "to": "tab",
+      "label": "topics.json",
+      "variant": "emphasis"
+    },
+    {
+      "from": "tab",
+      "to": "phone",
+      "label": "chủ đề mới",
+      "variant": "default",
+      "role": "branch"
+    }
+  ],
+  "cards": [
+    {
+      "dot": "amber",
+      "title": "Khi có lỗi",
+      "items": [
+        "agy hết hạn mức hoặc mất đăng nhập: không chờ, apply --skip, chủ đề hiện \"chưa phân loại\", lần thu sau phân loại lại",
+        "Một nguồn hỏng không dừng lượt thu; mọi nguồn hỏng thì lượt chạy báo lỗi",
+        "Đang có lượt khác giữ khoá (mã thoát 4): lượt này dừng, không chạy chồng",
+        "File dữ liệu hỏng được đổi tên *.corrupt-<giờ> rồi làm lại từ đầu"
+      ]
+    },
+    {
+      "dot": "cyan",
+      "title": "Ghi chú",
+      "items": [
+        "Công cụ là dự án Python riêng ở TRENDRADAR_DIR, chỉ dùng thư viện chuẩn; luật về nguồn, chủ đề, điểm nằm ở SPEC.md của nó",
+        "Khoá YouTube (YOUTUBE_API_KEY) chỉ truyền cho công cụ; thiếu khoá thì nguồn YouTube bị bỏ qua",
+        "Nguồn: src/integrations/trendRadar.ts (schedule, pipeline, classify), tab ở trends.html và trends.js"
+      ]
+    }
+  ]
+}

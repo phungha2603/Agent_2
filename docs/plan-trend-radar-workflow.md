@@ -30,12 +30,12 @@ Hai nửa nói chuyện với nhau bằng **dòng lệnh + file JSON** theo hợ
 | C0 | Tạo thư mục dự án, tải feed thật vào `fixtures/`, viết `SPEC.md` + `config/sources.json` — **xong 2026-12-04** (25 feed, 8 tin mỗi feed) | Claude Code | — |
 | G1 | Nền dự án + thu tin RSS — **xong** (chạy ở thư mục sai, đã gộp lại, mục 9) | Công ty AI | C0 xong |
 | G2 | Gom chủ đề + chấm điểm + lưu trữ — **xong** (cùng lý do, đã gộp và chỉnh theo SPEC) | Công ty AI | G1 được duyệt |
-| G3 | Phân loại bằng Gemini (soạn yêu cầu, đọc trả lời) + YouTube — **chạy lần 1 hỏng, làm lại** (mục 9) | Công ty AI | G2 được duyệt |
-| G4 | Nghiệm thu đầu-cuối, bảo mật, tài liệu vận hành | Công ty AI | G3 được duyệt |
+| G3 | Phân loại bằng Gemini (soạn yêu cầu, đọc trả lời) + YouTube + `status` — **xong 2026-12-05** (commit `97752bf`…`bd54fec`) | Công ty AI | G2 được duyệt |
+| G4 | Chặn XML độc hại, test tấn công, test đầu-cuối, test hiệu năng, README — **xong 2026-12-06** (bản đầu bị huỷ 2026-12-05; chạy lại bằng prompt mục 5: 7 task `done`, commit `bb91c39`…`ee3af6a`, 488 test qua) | Công ty AI | G3 được duyệt; phần khoá + phục hồi đã commit |
 | C1 | `TrendRadarService` + API + SSE + cấu hình `.env` trong repo này — **xong 2026-12-04** (`src/integrations/trendRadar.ts`, `test/trendRadar.test.ts`) | Claude Code | — |
 | C2 | Trang `/trends` ("Xu hướng", cạnh "Luồng nghiệp vụ") + Telegram — **xong 2026-12-04**, mới kiểm bằng dữ liệu giả vì công cụ chưa có | Claude Code | — |
-| C3 | Đổi `TRENDRADAR_INTERVAL_HOURS` trong `.env` từ 0 thành 6 (đang tắt hẹn giờ vì công cụ chưa có); chạy thật 3 ngày, đo, chỉnh trọng số điểm; thay fixture YouTube bằng bản thật; thêm sơ đồ luồng ở `/flows` | Claude Code | G3 xong (bật hẹn giờ), G4 xong + có API key YouTube (phần còn lại) |
-| U1 | Tạo API key YouTube | **Chủ repo** | Bất kỳ lúc nào trước C3 |
+| C3 | Bật hẹn giờ 6 giờ/lần (`TRENDRADAR_INTERVAL_HOURS=6`, xong 2026-12-06); chạy thật 3 ngày, đo, chỉnh trọng số điểm. **Xong 2026-12-06:** key YouTube, lượt thu đầu tiên chạy thật (số đo ở mục 10), fixture YouTube thật (`fixtures/youtube-real-sample.json`), sơ đồ `trend-radar` ở `/flows`. **Còn:** chạy 3 ngày rồi đo và chỉnh trọng số | Claude Code | G4 xong; chờ đủ 3 ngày chạy |
+| U1 | Tạo API key YouTube — **xong 2026-12-06** | **Chủ repo** | — |
 | U2 | Duyệt kế hoạch và cổng duyệt của 4 Goal trên dashboard | **Chủ repo** | Theo từng Goal |
 
 Giai đoạn 2 (Threads, TikTok, nút "Dùng làm ý tưởng") và Giai đoạn 3 (Facebook) chưa nằm trong quy trình này.
@@ -63,7 +63,7 @@ data/              kết quả chạy (không commit)       SPEC.md     file nà
 | `python3 -m trendradar apply --response FILE` hoặc `--skip` | Ghép trả lời của Gemini, chấm điểm cuối, dọn dữ liệu cũ | `data/topics.json`, `data/history.jsonl` |
 | `python3 -m trendradar status` | Tình trạng lần chạy gần nhất | stdout: một dòng JSON |
 
-Mã thoát: `0` xong (kể cả khi vài nguồn lỗi), `2` cấu hình sai, `3` mọi nguồn đều lỗi. Nhật ký ghi ra stderr; stdout chỉ có đúng một dòng JSON tóm tắt. Thời gian lưu dạng ISO-8601 UTC. Ghi file kiểu nguyên tử (ghi file tạm rồi `os.replace`).
+Mã thoát: `0` xong (kể cả khi vài nguồn lỗi), `2` cấu hình sai, `3` mọi nguồn đều lỗi, `4` đang có lượt chạy khác giữ `data/.lock`. Nhật ký ghi ra stderr; stdout chỉ có đúng một dòng JSON tóm tắt. Thời gian lưu dạng ISO-8601 UTC. Ghi file kiểu nguyên tử (ghi file tạm rồi `os.replace`).
 
 ### Kiểu dữ liệu
 
@@ -159,7 +159,7 @@ Trend Radar (phần 3/4, làm nốt: nguồn YouTube, lệnh status, nối lện
 
 YÊU CẦU:
 1. Nối "apply": trong trendradar/__main__.py, giống cách "cluster" đang được chuyển thẳng sang cluster_cmd.main trước argparse, chuyển "apply" sang apply_cmd.main(raw_args[1:]); thêm "apply" và "status" vào metavar/--help. Không viết lại logic apply. Test: "python3 -m trendradar apply --skip --data-dir <tmp>" chạy được sau collect + cluster trên fixtures và in một dòng JSON {runId, classified, merged, unclassified, rejected}.
-2. Nguồn YouTube: thêm vào config/sources.json đúng một feed {id: "youtube-vn-popular", source: "youtube", type: "youtube", url: "https://www.googleapis.com/youtube/v3/videos", enabled: true} (chỉ thêm mục này, không sửa 25 feed khác) và cho "check" chấp nhận loại "youtube". Gọi GET https://www.googleapis.com/youtube/v3/videos với part=snippet,statistics, chart=mostPopular, regionCode=VN, maxResults=50; khoá lấy từ biến môi trường YOUTUBE_API_KEY. Thiếu khoá: bỏ qua nguồn này với SourceRun ok=false, error="YOUTUBE_API_KEY chưa đặt", mã thoát vẫn 0 và không tính vào "mọi nguồn lỗi". Mỗi video thành một RawItem theo SPEC.md: sourceType="youtube", url https://www.youtube.com/watch?v=<id>, metrics {views, likes, comments} là số nguyên (thiếu trường thì bỏ trường). HTTP 403 quotaExceeded ghi error rõ ràng. TUYỆT ĐỐI không ghi khoá vào file, nhật ký hay thông báo lỗi (che phần key=... trong mọi URL in ra). Host www.googleapis.com chỉ được phép cho loại nguồn này. Với --fixtures thì nguồn này đọc fixtures/youtube-mostpopular.json (đã có, 3 video, có video thiếu likeCount/commentCount) và không cần khoá.
+2. Nguồn YouTube: thêm vào config/sources.json đúng một feed {id: "youtube-vn-popular", source: "youtube", type: "youtube", url: "https://www.googleapis.com/youtube/v3/videos", enabled: true} (chỉ thêm mục này, không sửa 25 feed khác) và cho "check" chấp nhận loại "youtube". Gọi GET https://www.googleapis.com/youtube/v3/videos với part=snippet,statistics, chart=mostPopular, regionCode=VN, maxResults=50; khoá lấy từ biến môi trường YOUTUBE_API_KEY. Thiếu khoá: bỏ qua nguồn này với SourceRun ok=false, error="YOUTUBE_API_KEY chưa đặt", mã thoát vẫn 0 và không tính vào "mọi nguồn lỗi". Mỗi video thành một RawItem theo SPEC.md: sourceType="youtube", url https://www.youtube.com/watch?v=<id>, metrics {views, likes, comments} là số nguyên (thiếu trường thì bỏ trường). HTTP 403 quotaExceeded ghi error rõ ràng. TUYỆT ĐỐI không ghi khoá vào file, nhật ký hay thông báo lỗi (che phần key=... trong mọi URL in ra). Host www.googleapis.com chỉ được phép cho loại nguồn này. Với --fixtures thì nguồn này đọc fixtures/youtube-vn-popular.json (đã có, trùng tên id feed, 3 video, có video thiếu likeCount/commentCount) và không cần khoá.
 3. Lệnh "python3 -m trendradar status [--data-dir DIR]": một dòng JSON {lastRunId, lastRunAt, feeds: [{feedId, ok, itemCount, error}], topics, unclassified, pendingBatches}, đọc từ data/runs.json (phần tử đầu = lần chạy mới nhất), data/topics.json và data/classify-request.json; thiếu file nào thì giá trị rỗng/0, không lỗi, thoát 0.
 
 NGHIỆM THU:
@@ -172,29 +172,93 @@ LỆNH KIỂM TRA NỀN: python3 -m unittest discover -s tests -v
 ```
 
 
-### Goal 4 — Nghiệm thu đầu-cuối, bảo mật, tài liệu vận hành
+### Goal 4 — Chặn XML độc hại, test tấn công, test đầu-cuối, test hiệu năng, README (viết lại 2026-12-06)
+
+Bản Goal 4 đầu (kế hoạch `plan-1796471328327-ap11`, 2026-12-05) chạy hơn 5 giờ, xong 1/10 task rồi bị huỷ. Phần đã có trên đĩa, không giao lại: `scripts/run_once.sh` (commit `a9a6af2`), khoá `data/.lock` và tự đổi tên file hỏng (`trendradar/lock.py`, `store.py`, `topic_store.py`… — đã kiểm 2026-12-06: 451 test qua, thử tay cả ba lệnh).
+
+Vì sao bản đầu hỏng, và quy tắc viết prompt rút ra:
+
+| Chuyện đã xảy ra | Quy tắc |
+|---|---|
+| Prompt bắt "giữ nguyên test bảo mật cũ" nhưng yêu cầu 4 (file hỏng thì chạy tiếp, thoát 0) lại ngược với 6 ca trong chính các test đó (đang đòi thoát 2) → người duyệt từ chối mãi | Trước khi giao, tự đối chiếu yêu cầu mới với test đang có; chỗ ngược nhau thì Claude Code xử lý trước, không để task tự quyết |
+| "Mọi task PHẢI đọc toàn bộ `trendradar/`" (20 file, ~170 KB) → bước architecture hết 8 lượt đọc file rồi quá 900 giây, 5 lần liền | Mỗi việc ghi rõ vài file cần đọc bằng đường dẫn đầy đủ; file có đường dẫn trong mô tả subtask được đính kèm sẵn (`projectFiles.ts`) |
+| "Rà bảo mật (a)–(e) và sửa" là việc mở → bản thiết kế 51 KB, sửa 7 module trong một task, Muse hết 3.000 giây hoặc trả lời không có khối `FILE:` | Không giao việc "rà toàn bộ"; Claude Code rà trước, prompt chỉ nêu lỗi đã xác nhận và cách sửa đã thử |
+| Một task sửa 11 file, trong đó có file test 26 KB bị cắt ở 20.000 ký tự → Muse dựng lại phần đuôi theo trí nhớ, bị từ chối | Mỗi subtask ghi 1–2 file, ưu tiên file mới; không sửa file test đã có |
+| Mọi subtask khác phụ thuộc vào task khó nhất → một task kẹt là cả kế hoạch đứng | Các subtask độc lập, `dependsOn` rỗng |
+| Bộ test cũ có ba chốt ẩn (chạy lại cả bộ với lệnh cấm ngủ ≥ 1 giây và cấm đổi `fixtures/`, `config/`, `data/`; quét email/đường dẫn cá nhân/khoá trong `tests/`; danh sách import cho phép) mà prompt không nhắc | Nêu thẳng các chốt đó trong prompt |
+
+Kết quả rà của Claude Code 2026-12-06 (cơ sở của prompt dưới):
+
+- **Lỗ hổng thật, chưa sửa:** `rss.parse_feed` nhận tài liệu có DOCTYPE; expat 2.2.8 của máy bung thực thể lồng nhau (500 byte → 1 triệu ký tự). Cách sửa đã thử trên bản sao: chạy trước một lượt `xml.parsers.expat` có `StartDoctypeDeclHandler`/`EntityDeclHandler` ném lỗi, đặt trước cả hai lời gọi `ET.fromstring` — 451 test cũ vẫn qua, 25 fixture vẫn đọc được. `ET.XMLParser().parser` không tồn tại trên Python 3.9 nên không dùng được.
+- **Đã đúng, chỉ cần test xác nhận:** không tải URL ngoài cấu hình; id có `/`, `..`, dấu chấm đầu, khoảng trắng bị từ chối; tiêu đề chứa lệnh shell không thành lệnh hay tên file (không module nào gọi `subprocess`, `os.system`, `eval`); khoá YouTube không lộ (test có từ Goal 3).
+- **Số đo:** chuỗi lệnh trên fixtures ~1 giây; `cluster` 2.000 tin 2,0 giây (lần hai, có 2.000 chủ đề cũ: 3,6 giây); cả bộ test 17 giây.
+- **Lệch nhỏ so với `SPEC.md`, không giao cho công ty AI:** `MAX_REDIRECTS = 5` (SPEC ghi 3; `tests/test_http.py` đang khoá con số 6 lời gọi); id cho phép dấu chấm ở giữa (SPEC ghi `[A-Za-z0-9_-]`; `tests/test_cluster_security.py` khoá `a.b-c_d` là hợp lệ). Không khai thác được; Claude Code sửa hoặc chỉnh SPEC khi chủ repo bảo.
+
+(Đã làm xong trước khi chạy lại, 2026-12-06.) Trước khi dán prompt: (1) commit phần khoá + phục hồi file hỏng đang nằm chưa commit trong thư mục công cụ (8 file sửa, 3 file mới); (2) khởi động lại dashboard để nhận giới hạn đính kèm file 60.000/200.000 ký tự; (3) ô thư mục dự án vẫn là `/Users/phungha/AI-agent/trend-radar`, lệnh kiểm tra nền như cũ.
 
 ```
-Trend Radar (phần 4/4: nghiệm thu đầu-cuối, rà bảo mật, tài liệu vận hành). Dự án Python 3.9 chỉ dùng thư viện chuẩn, đã có đủ các lệnh check, collect, cluster, apply, status (cluster và apply được __main__.py chuyển thẳng sang cluster_cmd.py / apply_cmd.py trước argparse, nên khoá ở mục 3 phải đặt được ở cả hai đường). Mọi task PHẢI đọc SPEC.md và toàn bộ mã trong trendradar/ trước khi làm; các test bảo mật hiện có (tests/test_security_contract.py, test_cluster_security.py) giữ nguyên và chỉ bổ sung. Đây là phần kiểm tra và làm cứng: KHÔNG thêm tính năng mới, không đổi tên trường hay định dạng file trong SPEC.md, không pip, không pytest, không gọi mạng trong test; không dùng match/case hay kiểu "X | Y". Lỗi tìm thấy thì sửa đúng chỗ kèm test tái hiện.
+Trend Radar (phần 4/4, làm nốt: chặn XML độc hại, test tấn công, test đầu-cuối hai lượt, test hiệu năng, README). Dự án Python 3.9 chỉ dùng thư viện chuẩn, ĐÃ CÓ SẴN và đang qua toàn bộ test: các lệnh check, collect, cluster, apply, status; khoá chống chạy chồng data/.lock (trendradar/lock.py, mã thoát 4, in {"error": "locked"}); tự đổi tên file dữ liệu hỏng thành <tên>.corrupt-<thời điểm> rồi chạy tiếp; scripts/run_once.sh. KHÔNG làm lại, không sửa các phần đó.
 
-YÊU CẦU:
-1. Test đầu-cuối tests/test_e2e.py: trong thư mục tạm, mô phỏng HAI lần chạy cách nhau 6 giờ (lần hai dùng bản fixtures có thêm tin, do task tạo trong tests/fixtures_run2/) qua đủ chuỗi collect → cluster → apply; kiểm tra id chủ đề bền, velocity và trend đổi đúng, topics.json đúng từng trường của SPEC.md (viết một hàm kiểm tra dạng dữ liệu dùng lại được), history.jsonl có hai lượt.
-2. Rà bảo mật và sửa: (a) không đường nào tải URL ngoài cấu hình hoặc không phải https (kể cả qua chuyển hướng, kể cả link nằm trong nội dung feed — công cụ không bao giờ tải link bài báo); (b) XML độc hại: thực thể lồng nhau, DOCTYPE, file cực lớn — từ chối tài liệu có DOCTYPE hoặc ENTITY trước khi phân tích; (c) mọi đường dẫn ghi file nằm trong data/, feedId và runId chỉ gồm [A-Za-z0-9_-] (chặn ../); (d) không lộ YOUTUBE_API_KEY; (e) chữ từ feed không bao giờ được chạy như lệnh hay dùng làm tên file.
-3. Chống chạy chồng: collect, cluster, apply dùng chung một file khoá data/.lock (tạo độc quyền, ghi pid + thời điểm); khoá cũ hơn 30 phút coi như bỏ đi; đang có lần chạy khác thì thoát mã 4 với một dòng JSON {error: "locked"}.
-4. Chịu lỗi dữ liệu: topics.json, runs.json hoặc history.jsonl hỏng/cụt (mất điện giữa chừng) thì công cụ đổi tên file hỏng thành *.corrupt-<thời điểm> và chạy tiếp như chưa có, không dừng.
-5. Giới hạn tài nguyên: toàn bộ chuỗi trên fixtures chạy dưới 30 giây; cluster với 2.000 tin tự sinh chạy dưới 20 giây (có test đo).
-6. Script scripts/run_once.sh: chạy check → collect → cluster, in đường dẫn classify-request.json; không gọi apply (việc của dashboard). Kiểm tra cú pháp bằng "bash -n".
-7. README.md tiếng Việt: mục đích, cách chạy từng lệnh, bảng mã thoát, cách thêm một feed, cách đổi trọng số điểm, cách đặt YOUTUBE_API_KEY, các lỗi thường gặp (403, feed đổi địa chỉ, hết hạn mức YouTube) và cách xử lý.
+CÁCH CHIA VIỆC (bắt buộc): đúng 5 subtask là 5 việc A–E dưới đây, tối đa 2 epic; các subtask KHÔNG phụ thuộc nhau (dependsOn rỗng); không thêm verifyCommands riêng cho subtask (lệnh nền đã chạy mọi file test). Chép nguyên văn dòng "Đọc" và dòng "Ghi" của từng việc vào mô tả subtask tương ứng, vì người viết code chỉ nhìn thấy những file có đường dẫn ghi trong mô tả. Mỗi subtask chỉ ghi đúng các file ở dòng "Ghi" của nó.
+
+LUẬT CHUNG cho mọi subtask và task nghiệm thu của trưởng nhóm:
+1. Chỉ việc A được sửa mã trong trendradar/, và chỉ file trendradar/rss.py. Việc B–E chỉ tạo file mới. Không ai sửa file test đã có, SPEC.md, fixtures/, config/. Thấy hành vi khác SPEC.md nằm ngoài việc của mình thì ghi vào báo cáo, không sửa, không mở rộng phạm vi. Task nghiệm thu của trưởng nhóm chỉ chạy lệnh kiểm tra nền và đối chiếu tiêu chí; không sửa file đã có.
+2. Test gọi công cụ bằng subprocess.run([sys.executable, "-m", "trendradar", ...], cwd=<thư mục gốc dự án>, capture_output=True, text=True, timeout=120) và LUÔN truyền --data-dir trỏ vào thư mục tạm (tempfile). Phải chạy từ gốc dự án vì đường dẫn config mặc định là tương đối. Không gọi mạng. Không dùng python3 -I.
+3. Bộ test hiện có tự kiểm cả file mới; vi phạm một điều dưới đây là đỏ cả bộ:
+   - tests/test_integration_e1.py chạy lại toàn bộ test trong tiến trình con có chốt chặn: cấm mạng, cấm time.sleep từ 1 giây trở lên, và config/, fixtures/, data/ ở gốc dự án phải y nguyên từng byte trước và sau.
+   - tests/test_security_contract.py quét mọi file .py, .json, .xml, .txt, .md trong trendradar/ và tests/: cấm đường dẫn cá nhân tuyệt đối, địa chỉ email, chuỗi trông như khoá hay mật khẩu. Vì vậy KHÔNG chép file fixtures vào tests/ (fixture Google News và Tiền Phong có email); dữ liệu thử phải được tạo lúc chạy, trong thư mục tạm.
+   - Chỉ import: ast, contextlib, datetime, email, glob, gzip, hashlib, io, json, os, random, re, shutil, socket, stat, subprocess, sys, tempfile, time, typing, unittest, urllib, xml, zlib và trendradar. Không dùng __import__ hay importlib.import_module.
+   - Python 3.9: không match/case, không viết kiểu "X | Y" (dùng typing.Optional).
+4. Bản hướng dẫn thiết kế của mỗi subtask phải ngắn: chỉ nêu điều người viết code cần làm, không chép lại nội dung file có sẵn, không thêm hạng mục ngoài việc được giao.
+
+VIỆC A — Chặn XML có DOCTYPE/ENTITY. Đây là lỗ hổng thật đã xác nhận: expat 2.2.8 của máy bung thực thể lồng nhau, tài liệu 500 byte thành 1 triệu ký tự.
+Đọc: trendradar/rss.py, tests/test_rss.py
+Ghi: trendradar/rss.py, tests/test_xml_guard.py
+- Trong trendradar/rss.py thêm hàm _refuse_doctype(data: bytes) -> None và gọi nó ngay trước CẢ HAI lời gọi ET.fromstring trong parse_feed, trên đúng chuỗi byte sắp đưa vào (lần hai là chuỗi đã qua _sanitize). Cách làm bắt buộc, đã chạy thử và không làm hỏng test nào: p = xml.parsers.expat.ParserCreate(); gán p.StartDoctypeDeclHandler và p.EntityDeclHandler bằng một hàm ném một lớp ngoại lệ riêng của module; gọi p.Parse(data, True); bắt ngoại lệ riêng đó thì ném MalformedFeedError("DOCTYPE/ENTITY không được phép") kèm "from None"; bắt xml.parsers.expat.ExpatError và ValueError thì bỏ qua (để ET.fromstring báo lỗi như hiện nay).
+- KHÔNG dùng ET.XMLParser().parser (Python 3.9 không có thuộc tính này). KHÔNG dò bằng biểu thức chính quy trên toàn văn (bài báo nhắc "<!DOCTYPE html>" trong CDATA là hợp lệ và phải đọc được).
+- Không đổi gì khác trong trendradar/rss.py.
+- tests/test_xml_guard.py gồm các ca: (1) thực thể lồng nhau ba tầng; (2) "<!DOCTYPE rss>" trơn; (3) DOCTYPE đứng sau chú thích "<!-- <rss> -->"; (4) chuỗi '<?xml version="1.0" encoding="utf-16"?><!DOCTYPE rss><rss><channel/></rss>' mã hoá bằng .encode("utf-16"); (5) tài liệu mở đầu bằng b"<!\x01DOCTYPE rss [...]>" (đi qua nhánh _sanitize); (6) thân gzip chứa tài liệu của ca 1 — cả sáu ca parse_feed ném MalformedFeedError, mỗi ca xong dưới 2 giây; (7) tiêu đề CDATA chứa "<!DOCTYPE html>" và tiêu đề chứa "&lt;!DOCTYPE" vẫn đọc ra 1 item; (8) mọi file .xml trong fixtures/ vẫn đọc được và có item; (9) qua dòng lệnh: thư mục fixtures tạm gồm bản sao fixtures/vnexpress-moi.xml và một file tuoitre-moi.xml có DOCTYPE, chạy "collect --fixtures <tạm> --only vnexpress-moi,tuoitre-moi --data-dir <tạm>/data" thoát 0, trong runs.json feed tuoitre-moi có ok=false và vnexpress-moi có ok=true.
+
+VIỆC B — Test tấn công xác nhận. Chỉ viết test; các hành vi dưới đây ĐÃ đúng trong mã hiện tại (đã chạy thử).
+Đọc: trendradar/http.py, trendradar/config.py, trendradar/collect.py, trendradar/store.py, tests/test_security_contract.py
+Ghi: tests/test_attack_surface.py
+- (a) Không tải gì ngoài cấu hình: gọi trendradar.collect.run_collect với only=["vnexpress-moi"] và fetcher_factory trả về HttpFetcher(cfg, opener=<opener giả>, sleep=<hàm rỗng>); opener giả ghi lại mọi URL được mở (theo mẫu SpyOpener và FakeResp trong tests/test_security_contract.py) và trả về một RSS có link bài báo trỏ tới host lạ và link http://. Sau khi chạy, tập URL đã mở chỉ gồm đúng URL của feed đó trong config/sources.json. Link http:// trong nội dung feed được LƯU thành https:// (hành vi sẵn có, không coi là lỗi); điều cần kiểm là không URL nào lấy từ nội dung feed được mở. Thêm hai ca: opener giả ném urllib.error.HTTPError 302 có Location sang host ngoài cấu hình, và sang http://, thì feed đó ok=false (run_collect trả mã 3 vì chỉ chạy một feed) và URL đích không bao giờ được mở.
+- (c) Đường dẫn: bản sao cấu hình (ghi vào thư mục tạm, truyền bằng --config) có feed id lần lượt là "../x", "a/b", ".hidden", "x y" thì lệnh "check" thoát 2 và problems không rỗng; runs.json có runId "../x" thì "cluster" thoát 2; sau mỗi ca không có file nào xuất hiện ngoài thư mục data tạm (chụp cây thư mục tạm trước và sau). Id có dấu chấm ở giữa (ví dụ "a.b") đang được chấp nhận và bị test cũ khoá — KHÔNG coi là lỗi, không viết test ngược lại.
+- (e) Chữ từ feed không thành lệnh hay tên file: tạo fixture tạm vnexpress-moi.xml có năm tin với tiêu đề chứa "$(touch PWNED)", "`touch PWNED`", "; rm -rf x", "../../x", "a/b" (link https://vnexpress.net/... khác nhau); chạy collect --only vnexpress-moi → cluster → apply --skip, cả ba thoát 0; không có file nào tên PWNED trong thư mục tạm; chuỗi "touch PWNED" còn nguyên dạng chữ trong topics.json; đường dẫn mọi file dưới data tạm chỉ thuộc: raw/<runId>.json, runs.json, topics.draft.json, topics.prev.json, topics.json, classify-request.json, history.jsonl. Thêm một test dùng ast quét mọi file trendradar/*.py: không import subprocess, không gọi os.system, os.popen, eval, exec.
+- (b) thuộc việc A. (d) việc lộ YOUTUBE_API_KEY đã có test ở tests/test_youtube_security.py và tests/test_e2_part3_integration.py — KHÔNG viết lại, không đặt khoá giả trong file mới.
+- Nếu một ca cho thấy lỗ hổng thật: giữ test đó với @unittest.expectedFailure kèm một dòng chú thích và nêu rõ trong báo cáo; không sửa trendradar/.
+
+VIỆC C — Test đầu-cuối hai lượt chạy cách nhau 6 giờ.
+Đọc: SPEC.md, tests/test_cli_chain.py, trendradar/__main__.py
+Ghi: tests/test_e2e.py
+- Lượt 1 (thư mục tạm): collect --fixtures <gốc>/fixtures → cluster --now 2026-12-04T12:00:00Z → apply --skip. Giữ lại bản sao topics.json.
+- Lượt 2: chép fixtures/ sang <tạm>/fx2 bằng shutil.copytree rồi sửa LÚC CHẠY theo kiểu bytes (chèn một <item> ngay trước "<item" đầu tiên của file): chọn trong topics.json lượt 1 một chủ đề có sources == ["vnexpress"] và đúng 1 tin, lấy tiêu đề của nó (thoát ký tự bằng xml.sax.saxutils.escape) chèn vào fx2/thanhnien-home.xml và fx2/znews-xa-hoi.xml với hai link https mới khác nhau, pubDate "Fri, 04 Dec 2026 16:30:00 +0700"; chèn vào fx2/znews-the-thao.xml một tin tiêu đề hoàn toàn mới, không trùng từ với tin nào. Rồi collect --fixtures <tạm>/fx2 → cluster --now 2026-12-04T18:00:00Z → apply --skip. Hai lần collect trong cùng một giây cho runId thứ hai có đuôi "-2": đó là bình thường.
+- Kiểm tra (đều đúng với mã hiện tại): mọi lệnh thoát 0 và stdout đúng một dòng JSON; mọi id chủ đề của lượt 1 còn ở lượt 2 với firstSeenAt không đổi; chủ đề được thêm tin có sources tăng từ 1 lên 3, score tăng, scoreParts.velocity > 0, trend == "up"; chủ đề của tin hoàn toàn mới có trend == "new"; không chủ đề nào của lượt 1 còn trend "new" ở lượt 2; history.jsonl có đúng hai runId khác nhau và mỗi dòng đủ runId, at, topicId, title, score; topics sắp giảm dần theo score, cùng điểm thì theo id. Không khẳng định giá trị cụ thể của lastSeenAt.
+- Hàm validate_topics_doc(doc) trả về danh sách lỗi (rỗng = hợp lệ), kiểm theo SPEC.md mục 6–8: khoá cấp trên schemaVersion == 1, runId, generatedAt, topics; mỗi Topic đủ 17 trường id, title, summary, category (một trong 11 giá trị), keywords, items (mỗi tin đủ source, url, title, publishedAt), sources, firstSeenAt, lastSeenAt, trend (new/up/flat/down), audienceFit (null hoặc 0..3), audienceReason, sensitive, angles (≤ 3), classified, score (0..100), scoreParts (recency, breadth, velocity, audience, penalty) đúng kiểu; và |(recency + breadth + velocity + audience) · penalty − score| ≤ 0,02. Test: topics.json của cả hai lượt cho danh sách rỗng; xoá trường trend của một chủ đề, hoặc đặt score = 101, thì hàm báo lỗi.
+
+VIỆC D — Test giới hạn tài nguyên.
+Đọc: SPEC.md, tests/test_cli_chain.py, trendradar/cluster_cmd.py
+Ghi: tests/test_perf.py
+- Chuỗi collect --fixtures <gốc>/fixtures → cluster → apply --skip → status trong thư mục tạm xong dưới 30 giây (đo thật hiện ~1 giây).
+- cluster với 2.000 tin tự sinh xong dưới 20 giây (đo thật hiện ~2 giây): test tự ghi <tạm>/data/raw/r1.json là mảng 2.000 RawItem đúng SPEC.md mục 6 (id = 16 ký tự hex đầu của sha1(url), url https khác nhau, 8 source khác nhau, tiêu đề 7–12 từ tiếng Việt sinh bằng random.Random(7) để kết quả cố định, publishedAt và fetchedAt dạng ISO UTC) và <tạm>/data/runs.json là mảng một SourceRun có runId "r1"; chạy "cluster --data-dir <tạm>/data --now 2026-12-04T12:00:00Z", thoát 0, trường items trong dòng JSON bằng 2000.
+- Đo bằng time.monotonic quanh subprocess.run; không ngủ. Vượt ngưỡng thì test đỏ; không sửa trendradar/ trong việc này.
+
+VIỆC E — README.md tiếng Việt ở gốc dự án.
+Đọc: SPEC.md, config/sources.json, config/scoring.json, scripts/run_once.sh, trendradar/__main__.py, trendradar/lock.py, trendradar/youtube.py
+Ghi: README.md
+- Các mục bắt buộc: mục đích; yêu cầu (Python 3.9, không cần pip); cách chạy từng lệnh check, collect (--only, --fixtures), cluster (--now), apply (--response FILE lặp được, hoặc --skip), status, đều có --data-dir, kèm ví dụ và dòng JSON in ra; scripts/run_once.sh và hai biến TRENDRADAR_DATA_DIR, TRENDRADAR_FIXTURES; bảng mã thoát 0, 2, 3, 4 (run_once.sh thêm mã 1 khi thiếu classify-request.json); các file trong data/; khoá data/.lock (tự hết hiệu lực sau 30 phút; lượt chạy bị giết thì chờ hoặc xoá file khoá) và file <tên>.corrupt-<thời điểm>; cách thêm một feed (thêm mục vào config/sources.json: id, source, type, url https, enabled; thêm hostDelaySec nếu host hay chặn; thêm fixtures/<feedId>.xml để test chạy được; chạy check); cách đổi trọng số điểm trong config/scoring.json; cách đặt biến môi trường YOUTUBE_API_KEY (thiếu khoá thì nguồn YouTube bị bỏ qua, các nguồn khác vẫn chạy); lỗi thường gặp và cách xử lý: HTTP 403/429 (news.google.com cần cách nhau 10 giây), feed đổi địa chỉ (chuyển hướng sang host ngoài cấu hình bị từ chối → sửa url trong config/sources.json), YouTube 403 quotaExceeded (hết hạn mức trong ngày, lượt sau tự chạy lại), mã thoát 4; cách chạy test.
+- Mọi lệnh, cờ, tên file, mã thoát trong README phải khớp với các file ở dòng "Đọc". Không ghi đường dẫn cá nhân tuyệt đối, không ghi khoá thật.
 
 NGHIỆM THU:
-- test_e2e.py qua; hàm kiểm tra dạng dữ liệu bắt được một topics.json cố ý thiếu trường.
-- Mỗi mục (a)–(e) của yêu cầu 2 có ít nhất một test tấn công tương ứng và test đó qua.
-- Test khoá: lần chạy thứ hai khi đang có khoá thoát mã 4; khoá cũ 31 phút bị bỏ qua.
-- Test file hỏng: topics.json chứa nửa chuỗi JSON thì lệnh cluster vẫn thoát 0 và có file *.corrupt-*.
-- "bash -n scripts/run_once.sh" sạch; README có đủ các mục nêu trên.
+- "python3 -m unittest discover -s tests -v" qua toàn bộ, gồm cả test cũ không bị sửa.
+- tests/test_xml_guard.py: chín ca của việc A qua; trendradar/rss.py chỉ thêm _refuse_doctype và hai lời gọi nó.
+- tests/test_attack_surface.py: các ca (a), (c), (e) qua.
+- tests/test_e2e.py: hai lượt chạy qua; validate_topics_doc bắt được topics.json thiếu trường.
+- tests/test_perf.py: hai ngưỡng 30 giây và 20 giây qua.
+- README.md có đủ các mục nêu ở việc E.
+- Ngoài trendradar/rss.py, không file có sẵn nào bị sửa.
 
 LỆNH KIỂM TRA NỀN: python3 -m unittest discover -s tests -v
-LỆNH THÊM CHO TASK VIẾT SCRIPT: bash -n scripts/run_once.sh
 ```
 
 ## 6. Việc Claude Code làm (công ty AI không làm được)
@@ -247,3 +311,14 @@ Quy tắc từ nay: **cả 4 Goal dùng đúng một thư mục, không có ngo�
 
 Chốt chặn thêm ở dashboard (`validateProjectDir`, `assertDirHoldsExistingCode` trong `src/orchestrator/planner.ts`): thư mục dự án có ngoặc, dấu hai chấm hoặc khoảng trắng đầu/cuối tên bị từ chối; Goal nói "đã có sẵn / mã hiện có / đã có lệnh" mà thư mục chưa tồn tại hoặc trống thì không tạo được kế hoạch.
 
+## 10. Số đo lượt chạy thật đầu tiên (2026-12-06, bấm "Thu ngay")
+
+| Mục | Kết quả |
+|---|---|
+| Nguồn | 26/26 ok (19 báo, 5 Google News, 1 Google Trends, 1 YouTube — 50 video từ `videos.list`) |
+| Thời gian cả lượt | khoảng 4 phút (26 nguồn thu xong sau khoảng 1,5 phút, phần còn lại là `cluster` và 3 lượt `agy`) |
+| Chủ đề | 988 chủ đề sau `cluster`; tab hiện 200 chủ đề điểm cao nhất |
+| Phân loại | 3/3 lô trả lời; mỗi lượt chỉ phân loại tối đa 120 chủ đề (`classify.maxBatchesPerRun` 3 × `maxTopicsPerBatch` 40), nên còn 875 chủ đề "chưa phân loại"; 107/200 chủ đề trên tab đã có nhãn |
+| Nhạy cảm | 5 chủ đề bị gắn `sensitive` trong số 113 đã phân loại |
+
+Điều cần quan sát trong 3 ngày chạy thật: tỉ lệ chủ đề chưa phân loại có giảm qua các lượt không (mỗi lượt thêm 120), có nên tăng `maxBatchesPerRun` hay chỉ phân loại chủ đề điểm cao, số lượt `agy` mỗi ngày (4 lượt × 3 lô = 12), và tỉ lệ nguồn lỗi. Trọng số điểm vẫn là giả định ban đầu.
