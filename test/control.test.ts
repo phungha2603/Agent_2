@@ -69,6 +69,23 @@ async function setup(overrides: Partial<Record<"gemini" | "claude" | "muse", Age
   return { c, seen, spy };
 }
 
+
+/** Mock agents whose notes are .csv files: a document-only task (the default .md notes) has nothing a test run could name, so it carries no coverage warning. */
+function nonDocAgents(): { claude: Agent; muse: Agent } {
+  const wrap = (role: RoleName): Agent => {
+    let base: Agent | undefined;
+    return {
+      role,
+      async send(prompt, ctx, opts) {
+        base ??= (await import("../src/agents/mock.js")).createMockAgent(role);
+        const res = await base.send(prompt, ctx, opts);
+        return { ...res, content: res.content.replace(/\.md\b/g, ".csv").replace(/notes\/\*\.csv/g, "notes/*.csv") };
+      },
+    };
+  };
+  return { claude: wrap("claude"), muse: wrap("muse") };
+}
+
 const tasksOf = async (c: any) => (await c.statusSnapshot()).slots.flatMap((s: any) => s.tasks);
 const byTitle = async (c: any, prefix: string) => (await tasksOf(c)).find((t: any) => t.title.startsWith(prefix));
 
@@ -347,7 +364,7 @@ describe("engine queues and checkpoint waits", () => {
   });
 
   it("records the time a task waits for the CEO, closes it with the decision, and summarizes the reviews", async () => {
-    const { c } = await setup();
+    const { c } = await setup(nonDocAgents());
     const id = await taskAtFinal(c);
     const snap = (await c.slotSnapshot("AG-03")).tasks[0];
     expect(snap.review).toEqual({ verification: "passed", gemini: "approve", geminiStandIn: false, claude: "approve" });

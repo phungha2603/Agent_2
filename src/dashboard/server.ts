@@ -448,7 +448,7 @@ function planProject(body: any): {
 }
 app.post("/api/plan/:id/project", route(async (req, res) => ok(res, await company.updatePlanProject(req.params.id, planProject(req.body)))));
 app.post("/api/plan/:id/decision", route(async (req, res) =>
-  ok(res, await company.decidePlan(req.params.id, Boolean(req.body?.approved), str(req.body?.feedback), planProject(req.body))),
+  ok(res, await company.decidePlan(req.params.id, Boolean(req.body?.approved), str(req.body?.feedback), planProject(req.body), { allowMissingInputs: req.body?.allowMissingInputs === true, allowDirtyTree: req.body?.allowDirtyTree === true })),
 ));
 app.post("/api/plan/:id/retry", route(async (req, res) => ok(res, await company.retryPlan(req.params.id))));
 // ---------- "Xu hướng" tab (the Trend Radar tool, a project of its own) ----------

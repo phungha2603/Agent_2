@@ -15,7 +15,24 @@ const LEAN_FLAG_ERR = /unknown option[^\n]*(--tools|--strict-mcp-config|--mcp-co
 
 class StreamFlagsUnsupported extends Error {}
 /** The call used up its --max-turns budget (reading files) before answering; there is no answer text. */
-export class MaxTurnsReached extends Error {}
+export class MaxTurnsReached extends Error {
+  /** What the file-reading turns had already returned: the retry without tools starts from this instead of from nothing. */
+  constructor(
+    message: string,
+    readonly opened: OpenedMaterial[] = [],
+  ) {
+    super(message);
+  }
+}
+
+export interface OpenedMaterial {
+  /** "Read src/a.ts", "Grep def main" … */
+  label: string;
+  text: string;
+}
+
+const OPENED_TOTAL_CHARS = 40_000;
+const OPENED_PER_RESULT_CHARS = 12_000;
 class LeanFlagsUnsupported extends Error {}
 
 interface ProcessResult {
@@ -205,8 +222,19 @@ export function createClaudeCliAgent(
     let assistant = "";
     let sawDelta = false;
     let result: { text: string; isError: boolean; subtype?: string; usage?: TokenUsage } | undefined;
+    const callLabels = new Map<string, string>();
+    const opened: OpenedMaterial[] = [];
+    let openedChars = 0;
     const handle = (line: string): void => {
       const ev = parseClaudeCliLine(line);
+      for (const c of ev.toolCalls ?? []) callLabels.set(c.id, c.label);
+      for (const r of ev.toolResults ?? []) {
+        const label = callLabels.get(r.id);
+        if (!label || !r.text.trim() || openedChars >= OPENED_TOTAL_CHARS) continue;
+        const text = r.text.slice(0, Math.min(OPENED_PER_RESULT_CHARS, OPENED_TOTAL_CHARS - openedChars));
+        openedChars += text.length;
+        opened.push({ label, text });
+      }
       if (ev.delta) {
         sawDelta = true;
         partial += ev.delta;
@@ -232,7 +260,7 @@ export function createClaudeCliAgent(
       if (/unknown option|output-format|include-partial-messages|--verbose/i.test(proc.stderr)) throw new StreamFlagsUnsupported(proc.stderr);
       throw new Error(`claude CLI exited with code ${proc.code}: ${proc.stderr.slice(-2000)}`);
     }
-    if (result?.subtype === "error_max_turns") throw new MaxTurnsReached(`claude CLI used up its ${call.maxTurns} turns before answering`);
+    if (result?.subtype === "error_max_turns") throw new MaxTurnsReached(`claude CLI used up its ${call.maxTurns} turns before answering`, opened);
     if (result?.isError) throw new Error(`claude CLI reported an error: ${result.text.slice(0, 2000)}`);
     return { text: (result?.text || assistant || partial).trim(), usage: result?.usage };
   }

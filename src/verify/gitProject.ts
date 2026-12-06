@@ -28,6 +28,27 @@ export async function isGitRepo(dir: string): Promise<boolean> {
   }
 }
 
+/**
+ * Files with changes not yet committed (modified, staged or untracked), or [] for a folder that is not a repository's own root.
+ * A new plan on top of these would mix its work with someone's half-done edits.
+ */
+export async function dirtyFiles(dir: string): Promise<string[]> {
+  if (!(await isGitRepo(dir))) return [];
+  try {
+    // Not git(): its trim() would eat the first line's leading status column.
+    const { stdout } = await execFileAsync("git", ["-C", dir, "status", "--porcelain", "--untracked-files=all"], { maxBuffer: 10 * 1024 * 1024, timeout: GIT_TIMEOUT_MS, env: GIT_ENV });
+    return stdout.split("\n").filter(Boolean).map((l) => l.slice(3).trim().replace(/^.* -> /, ""));
+  } catch {
+    return [];
+  }
+}
+
+/** A GitHub repository name from a folder name: letters, digits, dot, dash, underscore, at least 3 meaningful characters, never starting or ending with a dash ("4-"). */
+export function repoNameFor(folder: string): string {
+  const cleaned = folder.replace(/[^A-Za-z0-9._-]+/g, "-").replace(/-{2,}/g, "-").replace(/^[-.]+|[-.]+$/g, "");
+  return cleaned.replace(/[^A-Za-z0-9]/g, "").length >= 3 ? cleaned : `project-${cleaned.replace(/[^A-Za-z0-9]/g, "") || "app"}`;
+}
+
 /** Project-relative paths, cleaned ("./a" -> "a"); throws on anything that would leave the project. */
 function cleanFiles(files: string[]): string[] {
   return files.map((f) => {
@@ -206,7 +227,7 @@ export function createGithubOps(opts: { visibility?: "private" | "public" } = {}
     },
     async createRepo(dir, description) {
       const me = await owner();
-      const base = path.basename(path.resolve(dir)).replace(/[^A-Za-z0-9._-]/g, "-") || "project";
+      const base = repoNameFor(path.basename(path.resolve(dir)));
       let name = base;
       for (let n = 2; n < 50; n++) {
         try {

@@ -2,7 +2,7 @@ const SIGNAL = /\b(error|errors|failed|failure|FAIL|FAILED|fatal|panic|exception
 // "0 errors", "0 failed": a clean summary, not a failure.
 const CLEAN_SUMMARY = /\b0\s+(?:errors?|failed|failures?)\b/i;
 /** The pipeline appends these after the commands' output: the verdict on the files written, which the engineer must always see. */
-const CHECK_HEADER = /^== (?:Syntax check|Role checks)/;
+const CHECK_HEADER = /^== (?:Syntax check|Role checks|Skipped-test check|Document links)/;
 const CONTEXT = 2;
 const CHECKS_SHARE = 0.35;
 

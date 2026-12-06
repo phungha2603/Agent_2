@@ -44,10 +44,12 @@ async function setup(
   overrides: {
     gemini?: Agent;
     claude?: Agent;
+    muse?: Agent;
     slotParallel?: Record<string, number>;
     notify?: (title: string, body: string) => void;
     projectsRoot?: string;
     github?: import("../src/verify/gitProject.js").GithubOps;
+    settings?: Record<string, unknown>;
   } = {},
 ) {
   const dir = mkdtempSync(path.join(tmpdir(), "scheduler-test-"));
@@ -79,7 +81,7 @@ async function setup(
     agents: {
       claude: overrides.claude ?? instrumented("claude", 15),
       gemini: overrides.gemini ?? instrumented("gemini", 10),
-      muse: instrumented("muse", 10),
+      muse: overrides.muse ?? instrumented("muse", 10),
     },
     pipeline: { verify: { cwd: dir, commands: ["true"] }, maxImplementationAttempts: 3, maxReviewRejections: 3, maxAutoRecoveries: 1 },
     notify: overrides.notify,
@@ -95,11 +97,28 @@ async function setup(
       handoffOn: "checkpoint_final",
       planMaxRounds: 2,
       planLimits: { maxEpics: 3, maxSubtasks: 8 },
+      ...overrides.settings,
     },
   });
   company = c;
   await c.init();
   return { company: c, t, dir };
+}
+
+/** Mock agents whose notes are .csv files: a document-only task (the default .md notes) has nothing a test run could name, so it carries no coverage warning. */
+function nonDocAgents(): { claude: Agent; muse: Agent } {
+  const wrap = (role: RoleName): Agent => {
+    let base: Agent | undefined;
+    return {
+      role,
+      async send(prompt, ctx, opts) {
+        base ??= (await import("../src/agents/mock.js")).createMockAgent(role);
+        const res = await base.send(prompt, ctx, opts);
+        return { ...res, content: res.content.replace(/\.md\b/g, ".csv") };
+      },
+    };
+  };
+  return { claude: wrap("claude"), muse: wrap("muse") };
 }
 
 async function allTasks(c: any) {
@@ -319,7 +338,7 @@ describe("auto-approve and notifications", () => {
 
   it("still waits for the CEO when a result has a red warning", async () => {
     const notes: string[] = [];
-    const { company: c, dir } = await setup({ notify: (title) => notes.push(title) });
+    const { company: c, dir } = await setup({ ...nonDocAgents(), notify: (title) => notes.push(title) });
     const plan = await c.startPlan("Ship it", path.join(dir, "red"));
     await waitFor(async () => (await c.planSnapshot())?.status === "awaiting_approval");
     // A bare `true` exercises nothing the task wrote -> red coverage warning on every result.
@@ -485,4 +504,150 @@ describe("review fixes", () => {
     const { loadPlan } = await import("../src/store/planStore.js");
     expect((await loadPlan(plan.id))?.status).toBe("discarded");
   }, 30_000);
+});
+
+describe("unapproved files in the project", () => {
+  async function rejectingClaude(): Promise<Agent> {
+    const { createMockAgent } = await import("../src/agents/mock.js");
+    const base = createMockAgent("claude");
+    return {
+      role: "claude",
+      async send(prompt, ctx, opts) {
+        if (prompt.startsWith("REVIEW")) return { role: "claude", content: "Not good enough.", verdict: "reject" };
+        return base.send(prompt, ctx, opts);
+      },
+    };
+  }
+
+  it("leaves the project's git tree clean when a task ends up rejected after its files were verified", async () => {
+    const { execFileSync } = await import("node:child_process");
+    const root = mkdtempSync(path.join(tmpdir(), "projects-root-"));
+    // The agent has to be built after setup() resets modules, but setup needs it first: wrap it lazily.
+    let inner: Agent | undefined;
+    const claude: Agent = { role: "claude", send: async (...a) => (inner ??= await rejectingClaude()).send(...a) };
+    const { company: c } = await setup({ projectsRoot: root, claude });
+    const plan = await c.startPlan("Rejected work");
+    await waitFor(async () => (await c.planSnapshot())?.status === "awaiting_approval");
+    await c.decidePlan(plan.id, true, undefined, { handoffOn: "checkpoint_final" });
+    const dir = (await c.planSnapshot())?.project?.dir as string;
+    await waitFor(async () => {
+      const tasks = await allTasks(c);
+      return tasks.some((t: any) => t.queueState === "rejected") && tasks.every((t: any) => !["running", "queued"].includes(t.queueState));
+    }, 20_000);
+    expect(execFileSync("git", ["-C", dir, "status", "--porcelain"], { encoding: "utf8" }).trim()).toBe("");
+  }, 30_000);
+});
+
+describe("approval gates for inputs and a dirty git tree", () => {
+  it("refuses to approve while the git tree has uncommitted files, unless the CEO confirms", async () => {
+    const { execFileSync } = await import("node:child_process");
+    const { writeFileSync } = await import("node:fs");
+    const { company: c, dir } = await setup();
+    const projectDir = mkdtempSync(path.join(tmpdir(), "dirty-project-"));
+    execFileSync("git", ["-C", projectDir, "init", "-q"]);
+    writeFileSync(path.join(projectDir, "app.py"), "print(1)\n");
+    execFileSync("git", ["-C", projectDir, "-c", "user.name=t", "-c", "user.email=t@t", "add", "."]);
+    execFileSync("git", ["-C", projectDir, "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qm", "base"]);
+    writeFileSync(path.join(projectDir, "app.py"), "print(2)\n"); // someone's half-done edit
+    const plan = await c.startPlan("Extend the app", projectDir);
+    await waitFor(async () => (await c.planSnapshot())?.status === "awaiting_approval");
+    expect((await c.planSnapshot())?.project?.warnings.join(" ")).toMatch(/file đang sửa dở.*app\.py/);
+    await expect(c.decidePlan(plan.id, true, undefined, { verifyCommands: ["true"] })).rejects.toThrow(/sửa dở chưa commit/);
+    await c.decidePlan(plan.id, true, undefined, { verifyCommands: ["true"] }, { allowDirtyTree: true });
+    expect((await c.planSnapshot())?.status).toBe("approved");
+    void dir;
+  });
+
+  it("refuses to approve while a required input is missing, unless the CEO confirms", async () => {
+    const { company: c } = await setup();
+    const projectDir = mkdtempSync(path.join(tmpdir(), "inputs-project-"));
+    const plan = await c.startPlan("Build on the spec", projectDir);
+    await waitFor(async () => (await c.planSnapshot())?.status === "awaiting_approval");
+    await (c as any).inQueue(`plan:${plan.id}`, async () => {
+      const { loadPlan, savePlan } = await import("../src/store/planStore.js");
+      const p = await loadPlan(plan.id);
+      p!.requiredInputs = [{ path: "SPEC.md", kind: "file", reason: "the contract" }];
+      await savePlan(p!);
+    });
+    await expect(c.decidePlan(plan.id, true, undefined, { verifyCommands: ["true"] })).rejects.toThrow(/SPEC\.md — the contract/);
+    await c.decidePlan(plan.id, true, undefined, { verifyCommands: ["true"] }, { allowMissingInputs: true });
+    expect((await c.planSnapshot())?.status).toBe("approved");
+  });
+});
+
+describe("a call that timed out after running long", () => {
+  it("is retried once, not three times, and the CEO is told how big the prompt was", async () => {
+    const { createMockAgent } = await import("../src/agents/mock.js");
+    const base = createMockAgent("claude");
+    let archCalls = 0;
+    const claude: Agent = {
+      role: "claude",
+      async send(prompt, ctx, opts) {
+        if (!prompt.startsWith("PLAN:") && !prompt.startsWith("REVIEW:") && !prompt.startsWith("REBALANCE:")) {
+          archCalls++;
+          throw new Error("claude CLI timed out after 900s");
+        }
+        return base.send(prompt, ctx, opts);
+      },
+    };
+    const { company: c } = await setup({ claude, settings: { stageErrorRetries: 2, longTimeoutMs: 0 } });
+    await c.pause();
+    const plan = await c.startPlan("Slow work");
+    await waitFor(async () => (await c.planSnapshot())?.status === "awaiting_approval");
+    await c.decidePlan(plan.id, true, undefined, { verifyCommands: ["true"] });
+    await c.resume();
+    await waitFor(async () => (await allTasks(c)).some((t: any) => t.queueState === "error"));
+    await sleep(100);
+    expect(archCalls).toBeGreaterThanOrEqual(2);
+    const detail = await c.taskDetail((await allTasks(c)).find((t: any) => t.queueState === "error").id);
+    expect(detail.task.lastError.attempts).toBe(2); // first try + one retry, not 3 (stageErrorRetries is 2)
+    expect(detail.task.lastError.message).toMatch(/prompt khoảng \d+ KB/);
+  }, 30_000);
+});
+
+describe("project ledger across goals", () => {
+  it("remembers what goal 1 built and shows it to the planner and the tasks of goal 2 on the same folder", async () => {
+    const { createMockAgent } = await import("../src/agents/mock.js");
+    const base = createMockAgent("claude");
+    const prompts: string[] = [];
+    const contexts: string[] = [];
+    const claude: Agent = {
+      role: "claude",
+      async send(prompt, ctx, opts) {
+        prompts.push(prompt);
+        contexts.push(ctx.sharedBrief ?? "");
+        return base.send(prompt, ctx, opts);
+      },
+    };
+    const { company: c, dir } = await setup({ claude });
+    await c.setGate("AG-08", false);
+    await c.setGate("AG-10", false);
+    const projectDir = path.join(dir, "ledger-project");
+    const first = await c.startPlan("Goal one: build the analytics base", projectDir);
+    await waitFor(async () => (await c.planSnapshot())?.status === "awaiting_approval");
+    await c.decidePlan(first.id, true, undefined, { verifyCommands: ["true"], handoffOn: "checkpoint_final" });
+    await waitFor(async () => {
+      await c.approveAllWaiting();
+      const tasks = await allTasks(c);
+      return tasks.length > 0 && tasks.every((t: any) => t.queueState === "done");
+    }, 30_000);
+    const { loadLedger } = await import("../src/orchestrator/projectMemory.js");
+    await waitFor(async () => (await loadLedger(projectDir))?.goals[0]?.status === "complete");
+    const ledger = (await loadLedger(projectDir))!;
+    expect(ledger.goals[0].goal).toBe("Goal one: build the analytics base");
+    expect(ledger.goals[0].epics.flatMap((e: any) => e.files).length).toBeGreaterThan(0);
+    expect(ledger.verifyCommands).toEqual(["true"]);
+
+    prompts.length = 0;
+    contexts.length = 0;
+    await c.reset();
+    const second = await c.startPlan("Goal two: extend it", projectDir);
+    await waitFor(async () => (await c.planSnapshot())?.status === "awaiting_approval");
+    expect(prompts.find((p) => p.startsWith("PLAN:"))).toContain("Project ledger — what earlier goals on this folder built");
+    expect(prompts.find((p) => p.startsWith("PLAN:"))).toContain("Goal one: build the analytics base");
+    await c.decidePlan(second.id, true, undefined, { verifyCommands: ["true"], handoffOn: "checkpoint_final", ...{} }, { allowDirtyTree: true });
+    const tasks = await allTasks(c);
+    const detail = await c.taskDetail(tasks.find((t: any) => t.queueState !== "done")?.id ?? tasks[0].id);
+    expect(detail.task.context.sharedBrief).toContain("Goal one: build the analytics base");
+  }, 60_000);
 });

@@ -13,6 +13,7 @@ import {
   requestRevision,
   resolveCheckpoint,
   retryFromRejected,
+  SpecBlocked,
   trace,
   type Agents,
   type PipelineConfig,
@@ -22,7 +23,8 @@ import { execFile } from "node:child_process";
 import { hhmm as clockTime, quotaResumeAt } from "./quota.js";
 import { AGY_CHOICES, AgyQuotaGate, type AgyChoice, type AgyQuotaState } from "./agyQuota.js";
 import { formatSurvey, surveyProject } from "../verify/survey.js";
-import { commitTaskFiles, discardTaskFiles, ensureProjectRepo, isGitRepo, parseGithubRepo, type GithubOps } from "../verify/gitProject.js";
+import { ledgerSummary, recordGoalProgress } from "./projectMemory.js";
+import { commitTaskFiles, dirtyFiles, discardTaskFiles, ensureProjectRepo, isGitRepo, parseGithubRepo, type GithubOps } from "../verify/gitProject.js";
 import type { Notifier } from "../dashboard/notify.js";
 import path from "node:path";
 import {
@@ -33,6 +35,8 @@ import {
   newPlanId,
   newProjectDir,
   projectDirWarnings,
+  missingRequiredInputs,
+  describeMissingInputs,
   type Department,
   type PlanLimits,
   type WorkPlan,
@@ -63,6 +67,8 @@ export interface SchedulerSettings {
   slotParallel: Record<string, number>;
   /** Automatic retries of a stage that threw (network, CLI crash, ...) before pausing the task. */
   stageErrorRetries: number;
+  /** A stage whose call timed out after running at least this long is retried at most once (default 10 minutes). */
+  longTimeoutMs?: number;
   stageErrorBackoffMs: number[];
   /** Where non-gated slots hand off; gated slots always wait for the CEO ("done"). */
   handoffOn: HandoffPoint;
@@ -237,6 +243,8 @@ export interface ArtifactInfo {
 interface Worker {
   slotId: string;
   cancelled: boolean;
+  /** Set by reset(): the task's unapproved files are undone and it is rejected when the worker lets go of it. */
+  discard?: boolean;
 }
 
 interface DependencyState {
@@ -256,6 +264,18 @@ const LIVE_TAIL_CHARS = 2000;
 const LIVE_FLUSH_MS = 250;
 const DONE_SHOWN_PER_SLOT = 5;
 const ATTACHMENT_CHARS = 30000;
+/** Stages a task can be in while its verified files already sit in the project but nobody has approved them. */
+const PROMOTED_STAGES: ReadonlySet<Stage> = new Set<Stage>(["verification", "review_gemini", "review_claude"]);
+
+/** A stage that ran this long before timing out is retried at most once. */
+const LONG_TIMEOUT_MS = 600_000;
+
+/** What the CEO confirmed knowingly when approving a plan despite a red warning. */
+export interface ApprovalConfirm {
+  allowMissingInputs?: boolean;
+  allowDirtyTree?: boolean;
+}
+
 const QUEUE_ORDER: QueueState[] = ["running", "waiting_you", "error", "blocked", "waiting_deps", "queued", "rejected", "done"];
 const LATE_STAGES: Stage[] = ["architecture_review", "implementation", "verification", "review_gemini", "review_claude", "checkpoint_final"];
 const LONG_STAGE_MS = 15 * 60 * 1000;
@@ -608,7 +628,7 @@ export class Company extends EventEmitter {
     if (finalCheckpoint && act === "approve" && task.stage === "done") {
       // A task that needed corrections leaves its role a lesson for the CEO to review.
       void proposeLessonFrom(task, async (prompt, t) => {
-        const res = await this.agents.claude.send(prompt, { title: t.context.title }, { taskId: `lesson:${t.id}`, model: this.settings.planModel });
+        const res = await this.agents.claude.send(prompt, { title: t.context.title }, { taskId: `lesson:${t.id}`, model: this.settings.planModel, stage: "lesson", slotId: t.slotId });
         return res.content;
       })
         .then((l) => l && this.emit("lessons"))
@@ -624,7 +644,10 @@ export class Company extends EventEmitter {
     }
     await saveTask(task);
     // After the save: the check reads every task of the plan back, this one included.
-    if (finalCheckpoint && act === "approve") void this.notifyIfPlanFinished(task).catch(() => {});
+    if (finalCheckpoint && act === "approve") {
+      void this.updateLedger(task).catch(() => {});
+      void this.notifyIfPlanFinished(task).catch(() => {});
+    }
     this.emitTask(task);
     this.pump();
   }
@@ -967,7 +990,9 @@ export class Company extends EventEmitter {
     if (!dir) return undefined;
     try {
       const survey = await surveyProject(dir);
-      return survey && formatSurvey(survey);
+      const ledger = await ledgerSummary(dir, plan.id);
+      const text = survey && formatSurvey(survey);
+      return [text, ledger].filter(Boolean).join("\n\n") || undefined;
     } catch {
       return undefined;
     }
@@ -1085,12 +1110,13 @@ export class Company extends EventEmitter {
       githubRepo?: boolean;
       githubExisting?: string;
     },
+    confirm: ApprovalConfirm = {},
   ): Promise<void> {
     // Approval sets up git and GitHub before the plan is marked approved: a second click in that time would create every task twice.
     if (this.decidingPlans.has(planId)) throw new UserError("Kế hoạch này đang được duyệt — chờ xong đã.");
     this.decidingPlans.add(planId);
     try {
-      await this.inQueue(`plan:${planId}`, () => this.decidePlanNow(planId, approved, feedback, project));
+      await this.inQueue(`plan:${planId}`, () => this.decidePlanNow(planId, approved, feedback, project, confirm));
     } finally {
       this.decidingPlans.delete(planId);
     }
@@ -1103,6 +1129,7 @@ export class Company extends EventEmitter {
     approved: boolean,
     feedback?: string,
     project?: Parameters<Company["updatePlanProject"]>[1],
+    confirm: ApprovalConfirm = {},
   ): Promise<void> {
     if (project && Object.values(project).some((v) => v !== undefined)) {
       await this.updatePlanProjectNow(planId, project);
@@ -1116,6 +1143,18 @@ export class Company extends EventEmitter {
       if (!commands.length) {
         throw new UserError("Kế hoạch chưa có lệnh kiểm tra (build/test) — điền lệnh rồi mới duyệt, nếu không sẽ không có gì chứng minh code chạy được.");
       }
+      const missing = await missingRequiredInputs(dir, plan.requiredInputs);
+      if (missing.length && !confirm.allowMissingInputs) {
+        throw new UserError(`Kế hoạch cần những đầu vào mà chỉ bạn cung cấp được, hiện chưa có trong ${dir}:\n${describeMissingInputs(missing)}\nBổ sung rồi duyệt lại — hoặc xác nhận "vẫn duyệt dù thiếu" nếu chắc chắn.`);
+      }
+      if (missing.length) (plan.notes ??= []).push(`Approved although these required inputs were missing: ${missing.map((m) => m.path).join(", ")}.`);
+      const dirty = await dirtyFiles(dir);
+      if (dirty.length && !confirm.allowDirtyTree) {
+        throw new UserError(
+          `Thư mục dự án có ${dirty.length} file sửa dở chưa commit (${dirty.slice(0, 8).join(", ")}${dirty.length > 8 ? ", …" : ""}). Commit làm mốc hoặc dọn chúng trước khi chạy kế hoạch mới — hoặc xác nhận "vẫn duyệt dù git đang bẩn".`,
+        );
+      }
+      if (dirty.length) (plan.notes ??= []).push(`Approved with ${dirty.length} uncommitted file(s) in the project: ${dirty.slice(0, 20).join(", ")}.`);
       // An existing repository is cloned first: git init would make the folder non-empty and the clone would fail.
       if (plan.project?.githubExisting && this.github) {
         try {
@@ -1138,6 +1177,7 @@ export class Company extends EventEmitter {
         (plan.notes ??= []).push(`Project: could not set up git in ${dir} (${(err as Error).message.slice(0, 200)}) — tasks run without per-task commits.`);
       }
       await this.connectGithub(plan, dir);
+      plan.ledgerNote = await ledgerSummary(dir, plan.id);
       const base = this.projectConfig();
       const tasks = materializePlan(plan, { ...base, verifyCwd: dir, verifyCommands: commands, handoffOn: plan.project?.handoffOn, autoApprove: plan.project?.autoApprove === true,
         skipClaudeReviewWhenGreen: plan.project?.skipClaudeReviewWhenGreen === true,
@@ -1209,6 +1249,8 @@ export class Company extends EventEmitter {
         onChunk: (t) => this.onChunk(key, t),
         signal: this.rebalanceController.signal,
         model: this.settings.planModel,
+        stage: "rebalance",
+        slotId: "AG-01",
       });
       const parsed = parseRebalance(res.content, load);
       Object.assign(proposal, { status: "ready", summary: parsed.summary, moves: parsed.moves, notes: parsed.notes });
@@ -1302,14 +1344,43 @@ export class Company extends EventEmitter {
     return out;
   }
 
+  /**
+   * A reset un-assigns every task. Those whose verified files are already in the project but not approved yet are
+   * rejected with their files undone, so the project folder holds only approved work.
+   */
+  private async cancelUnapprovedWork(): Promise<void> {
+    for (const id of new Set(Object.values(this.state.slots).flat())) {
+      if (this.workers.has(id)) continue; // its worker does this itself when it lets go (see discardAfterReset)
+      const task = await this.load(id);
+      if (task) await this.discardAfterReset(task);
+    }
+  }
+
+  private async discardAfterReset(task: TaskRecord): Promise<void> {
+    if (!(PROMOTED_STAGES.has(task.stage) || task.stage === "checkpoint_final")) return;
+    await this.recordInGit(task, false);
+    this.finishRunsOf(task);
+    log(task, task.stage, "ceo", "Reset by the CEO: unapproved work cancelled and its files undone — retry the task to run it again.");
+    task.stage = "rejected";
+    await saveTask(task);
+    this.emitTask(task);
+  }
+
+  private finishRunsOf(task: TaskRecord): void {
+    for (const run of task.runs ?? []) if (!run.endedAt) Object.assign(run, { endedAt: nowIso(), outcome: "cancelled" as const });
+  }
+
   private emitRebalance(): void {
     this.emit("rebalance");
   }
 
   /** Un-assigns every task (task files stay in data/tasks), stops running workers after their current stage, and cancels a plan draft or rebalance proposal in flight. */
   async reset(): Promise<void> {
-    for (const w of this.workers.values()) w.cancelled = true;
+    for (const w of this.workers.values()) Object.assign(w, { cancelled: true, discard: true });
+    // Stop the Claude/Muse/verification calls already running now, not after they have burned minutes more.
+    for (const c of this.controllers.values()) c.abort();
     this.releasePauseWaiters();
+    await this.cancelUnapprovedWork();
     const plan = await this.activePlan();
     if (plan && (plan.status === "drafting" || plan.status === "awaiting_approval")) {
       plan.status = "discarded";
@@ -1920,14 +1991,21 @@ export class Company extends EventEmitter {
       this.controllers.set(task.id, ctrl);
       task.context.directives = this.directivesFor(task);
       this.startRun(task);
+      const attemptStartedAt = Date.now();
       try {
         await saveTask(task);
         this.emitTask(task);
+        const stageBefore = task.stage;
         await this.executeStage(task, ctrl.signal);
+        // Verified files are written into the project before the reviewers have spoken: a task that ends up rejected, or sent back to
+        // architecture, must not leave them there (other tasks' isolated copies would pick them up).
+        if (PROMOTED_STAGES.has(stageBefore) && (task.stage === "rejected" || task.stage === "architecture")) await this.recordInGit(task, false);
+        else if (stageBefore === "implementation" && task.stage === "rejected") await this.recordInGit(task, false);
         this.finishRun(task, "ok");
         task.lastError = undefined;
         if (w.cancelled) {
           // Stop landed as the stage finished: keep its result, but no handoff or checkpoint bookkeeping for a worker that is gone.
+          if (w.discard) await this.discardAfterReset(task);
           await saveTask(task);
           this.emitTask(task);
           return false;
@@ -1940,6 +2018,7 @@ export class Company extends EventEmitter {
         if (ctrl.signal.aborted || w.cancelled) {
           this.finishRun(task, "cancelled");
           log(task, task.stage, "ceo", `Stopped by the CEO during ${task.stage} — it restarts from this stage on Resume.`);
+          if (w.discard) await this.discardAfterReset(task);
           await saveTask(task);
           this.emitTask(task);
           return false;
@@ -1957,7 +2036,9 @@ export class Company extends EventEmitter {
           this.scheduleQuotaResume(task.id, resumeAt);
           return false;
         }
-        if (attempt < retries) {
+        // A call that ran into its long timeout will do so again with the same prompt: 15-50 minutes each, three times, for nothing.
+        const timedOutAfterLong = /time(d)?[ -]?out/i.test(message) && Date.now() - attemptStartedAt >= (this.settings.longTimeoutMs ?? LONG_TIMEOUT_MS);
+        if (attempt < (err instanceof SpecBlocked ? 0 : timedOutAfterLong ? Math.min(retries, 1) : retries)) {
           const backoff = this.settings.stageErrorBackoffMs;
           const delay = backoff[Math.min(attempt, backoff.length - 1)] ?? 5000;
           log(task, task.stage, "system", `Runtime error at ${task.stage} (attempt ${attempt + 1}/${retries + 1}): ${message} — retrying in ${Math.round(delay / 1000)}s.`);
@@ -1967,8 +2048,9 @@ export class Company extends EventEmitter {
           if (w.cancelled) return false;
           continue;
         }
-        task.lastError = { at: nowIso(), stage: task.stage, message, attempts: attempt + 1 };
-        log(task, task.stage, "system", `Paused after ${attempt + 1} failed attempt(s) at ${task.stage}: ${message}`);
+        const sizeNote = timedOutAfterLong ? ` — prompt khoảng ${Math.round(JSON.stringify(task.context).length / 1024)} KB: nên chia task nhỏ hơn hoặc rút bớt file đính kèm trước khi thử lại` : "";
+        task.lastError = { at: nowIso(), stage: task.stage, message: `${message}${sizeNote}`, attempts: attempt + 1 };
+        log(task, task.stage, "system", `Paused after ${attempt + 1} failed attempt(s) at ${task.stage}: ${message}${sizeNote}`);
         await saveTask(task);
         this.emitTask(task);
         return false;
@@ -2041,6 +2123,16 @@ export class Company extends EventEmitter {
   }
 
   /** One notification when the last task of a plan is done. */
+  /** Keeps the project ledger (what each goal built in this folder) current as tasks of a plan are approved. */
+  private async updateLedger(task: TaskRecord): Promise<void> {
+    const planId = task.planRef?.planId;
+    const plan = planId ? await loadPlan(planId) : undefined;
+    if (!plan?.epics) return;
+    const ids = plan.epics.flatMap((e) => [e.taskId, ...e.subtasks.map((s) => s.taskId)]).filter(Boolean) as string[];
+    const tasks = (await Promise.all(ids.map((id) => this.load(id)))).filter((t): t is TaskRecord => Boolean(t));
+    await recordGoalProgress(plan, tasks);
+  }
+
   private async notifyIfPlanFinished(task: TaskRecord): Promise<void> {
     const planId = task.planRef?.planId;
     if (!planId) return;
@@ -2257,10 +2349,12 @@ export class Company extends EventEmitter {
       const project = plan.project ?? { dir: this.defaultProjectDir(), verifyCommands: [], warnings: [] };
       if (!project.commandsByCeo) project.verifyCommands = res.plan.verifyCommands ?? [];
       project.commandWarnings = commandWarnings(allPlanCommands(project.verifyCommands, res.plan.epics));
+      if (project.dir) project.warnings = await projectDirWarnings(project.dir);
       Object.assign(plan, {
         project,
         summary: res.plan.summary,
         epics: res.plan.epics,
+        requiredInputs: res.plan.requiredInputs,
         notes: res.notes,
         reviewRounds: res.rounds,
         unresolvedReview: res.unresolvedReview,

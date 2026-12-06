@@ -148,3 +148,20 @@ describe("DELETE: directives", () => {
     expect(parseFileBlocks("DELETE: a.ts\nFILE: a.ts\n```\nnew\n```\n")[0].deleted).toBeUndefined();
   });
 });
+
+describe("paths and nested fences from a chat window", () => {
+  it("restores __main__ and __init__ that a renderer turned into bold", () => {
+    const text = "FILE: trendradar/**main**.py\n```python\nprint(1)\n```\nFILE: `pkg/**init**.py`\n```python\n```\nDELETE: old/**init**.py\n";
+    expect(parseFileBlocks(text).map((f) => f.path)).toEqual(["trendradar/__main__.py", "pkg/__init__.py", "old/__init__.py"]);
+  });
+
+  it("keeps the code samples of a README written in a 3-backtick block", () => {
+    const text = ["FILE: `README.md`", "```markdown", "# Tool", "", "```bash", "tool run", "```", "", "```json", "{}", "```", "Done.", "```", "", "FILE: `b.txt`", "```", "x", "```"].join("\n");
+    const files = parseFileBlocks(text);
+    expect(files.map((f) => f.path)).toEqual(["README.md", "b.txt"]);
+    expect(files[0].fenced).toBe(true);
+    expect(files[0].content).toContain("```bash\ntool run\n```");
+    expect(files[0].content).toContain("```json\n{}\n```");
+    expect(files[0].content.trim().endsWith("Done.")).toBe(true);
+  });
+});

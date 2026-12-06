@@ -252,6 +252,52 @@ describe("token budget for Claude", () => {
   });
 });
 
+describe("a Claude that ran out of turns while reading", () => {
+  it("is asked again with what it had read, not from scratch", async () => {
+    const { MaxTurnsReached } = await import("../src/agents/claude-cli.js");
+    const c = cfg();
+    const prompts: string[] = [];
+    let first = true;
+    const claude: Agent = {
+      role: "claude",
+      async send(prompt: string): Promise<AgentResponse> {
+        prompts.push(prompt);
+        if (first) {
+          first = false;
+          throw new MaxTurnsReached("used up", [{ label: "Read /p/src/other.py", text: "def only_seen_while_reading(): ..." }]);
+        }
+        const content = "Guide.\n" + "- other.py: keep it, extend only_seen_while_reading.\n".repeat(5) + "FILES: other.py";
+        return { role: "claude", content, verdict: verdictFor(prompt, content) };
+      },
+    };
+    const task = createTask("Extend other.py");
+    task.stage = "architecture";
+    task.context.ideaBrief = "Extend other.py";
+    await advance(task, agents({ claude }), c);
+    expect(prompts[1]).toContain("What you read in those turns");
+    expect(prompts[1]).toContain("### Read /p/src/other.py");
+    expect(prompts[1]).toContain("only_seen_while_reading");
+  });
+});
+
+describe("a guide that says the task is blocked", () => {
+  it.each([
+    ["Muse: do not start yet — SPEC.md is missing.\n" + "- notes: nothing to build until the spec exists.\n".repeat(6) + "FILES: src/a.py", /do not start/],
+    ["STATUS: BLOCKED\n" + "- needs fixtures from the CEO.\n".repeat(8) + "FILES: src/a.py", /STATUS: BLOCKED/],
+    ["The guide.\n" + "- everything is described here in detail.\n".repeat(8) + "FILES: none", /FILES: line lists no file/],
+  ])("stops the task for the CEO instead of sending it to review", async (spec, why) => {
+    const { SpecBlocked } = await import("../src/orchestrator/pipeline.js");
+    const claude: Agent = { role: "claude", async send(prompt) { return { role: "claude", content: spec, verdict: verdictFor(prompt, spec) }; } };
+    const task = createTask("Blocked");
+    task.stage = "architecture";
+    task.context.ideaBrief = "Needs a spec that is not there";
+    await expect(advance(task, agents({ claude }), cfg())).rejects.toThrow(why);
+    await expect(advance(task, agents({ claude }), cfg())).rejects.toBeInstanceOf(SpecBlocked);
+    expect(task.stage).toBe("architecture");
+    expect(task.context.architectureSpec).toBeUndefined();
+  });
+});
+
 describe("architecture revision never loses the guide", () => {
   const GUIDE = "Implementation guide.\n" + "- file.ts: does the thing, with the exact interface described here.\n".repeat(5) + "FILES: file.ts";
   const revising = () => {
@@ -299,5 +345,72 @@ describe("Stop during a review", () => {
     await expect(advance(task, agents({ gemini, claude }), cfg(), { signal: ac.signal })).rejects.toThrow(/abort/i);
     expect(claude.calls).toHaveLength(0);
     expect(task.alerts?.some((a) => a.kind === "gemini_down")).toBeFalsy();
+  });
+});
+
+describe("Muse stopping at a status message", () => {
+  it("is asked once more without costing an implementation attempt", async () => {
+    const { isIntermediateReply, draftImplementation } = await import("../src/orchestrator/pipeline.js");
+    expect(isIntermediateReply("The write tool needs a prior read of the file before I can edit it.")).toBe(true);
+    expect(isIntermediateReply("Let me read the existing tests first.")).toBe(true);
+    expect(isIntermediateReply("FILE: `a.py`\n```\nx\n```")).toBe(false);
+    expect(isIntermediateReply("Here is the plan. " + "More detail. ".repeat(60))).toBe(false);
+    const muse = replying("muse", "Let me read the existing file first.", "FILE: `a.py`\n```python\nx = 1\n```");
+    const task = createTask("Write a.py");
+    task.stage = "implementation";
+    await draftImplementation(task, agents({ muse }), {}, cfg());
+    expect(muse.calls).toHaveLength(2);
+    expect(muse.calls[1].prompt).toMatch(/only a status message/);
+    expect(task.implementationAttempts).toBe(1);
+    expect(task.context.implementationDiff).toContain("FILE: `a.py`");
+  });
+});
+
+describe("verification that cannot be fooled by skipped tests or by a README", () => {
+  const isolated = (commands: string[]) => {
+    const cwd = sandbox();
+    return { cwd, config: cfg({ verify: { cwd, commands }, isolation: { root: mkdtempSync(path.join(tmpdir(), "guards-shadow-")), exclude: [] } }) };
+  };
+
+  it("fails a task whose new test file ran no test at all", async () => {
+    const { config } = isolated(["printf 'test_a (tests.test_live.LiveCase.test_a) ... skipped %s\\\\nRan 1 test\\\\nOK (skipped=1)\\\\n' \"'no fixtures'\""]);
+    const task = createTask("Live test");
+    task.stage = "implementation";
+    task.implementationAttempts = 1;
+    task.context.architectureSpec = "Guide.\nFILES: tests/test_live.py";
+    task.context.implementationDiff = "FILE: `tests/test_live.py`\n```python\nimport unittest\n```";
+    await applyImplementation(task, config);
+    await advance(task, agents(), config);
+    expect(task.history.some((h) => h.summary === "Verification FAILED.")).toBe(true);
+    expect(task.stage).toBe("implementation");
+    expect(task.context.verificationLog).toMatch(/Skipped-test check: 1 FAILED/);
+    expect(task.alerts?.map((a) => a.kind)).toContain("tests_skipped");
+  });
+
+  it("does not warn that a README's verification log never mentions it, and flags a broken link in it", async () => {
+    const { config } = isolated(["true"]);
+    const task = createTask("Docs");
+    task.stage = "implementation";
+    task.implementationAttempts = 1;
+    task.context.architectureSpec = "Guide.\nFILES: README.md";
+    task.context.implementationDiff = "FILE: `README.md`\n````markdown\n# Tool\n\nSee [the spec](docs/SPEC.md).\n\n```bash\ntool run\n```\n````";
+    await applyImplementation(task, config);
+    expect(task.stage).toBe("verification");
+    await advance(task, agents(), config);
+    expect(task.alerts?.map((a) => a.kind)).not.toContain("verify_coverage");
+    expect(task.alerts?.map((a) => a.kind)).toContain("doc_links");
+    expect(task.context.verificationLog).toMatch(/links to "docs\/SPEC\.md"/);
+  });
+
+  it("refuses a Markdown file whose code fence never closes", async () => {
+    const { config } = isolated(["true"]);
+    const task = createTask("Bad docs");
+    task.stage = "implementation";
+    task.implementationAttempts = 1;
+    task.context.architectureSpec = "Guide.\nFILES: README.md";
+    task.context.implementationDiff = "FILE: `README.md`\n````markdown\n# Tool\n\n```bash\ntool run\n````";
+    await applyImplementation(task, config);
+    expect(task.stage).toBe("implementation");
+    expect(task.context.reviewFeedback?.[0]).toMatch(/never closed/);
   });
 });

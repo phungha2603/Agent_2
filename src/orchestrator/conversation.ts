@@ -25,7 +25,8 @@ export const SEGMENT_LABEL: Record<string, string> = {
 
 export const ENGINE_NAME: Record<string, string> = { claude: "Claude", gemini: "Gemini", muse: "Muse", workspace: "Thư mục dự án" };
 
-export interface ConversationCall extends CallRecord {
+/** The call as the drawer shows it: `stage` is the pipeline step it fell in by time (the call's own recorded stage is not used here). */
+export interface ConversationCall extends Omit<CallRecord, "stage"> {
   stage: string;
   /** Set when the text was left out of a list view: how long it is. */
   promptChars?: number;

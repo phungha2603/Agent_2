@@ -1,5 +1,5 @@
 import { execFile } from "node:child_process";
-import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { mkdtemp, readFile, rm, stat, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 
@@ -125,10 +125,60 @@ function checksFor(relPath: string, content: string): ToolCheck[] {
  * Markdown-rendered text, then the language's own syntax check where a tool
  * for it is installed. Returns human-readable problems; empty means clean.
  */
+/** Markdown files that are empty, or whose code fences open without closing (a README that swallows its own tail). */
+function markdownProblems(content: string): string[] {
+  if (!content.trim()) return ["the file is empty"];
+  let fence: { char: string; len: number; line: number } | undefined;
+  const lines = content.split(/\r?\n/);
+  for (let i = 0; i < lines.length; i++) {
+    const m = /^ {0,3}(`{3,}|~{3,})(.*)$/.exec(lines[i]);
+    if (!m) continue;
+    if (!fence) {
+      if (m[1][0] === "`" && m[2].includes("`")) continue; // inline code that happens to start a line
+      fence = { char: m[1][0], len: m[1].length, line: i + 1 };
+    } else if (m[1][0] === fence.char && m[1].length >= fence.len && !m[2].trim()) fence = undefined;
+  }
+  return fence ? [`the code fence opened at line ${fence.line} is never closed`] : [];
+}
+
+const MARKDOWN_FILE = /\.(md|mdx|markdown)$/i;
+const DOC_ONLY_FILE = /(\.(md|mdx|markdown|txt|rst)|(^|\/)(LICENSE|LICENCE|NOTICE|CHANGELOG|\.gitignore|\.gitkeep))$/i;
+
+/** Files that no command can exercise (docs, licences, ignore lists): nothing in a test log would ever name them. */
+export function isDocOnlyFile(file: string): boolean {
+  return DOC_ONLY_FILE.test(file);
+}
+
+/**
+ * Relative links in Markdown files that point at nothing in the project. A README that sends the reader to a file
+ * that does not exist is wrong whatever the tests say. `[text](path#anchor)`; web links, mailto and pure anchors are ignored.
+ */
+export async function docLinkProblems(root: string, files: { path: string; content: string }[]): Promise<FileProblem[]> {
+  const out: FileProblem[] = [];
+  for (const f of files.filter((x) => MARKDOWN_FILE.test(x.path))) {
+    const broken: string[] = [];
+    const prose = f.content.replace(/^ {0,3}(`{3,}|~{3,})[\s\S]*?^ {0,3}\1[ \t]*$/gm, ""); // links inside code samples are samples
+    for (const m of prose.matchAll(/\]\(([^)\s]+)\)/g)) {
+      const target = m[1].split("#")[0];
+      if (!target || /^[a-z][a-z0-9+.-]*:/i.test(target) || target.startsWith("//")) continue;
+      const abs = target.startsWith("/") ? path.join(root, target) : path.join(root, path.dirname(f.path), target);
+      if (!abs.startsWith(path.resolve(root))) continue;
+      try {
+        await stat(abs);
+      } catch {
+        if (!broken.includes(target)) broken.push(target);
+      }
+    }
+    if (broken.length) out.push({ path: f.path, problems: broken.map((b) => `links to "${b}", which is not in the project`) });
+  }
+  return out;
+}
+
 export async function checkFileContent(relPath: string, content: string, onDisk?: string): Promise<string[]> {
   const problems = renderedMarkdownSigns(content);
   const ext = path.extname(relPath).toLowerCase();
   const base = path.basename(relPath);
+  if (MARKDOWN_FILE.test(relPath)) problems.push(...markdownProblems(content));
 
   if (ext === ".json" || base === "Package.resolved") {
     try {
