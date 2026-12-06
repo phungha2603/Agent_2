@@ -186,6 +186,12 @@ const SPEC_RETRIES = 2;
 export const FAKE_TOOL_CALL_RE =
   /<\/?(?:function_calls|invoke|tool_use|xai:function_call)\b|<parameter name=|<param name=|^\s*\*\*Tool: \w+\*\*|^\s*\*\*\d+ tool uses?\*\*/im;
 
+/** Discipline every role shares, so playbooks hold only role-specific rules. Appended, never prepended: agents detect the call type by the prompt's first words. */
+const CODE_DISCIPLINE =
+  " Write only what the spec asks for; when changing an existing file, change only the lines needed and keep its style, no drive-by refactors. " +
+  "If the spec is ambiguous, choose the simplest reading and state the assumption briefly before the first FILE: line.";
+const TRACE_RULE = " Every changed line must trace back to a requirement; reject refactors or features outside the scope.";
+
 const PROMPTS = {
   ideation:
     "You are the ideation lead. Propose a concrete idea/feature brief for this task: goals, target users, rough scope. Keep it short. " +
@@ -223,13 +229,14 @@ const PROMPTS = {
     "To remove a file that must no longer exist (only one on the guide's `FILES:` line), write a line `DELETE: relative/path/to/file.ext` with no code block. " +
     "Do not skip writing a file's contents, and do not just describe what a file would contain. " +
     "Write only the files on the guide's `FILES:` line — a reply that writes any other file is rejected as a whole. " +
-    "The orchestrator builds and tests the files on the user's machine itself after you reply; whatever you ran in your own environment is not taken as proof that anything works.",
+    "The orchestrator builds and tests the files on the user's machine itself after you reply; whatever you ran in your own environment is not taken as proof that anything works." + CODE_DISCIPLINE,
   reviewGemini:
     "REVIEW: Review this implementation against the idea brief, the acceptance criteria (each listed criterion must be demonstrably met — name any that isn't), and the verification log. " +
     "If a reference style image and a screenshot of the running implementation are attached, compare them directly — " +
     "say concretely where the screenshot matches or deviates from the reference's look (composition, color, mood, missing/extra elements), not just whether the code builds. " +
     EVIDENCE_RULE +
     CEO_REQUESTS_RULE +
+    TRACE_RULE + " " +
     "Approve or reject, with reasons. " +
     VERDICT_INSTRUCTION,
   reviewClaude:
@@ -240,6 +247,7 @@ const PROMPTS = {
     EVIDENCE_RULE +
     CEO_REQUESTS_RULE +
     NO_TOOLS_NOTE +
+    TRACE_RULE + " " +
     "Approve or reject, with reasons. " +
     VERDICT_INSTRUCTION,
   reviewClaudeFallback:
@@ -250,6 +258,7 @@ const PROMPTS = {
     EVIDENCE_RULE +
     CEO_REQUESTS_RULE +
     NO_TOOLS_NOTE +
+    TRACE_RULE + " " +
     "Approve or reject, with reasons. " +
     VERDICT_INSTRUCTION,
 };

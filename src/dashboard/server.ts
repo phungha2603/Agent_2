@@ -1,3 +1,4 @@
+import { execFile } from "node:child_process";
 import { createHash, randomBytes } from "node:crypto";
 import { createWriteStream } from "node:fs";
 import { readFile, unlink } from "node:fs/promises";
@@ -8,12 +9,14 @@ import { pipeline } from "node:stream/promises";
 import { fileURLToPath } from "node:url";
 import express, { type NextFunction, type Request, type Response } from "express";
 import { Company, isUserError, UserError } from "../orchestrator/scheduler.js";
-import { buildAgents, buildPipelineConfig, buildProjectConfigSnapshot, buildSchedulerSettings, buildVideoDeps, companyModelMap } from "../config.js";
+import { buildAgents, buildPipelineConfig, buildProjectConfigSnapshot, buildSchedulerSettings, buildTrendRadarDeps, buildVideoDeps, companyModelMap } from "../config.js";
 import { createMacNotifier } from "./notify.js";
 import { batchPhone, createTelegramNotifier } from "./telegram.js";
 import { createGithubOps } from "../verify/gitProject.js";
 import { ContentSeoService } from "../integrations/contentSeo.js";
 import { VideoService } from "../integrations/video/service.js";
+import { TrendRadarService, type TrendRun, type TrendTopic } from "../integrations/trendRadar.js";
+import type { TrendReport } from "../integrations/trendReport.js";
 import { allowedHostnames, basicAuth, csrfGuard, hostGuard, isLoopback } from "./auth.js";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
@@ -73,6 +76,8 @@ const company = new Company({
 
 const contentSeo = process.env.CONTENTSEO_DIR?.trim() ? new ContentSeoService(process.env.CONTENTSEO_DIR.trim()) : undefined;
 const video = new VideoService(buildVideoDeps(agents.muse));
+const trendDeps = buildTrendRadarDeps();
+const trends = trendDeps ? new TrendRadarService(trendDeps) : undefined;
 
 function publicOrigins(): string[] {
   try {
@@ -95,6 +100,7 @@ app.use(express.static(path.join(__dirname, "public")));
 app.get("/video", (_req, res) => res.sendFile(path.join(__dirname, "public", "video.html")));
 app.get("/seo", (_req, res) => res.sendFile(path.join(__dirname, "public", "seo.html")));
 app.get("/flows", (_req, res) => res.sendFile(path.join(__dirname, "public", "flows.html")));
+app.get("/trends", (_req, res) => res.sendFile(path.join(__dirname, "public", "trends.html")));
 app.get("/github", (_req, res) => res.sendFile(path.join(__dirname, "public", "github.html")));
 
 /** Express 4 doesn't catch rejected promises — without this, one bad request crashes the server. */
@@ -149,8 +155,8 @@ app.get("/api/artifacts/content", route(async (req, res) => {
 
 // ---- Server-Sent Events: one card at a time, instead of polling the whole grid ----
 /** Which page an event belongs to: each page subscribes to its own (`?topic=`), so Video is not flooded with the company's card updates. */
-type Topic = "company" | "video" | "seo";
-const topicOf = (event: string): Topic => (event === "video" ? "video" : event === "contentseo" ? "seo" : "company");
+type Topic = "company" | "video" | "seo" | "trends";
+const topicOf = (event: string): Topic => (event === "video" ? "video" : event === "contentseo" ? "seo" : event === "trends" ? "trends" : "company");
 const clients = new Map<Response, Topic | null>();
 const MAX_SSE_CLIENTS = 50;
 /** A client that has not read this much is stalled (lost network, sleeping laptop): dropped instead of buffering for it. */
@@ -275,6 +281,20 @@ video.on("finished", (job) => {
   notifier?.(`Auto Video · ${what[job.stage]}`, job.stage === "failed" && job.error ? `${title} — ${job.error.slice(0, 140)}` : title);
   phone?.(`Auto Video · ${what[job.stage]}`, job.stage === "failed" && job.error ? `${title}\n${job.error}` : title, `/video?job=${encodeURIComponent(job.id)}`);
 });
+trends?.on("change", debounced(300, () => broadcast("trends", trends.snapshot()), "trends"));
+trends?.on("finished", (run: TrendRun, fresh: TrendTopic[]) => {
+  if (!run.ok) return void notifier?.("Xu hướng · Lỗi", run.error ?? "");
+  // Nothing new since the last round = nothing sent.
+  if (!fresh.length) return;
+  const lines = fresh.map((t, i) => `${i + 1}. ${t.title} (điểm ${Math.round(t.score)} · ${t.sources.length} nguồn)`);
+  notifier?.(`Xu hướng · ${fresh.length} chủ đề mới`, fresh[0].title);
+  phone?.(`Xu hướng · ${fresh.length} chủ đề mới`, lines.join("\n"), "/trends");
+});
+trends?.on("report", (report: TrendReport, body: string) => {
+  const title = `Xu hướng · Báo cáo ngày ${report.days[report.days.length - 1]?.date.slice(5).split("-").reverse().join("/") ?? ""}`;
+  notifier?.(title, report.warnings[0] ?? "Không có cảnh báo");
+  phone?.(title, body, "/trends");
+});
 contentSeo?.on("finished", (run) => {
   const what = { done: "Xong", partial: "Xong một phần", quota: "Dừng vì hết quota Gemini", failed: "Lỗi", stopped: "Đã dừng", running: "" }[run.status as string] ?? run.status;
   notifier?.(`Content SEO · ${what}`, `${run.domain} / ${run.keyword}${run.result ? ` — ${run.result} bài` : ""}`);
@@ -290,7 +310,7 @@ app.get("/api/events", (req, res) => {
   });
   res.write("retry: 3000\n\n");
   const t = String(req.query.topic ?? "");
-  clients.set(res, t === "company" || t === "video" || t === "seo" ? t : null);
+  clients.set(res, t === "company" || t === "video" || t === "seo" || t === "trends" ? t : null);
   const cleanup = () => {
     clearInterval(ping);
     clients.delete(res);
@@ -368,6 +388,19 @@ app.post("/api/control/pause", route(async (_req, res) => ok(res, await company.
 app.post("/api/control/resume", route(async (_req, res) => ok(res, await company.resume())));
 app.post("/api/control/stop", route(async (_req, res) => ok(res, await company.stop())));
 
+/** Opens the macOS folder dialog on the machine running the dashboard and returns the chosen path ("" when cancelled). */
+app.post("/api/pick-folder", route(async (_req, res) => {
+  if (process.platform !== "darwin") throw new UserError("Cửa sổ chọn thư mục chỉ có trên macOS — hãy gõ đường dẫn.");
+  const script = 'POSIX path of (choose folder with prompt "Chọn thư mục dự án (nên là thư mục riêng)")';
+  const picked = await new Promise<string>((resolve, reject) => {
+    execFile("osascript", ["-e", script], { timeout: 10 * 60_000 }, (err, stdout, stderr) => {
+      if (err) return /-128|User canceled/i.test(stderr + err.message) ? resolve("") : reject(new UserError(`Không mở được cửa sổ chọn thư mục: ${stderr.trim().slice(0, 200) || err.message}`));
+      resolve(stdout.trim());
+    });
+  });
+  ok(res, { path: picked.replace(/\/+$/, "") });
+}));
+
 app.post("/api/run-all", route(async (req, res) => {
   const goal = (str(req.body?.goal) ?? "").trim();
   if (!goal) return res.status(400).json({ error: "Thiếu mục tiêu." });
@@ -375,6 +408,7 @@ app.post("/api/run-all", route(async (req, res) => {
     autoApprove: req.body?.autoApprove === true,
     skipClaudeReviewWhenGreen: req.body?.skipClaudeReviewWhenGreen === true,
     githubRepo: req.body?.githubRepo === true,
+    githubExisting: str(req.body?.githubExisting),
   });
   ok(res, { planId: plan.id });
 }));
@@ -387,6 +421,7 @@ function planProject(body: any): {
   autoApprove?: boolean;
   skipClaudeReviewWhenGreen?: boolean;
   githubRepo?: boolean;
+  githubExisting?: string;
 } {
   const dir = str(body?.projectDir);
   const raw = body?.verifyCommands;
@@ -408,13 +443,22 @@ function planProject(body: any): {
   const autoApprove = typeof body?.autoApprove === "boolean" ? body.autoApprove : undefined;
   const skipClaudeReviewWhenGreen = typeof body?.skipClaudeReviewWhenGreen === "boolean" ? body.skipClaudeReviewWhenGreen : undefined;
   const githubRepo = typeof body?.githubRepo === "boolean" ? body.githubRepo : undefined;
-  return { dir, verifyCommands, taskCommands, handoffOn, autoApprove, skipClaudeReviewWhenGreen, githubRepo };
+  const githubExisting = typeof body?.githubExisting === "string" ? body.githubExisting : undefined;
+  return { dir, verifyCommands, taskCommands, handoffOn, autoApprove, skipClaudeReviewWhenGreen, githubRepo, githubExisting };
 }
 app.post("/api/plan/:id/project", route(async (req, res) => ok(res, await company.updatePlanProject(req.params.id, planProject(req.body)))));
 app.post("/api/plan/:id/decision", route(async (req, res) =>
   ok(res, await company.decidePlan(req.params.id, Boolean(req.body?.approved), str(req.body?.feedback), planProject(req.body))),
 ));
 app.post("/api/plan/:id/retry", route(async (req, res) => ok(res, await company.retryPlan(req.params.id))));
+// ---------- "Xu hướng" tab (the Trend Radar tool, a project of its own) ----------
+app.get("/api/trends", (_req, res) => res.json(trends ? trends.snapshot() : null));
+const needTrends = () => {
+  if (!trends) throw new UserError("Chưa cấu hình TRENDRADAR_DIR trong .env.");
+  return trends;
+};
+app.post("/api/trends/run", route(async (_req, res) => ok(res, { run: needTrends().startRun("manual") })));
+app.post("/api/trends/check", route(async (_req, res) => ok(res, { check: await needTrends().check() })));
 // ---------- Auto Content SEO tab (an existing project, run as-is) ----------
 app.get("/api/contentseo", (_req, res) => res.json(contentSeo ? contentSeo.snapshot() : null));
 const needContentSeo = () => {
@@ -571,6 +615,7 @@ app.use((err: Error & { status?: number; type?: string }, _req: Request, res: Re
 
 await company.init();
 await contentSeo?.init();
+await trends?.init();
 await video.init();
 const server = app.listen(PORT, HOST, () => {
   console.log(`AI Company dashboard: http://${isLoopback(HOST) ? "localhost" : HOST}:${PORT}${AUTH_ENABLED ? " (login required)" : ""}`);
@@ -592,6 +637,7 @@ const shutdown = async () => {
   }
   clients.clear();
   contentSeo?.close();
+  trends?.close();
   // A close that hangs must not keep the process alive for ever; the work still running is lost either way.
   await Promise.race([Promise.allSettled([video.close(), company.close()]), new Promise((r) => setTimeout(r, 10_000))]);
   process.exit(0);

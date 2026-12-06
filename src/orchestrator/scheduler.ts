@@ -22,7 +22,7 @@ import { execFile } from "node:child_process";
 import { hhmm as clockTime, quotaResumeAt } from "./quota.js";
 import { AGY_CHOICES, AgyQuotaGate, type AgyChoice, type AgyQuotaState } from "./agyQuota.js";
 import { formatSurvey, surveyProject } from "../verify/survey.js";
-import { commitTaskFiles, discardTaskFiles, ensureProjectRepo, isGitRepo, type GithubOps } from "../verify/gitProject.js";
+import { commitTaskFiles, discardTaskFiles, ensureProjectRepo, isGitRepo, parseGithubRepo, type GithubOps } from "../verify/gitProject.js";
 import type { Notifier } from "../dashboard/notify.js";
 import path from "node:path";
 import {
@@ -38,6 +38,7 @@ import {
   type WorkPlan,
   type WorkPlanRecord,
   validateProjectDir,
+  assertDirHoldsExistingCode,
 } from "./planner.js";
 import { parseFileBlocks } from "../apply/applyFiles.js";
 import { buildRunGuide } from "./runGuide.js";
@@ -606,7 +607,10 @@ export class Company extends EventEmitter {
     if (finalCheckpoint) await this.recordInGit(task, act === "approve");
     if (finalCheckpoint && act === "approve" && task.stage === "done") {
       // A task that needed corrections leaves its role a lesson for the CEO to review.
-      void proposeLessonFrom(task)
+      void proposeLessonFrom(task, async (prompt, t) => {
+        const res = await this.agents.claude.send(prompt, { title: t.context.title }, { taskId: `lesson:${t.id}`, model: this.settings.planModel });
+        return res.content;
+      })
         .then((l) => l && this.emit("lessons"))
         .catch(() => {});
     }
@@ -898,7 +902,7 @@ export class Company extends EventEmitter {
   async startPlan(
     goal: string,
     projectDir?: string,
-    options: { autoApprove?: boolean; skipClaudeReviewWhenGreen?: boolean; githubRepo?: boolean } = {},
+    options: { autoApprove?: boolean; skipClaudeReviewWhenGreen?: boolean; githubRepo?: boolean; githubExisting?: string } = {},
   ): Promise<WorkPlanRecord> {
     // Held across the awaits below: two requests at once would both pass the check and create the same project folder.
     if (this.startingPlan) throw new UserError("Đang có một kế hoạch đang lập hoặc chờ duyệt — hãy quyết kế hoạch đó trước.");
@@ -921,8 +925,10 @@ export class Company extends EventEmitter {
     // its own (never an existing one); otherwise the configured default.
     const given = projectDir?.trim();
     const dir = given || (this.projectsRoot ? await newProjectDir(this.projectsRoot, goal) : this.defaultProjectDir());
-    if (given) validateProjectDir(given);
-    else if (dir && !path.isAbsolute(dir)) throw new UserError(`Thư mục dự án phải là đường dẫn tuyệt đối (bắt đầu bằng /): "${dir}".`);
+    if (given) {
+      validateProjectDir(given);
+      await assertDirHoldsExistingCode(goal, given);
+    } else if (dir && !path.isAbsolute(dir)) throw new UserError(`Thư mục dự án phải là đường dẫn tuyệt đối (bắt đầu bằng /): "${dir}".`);
     const now = nowIso();
     const plan: WorkPlanRecord = {
       id: newPlanId(),
@@ -935,12 +941,24 @@ export class Company extends EventEmitter {
     plan.project!.handoffOn = await this.defaultHandoffFor(dir);
     plan.project!.autoApprove = options.autoApprove === true;
     plan.project!.skipClaudeReviewWhenGreen = options.skipClaudeReviewWhenGreen === true;
-    plan.project!.githubRepo = options.githubRepo === true && Boolean(this.github);
+    const existing = this.normalizeExistingRepo(options.githubExisting);
+    plan.project!.githubExisting = existing;
+    plan.project!.githubRepo = !existing && options.githubRepo === true && Boolean(this.github);
     await savePlan(plan);
     await this.mutateState((s) => (s.activePlanId = plan.id));
     this.emitPlan();
     void this.generatePlan(plan);
     return plan;
+  }
+
+  /** "owner/name" for a repository the CEO typed, "" or undefined for none; throws UserError for nonsense or when gh is off. */
+  private normalizeExistingRepo(input?: string): string | undefined {
+    const raw = input?.trim();
+    if (!raw) return undefined;
+    const name = parseGithubRepo(raw);
+    if (!name) throw new UserError(`"${raw}" không phải repo GitHub — nhập dạng owner/tên hoặc https://github.com/owner/tên.`);
+    if (!this.github) throw new UserError("Kết nối repo GitHub đang tắt (GITHUB_PROJECTS=0).");
+    return name;
   }
 
   /** What's already in the plan's project directory, for the planner — undefined for a new/empty one. */
@@ -998,6 +1016,8 @@ export class Company extends EventEmitter {
       autoApprove?: boolean;
       skipClaudeReviewWhenGreen?: boolean;
       githubRepo?: boolean;
+      /** "owner/name" or URL of an existing repository; "" clears it. */
+      githubExisting?: string;
     },
   ): Promise<WorkPlanRecord> {
     return this.inQueue(`plan:${planId}`, () => this.updatePlanProjectNow(planId, update));
@@ -1012,6 +1032,7 @@ export class Company extends EventEmitter {
     if (update.dir !== undefined) {
       const dir = update.dir.trim();
       validateProjectDir(dir);
+      await assertDirHoldsExistingCode(plan.goal, dir);
       project.dir = dir;
       project.warnings = await projectDirWarnings(dir);
     }
@@ -1039,6 +1060,10 @@ export class Company extends EventEmitter {
     if (typeof update.autoApprove === "boolean") project.autoApprove = update.autoApprove;
     if (typeof update.skipClaudeReviewWhenGreen === "boolean") project.skipClaudeReviewWhenGreen = update.skipClaudeReviewWhenGreen;
     if (typeof update.githubRepo === "boolean") project.githubRepo = update.githubRepo && Boolean(this.github);
+    if (update.githubExisting !== undefined) {
+      project.githubExisting = this.normalizeExistingRepo(update.githubExisting);
+      if (project.githubExisting) project.githubRepo = false;
+    }
     project.commandWarnings = commandWarnings(allPlanCommands(project.verifyCommands, plan.epics));
     plan.project = project;
     plan.updatedAt = nowIso();
@@ -1058,6 +1083,7 @@ export class Company extends EventEmitter {
       autoApprove?: boolean;
       skipClaudeReviewWhenGreen?: boolean;
       githubRepo?: boolean;
+      githubExisting?: string;
     },
   ): Promise<void> {
     // Approval sets up git and GitHub before the plan is marked approved: a second click in that time would create every task twice.
@@ -1089,6 +1115,15 @@ export class Company extends EventEmitter {
       if (!dir) throw new UserError("Kế hoạch chưa có thư mục dự án — điền thư mục rồi mới duyệt.");
       if (!commands.length) {
         throw new UserError("Kế hoạch chưa có lệnh kiểm tra (build/test) — điền lệnh rồi mới duyệt, nếu không sẽ không có gì chứng minh code chạy được.");
+      }
+      // An existing repository is cloned first: git init would make the folder non-empty and the clone would fail.
+      if (plan.project?.githubExisting && this.github) {
+        try {
+          plan.project.githubUrl = await this.github.connectExisting(dir, plan.project.githubExisting);
+          (plan.notes ??= []).push(`GitHub: connected the existing repository ${plan.project.githubUrl}.`);
+        } catch (err) {
+          throw new UserError(`Không kết nối được repo ${plan.project.githubExisting}: ${(err as Error).message.slice(0, 300)}`);
+        }
       }
       // Every project is a git repository before work starts, so each task
       // the CEO approves is its own commit and a rejected one can be undone.

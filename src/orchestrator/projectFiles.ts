@@ -10,8 +10,9 @@ export interface ProjectFile {
 }
 
 const PATH_RE = /(?:^|[\s`'"(\[,])((?:[\w.-]+\/)*[\w.-]+\.(?:swift|py|sh|bash|ya?ml|json|pbxproj|xcscheme|plist|md|txt|toml|ts|tsx|js|mjs|cjs|kt|java|go|rs|rb|c|h|m|mm|cpp|hpp|css|html|sql))(?=$|[\s`'"),.;:\]])/gm;
-const PER_FILE_CHARS = 20_000;
-const TOTAL_CHARS = 80_000;
+// A cut file makes the engineer rebuild its tail from memory, and reviewers reject that: test files of 20-30 KB are normal.
+const PER_FILE_CHARS = 60_000;
+const TOTAL_CHARS = 200_000;
 const MAX_FILES = 25;
 const MAX_FILE_BYTES = PER_FILE_CHARS * 4;
 

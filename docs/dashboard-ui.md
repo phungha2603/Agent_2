@@ -15,4 +15,14 @@ Quy ước giao diện và cách kiểm tra. Tổng quan ở [AGENTS.md](../AGEN
   - thẻ video mặc định thu gọn, duyệt chỉ làm trong màn duyệt.
 - unslop (`claude plugin install unslop@heydamir --scope local`) và Impeccable (`npx impeccable install --providers=claude --project`) cài cục bộ, không commit: `.claude/skills/impeccable`, `.claude/agents`, `.claude/settings.local.json`, `.impeccable/` nằm trong `.gitignore`. Impeccable thêm hook dò lỗi thiết kế sau mỗi lần sửa file giao diện.
 - Chụp giao diện: dùng Playwright trong `node_modules` (`chromium.launch({ executablePath: Chrome })`); `chrome --headless --screenshot` không chạy timer nên đường nối SVG không hiện.
-- Trang `/github` (Nguồn GitHub): thẻ repo lọc theo tab và tiến trình, dữ liệu tĩnh ở `public/github-sources.json`; trang thứ năm trong thanh chuyển trang (`PAGES` ở `common.js`).
+- Trang `/github` (Nguồn GitHub): thẻ repo lọc theo tab và tiến trình, dữ liệu tĩnh ở `public/github-sources.json`; trang cuối trong thanh chuyển trang (`PAGES` ở `common.js`).
+- Trang `/trends` (Xu hướng), đứng ngay sau "Luồng nghiệp vụ": danh sách chủ đề theo điểm, lọc theo lĩnh vực / hợp 18–40 / ẩn tin nhạy cảm, tình trạng từng nguồn, nút "Thu ngay". Khung trang vẽ một lần để ô tìm kiếm giữ chữ khi SSE cập nhật. Sáu trang không vừa một hàng trên điện thoại nên `.app-nav` được phép xuống dòng.
+
+## Trang công ty AI (`/`)
+
+- CSS riêng nằm ở `company.css` (chỉ `index.html` nhúng, sau `style.css`); sửa giao diện công ty thì sửa ở đó để không chạm 5 trang còn lại. Lớp mới dùng tiền tố `co-`.
+- JS tách thành `company/*.js` nạp bằng `<script>` thường theo thứ tự trong `index.html` (cùng một phạm vi toàn cục, không dùng `import`); `test/helpers/dashboardDom.ts` nạp cùng danh sách đó.
+- Tầng chồng: topbar 30 < hộp duyệt 50 < drawer 60 < modal 70 < toast 80.
+- Hộp duyệt: danh sách bên trái, chi tiết bên phải, thanh quyết định dính đáy; phím `J`/`K` chuyển mục, `⌘↵` duyệt, `Esc` đóng tầng trên cùng.
+- Không dùng `MutationObserver` quét cả trang (từng chạy mỗi giây); thẻ bấm được cần `tabindex="0" role="button"` ngay trong template.
+

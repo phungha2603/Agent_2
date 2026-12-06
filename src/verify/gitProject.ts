@@ -1,5 +1,5 @@
 import { execFile } from "node:child_process";
-import { access, mkdir, realpath, rm, writeFile } from "node:fs/promises";
+import { access, mkdir, readdir, realpath, rm, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { promisify } from "node:util";
 import { normalizeRelPath } from "../apply/applyFiles.js";
@@ -169,6 +169,14 @@ export interface GithubOps {
   push(dir: string): Promise<void>;
   /** origin's URL, if the project already has one. */
   remoteUrl(dir: string): Promise<string | undefined>;
+  /** Puts an existing repository ("owner/name") into `dir`: clones it when the folder is missing or empty, else adds it as origin. Returns its URL. */
+  connectExisting(dir: string, repo: string): Promise<string>;
+}
+
+/** "owner/name" from "owner/name", a github.com URL or an SSH address; undefined when it is none of those. */
+export function parseGithubRepo(input: string): string | undefined {
+  const m = input.trim().match(/^(?:(?:https?:\/\/)?(?:www\.)?github\.com[/:]|git@github\.com:)?([A-Za-z0-9_.-]+)\/([A-Za-z0-9_.-]+?)(?:\.git)?\/?$/);
+  return m ? `${m[1]}/${m[2]}` : undefined;
 }
 
 async function gh(args: string[], cwd?: string): Promise<string> {
@@ -225,6 +233,27 @@ export function createGithubOps(opts: { visibility?: "private" | "public" } = {}
     },
     async push(dir) {
       await git(dir, ["push", "--quiet", "-u", "origin", "HEAD"]);
+    },
+    async connectExisting(dir, repo) {
+      const name = parseGithubRepo(repo);
+      if (!name) throw new Error(`"${repo}" không phải repo GitHub (dạng owner/tên hoặc https://github.com/owner/tên)`);
+      const url = `https://github.com/${name}`;
+      let entries: string[] = [];
+      try {
+        entries = (await readdir(dir)).filter((e) => e !== ".DS_Store");
+      } catch {
+        // missing folder: gh creates it
+      }
+      if (!entries.length) {
+        await gh(["repo", "clone", name, dir]);
+      } else {
+        const origin = await this.remoteUrl(dir);
+        if (!origin) {
+          if (!entries.includes(".git")) await git(dir, ["init", "--quiet"]);
+          await git(dir, ["remote", "add", "origin", url]);
+        }
+      }
+      return url;
     },
   };
 }
