@@ -2,7 +2,7 @@ import { chmodSync, existsSync, mkdtempSync, readFileSync, readdirSync, writeFil
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { describe, expect, it, vi } from "vitest";
-import { buildReport, formatReport } from "../src/integrations/trendReport.js";
+import { buildReport, formatReport, formatTelegramReport } from "../src/integrations/trendReport.js";
 import { lastSlot } from "../src/integrations/trendSlots.js";
 import { catchUpAt, nextSlot, parseSlots, sanitizeTopics, topicsToAnnounce, TrendRadarService, type TrendRun, type TrendTopic } from "../src/integrations/trendRadar.js";
 
@@ -148,6 +148,14 @@ describe("sanitizeTopics", () => {
     expect(out[0].angles).toHaveLength(3);
     expect(out[0]).not.toHaveProperty("extra");
     expect(sanitizeTopics({ topics: [] })).toEqual([]);
+  });
+
+  it("keeps a well-formed scoreParts and drops a malformed one", () => {
+    const parts = { recency: 34.4349, breadth: 25, velocity: 15, audience: 25, penalty: 0.7 };
+    const [good, bad, none] = sanitizeTopics([topic("g", { scoreParts: parts, score: 3 }), topic("b", { scoreParts: { ...parts, penalty: "x" }, score: 2 }), topic("n", { score: 1 })]);
+    expect(good.scoreParts).toEqual({ ...parts, recency: 34.43 });
+    expect(bad).not.toHaveProperty("scoreParts");
+    expect(none).not.toHaveProperty("scoreParts");
   });
 
   it("announces the top new topics and never a sensitive one", () => {
@@ -324,6 +332,31 @@ describe("buildReport", () => {
     expect(stale.warnings.join("\n")).toMatch(/Đã hơn 24 giờ chưa có lượt thu nào/);
   });
 
+  it("counts missed slots one by one: two runs by hand in the morning do not cover 21:00", () => {
+    const late = Date.parse("2026-12-06T14:40:00Z"); // 21:40
+    const runs = [run("2026-12-06T03:00:00Z", { trigger: "manual" }), run("2026-12-06T01:30:00Z", { trigger: "manual" }), run("2026-12-05T14:00:30Z")];
+    expect(buildReport(runs, late, { slots: SLOTS, days: 1 }).days[0]).toMatchObject({ expected: 2, missed: 1 });
+  });
+
+  it("does not count a run the CEO stopped as a failure", () => {
+    const stopped = run("2026-12-06T08:00:00Z", { ok: false, error: "Đã dừng.", userStopped: true, topics: undefined });
+    const rep = buildReport([stopped, run("2026-12-06T02:00:30Z")], now, { slots: SLOTS, days: 1 });
+    expect(rep.days[0].failedRuns).toBe(0);
+    expect(rep.warnings.join("\n")).not.toMatch(/Lượt thu gần nhất lỗi/);
+  });
+
+  it("fits the Telegram text in 580 characters with today's line and every warning, even after a long error", () => {
+    const runs = [run("2026-12-06T08:00:00Z", { ok: false, error: "x".repeat(400), topics: undefined })];
+    for (let d = 0; d < 7; d++) runs.push(run(`2026-12-0${6 - d > 0 ? 6 - d : 1}T02:00:30Z`.replace(/2026-12-0(\d)/, (_m, n) => `2026-12-0${n}`)));
+    const rep = buildReport(runs, now, { slots: SLOTS, days: 7, failingFeeds: ["a", "b", "c"] });
+    const text = formatTelegramReport(rep);
+    expect(text.length).toBeLessThanOrEqual(580);
+    expect(text).toContain("06/12");
+    expect(text).toMatch(/Cảnh báo: Lượt thu gần nhất lỗi/);
+    expect(text).toMatch(/3 nguồn đang lỗi/);
+    expect(text.indexOf("05/12")).toBeLessThan(text.indexOf("06/12")); // earlier days above today
+  });
+
   it("prints one line per day and the warnings", () => {
     const text = formatReport(buildReport([run("2026-12-06T05:00:30Z", { classifiedTopics: 180 })], now, { slots: SLOTS, failingFeeds: ["a"] }));
     expect(text).toContain("06/12 · 1 lượt");
@@ -334,12 +367,34 @@ describe("buildReport", () => {
   });
 });
 
+describe("stopping a run", () => {
+  it("stops the run in progress without calling it a failure, and the timer does not start it again", async () => {
+    const tool = fakeTool({ "runs.fixture.json": RUNS, "draft.fixture.json": DRAFT, "request.fixture.json": REQUEST, "final.fixture.json": FINAL });
+    const t = vn("09:05");
+    const svc = new TrendRadarService({
+      dir: tool.dir, python: tool.python, model: "gemini-x", slots: SLOTS, dataDir: mkdtempSync(path.join(tmpdir(), "trends-data-")), now: () => t,
+      ask: (_p, signal) => new Promise((_res, rej) => signal.addEventListener("abort", () => rej(new Error("aborted")))),
+    });
+    expect(() => svc.stopRun()).toThrow(/Không có lượt thu nào/);
+    const done = new Promise<TrendRun>((resolve) => svc.once("finished", resolve));
+    svc.startRun("manual");
+    while (svc.snapshot().current?.step !== "classify") await new Promise((r) => setTimeout(r, 20));
+    expect(svc.stopRun()).toEqual({ stopped: true });
+    const run = await done;
+    expect(run).toMatchObject({ ok: false, error: "Đã dừng.", userStopped: true });
+    expect(svc.attentionCount()).toBe(1); // only the failing source of the fixture, not the stop
+    // A run stopped for the 09:00 slot owes nothing more for it.
+    expect(catchUpAt(vn("09:30"), SLOTS, [run], vn("09:00"))).toBeNull();
+    svc.close();
+  });
+});
+
 describe("daily report", () => {
   it("is emitted 30 minutes after the last slot (21:30) while the timer is on, with the text Telegram gets", async () => {
     vi.useFakeTimers();
     try {
       vi.setSystemTime(Date.parse("2026-12-06T10:00:00Z")); // 17:00 Vietnam
-      const tool = fakeTool({ "draft.fixture.json": DRAFT });
+      const tool = fakeTool({ "runs.fixture.json": RUNS, "draft.fixture.json": DRAFT, "final.fixture.json": FINAL });
       const svc = new TrendRadarService({ dir: tool.dir, python: tool.python, model: "gemini-x", slots: [540, 1260], dataDir: mkdtempSync(path.join(tmpdir(), "trends-data-")) });
       const got: string[] = [];
       svc.on("report", (_report, body: string) => got.push(body));
@@ -347,8 +402,14 @@ describe("daily report", () => {
       await vi.advanceTimersByTimeAsync(3.5 * 3_600_000); // 20:30 — not yet
       expect(got).toHaveLength(0);
       await vi.advanceTimersByTimeAsync(61 * 60_000); // 21:31
+      // The 21:00 run may still be going; the report waits for it.
+      for (let i = 0; i < 5 && !got.length; i++) {
+        await svc.idle();
+        await vi.advanceTimersByTimeAsync(60_000);
+      }
       expect(got).toHaveLength(1);
       expect(got[0]).toContain("06/12");
+      expect(got[0].length).toBeLessThanOrEqual(580);
       svc.close();
     } finally {
       vi.useRealTimers();

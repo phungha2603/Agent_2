@@ -7,6 +7,8 @@
 
 export const VN_OFFSET_MS = 7 * 3_600_000;
 export const DAY_MS = 86_400_000;
+/** A good run this soon before a slot already covers it: no second run right after one. */
+export const COVER_MS = 3 * 3_600_000;
 
 /** "09:00,21:00" → [540, 1260]. Empty, "off" or "0" → no timer. Anything unreadable throws, so a typo does not silently switch the timer off. */
 export function parseSlots(raw: string | undefined, fallback = "09:00,21:00"): number[] {

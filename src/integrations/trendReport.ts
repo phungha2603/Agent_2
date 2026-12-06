@@ -1,5 +1,5 @@
 import type { TrendRun } from "./trendRadar.js";
-import { DAY_MS, dayStart, formatSlot, longestGapMs, slotTimes, VN_OFFSET_MS } from "./trendSlots.js";
+import { COVER_MS, DAY_MS, dayStart, formatSlot, longestGapMs, nextSlot, slotTimes, VN_OFFSET_MS } from "./trendSlots.js";
 
 /**
  * Daily measurements of the Trend Radar tab, computed from the run history
@@ -49,6 +49,7 @@ export function buildReport(runs: TrendRun[], nowMs: number, opts: { slots: numb
   const firstTimerMs = finished.filter((r) => r.trigger === "timer").reduce((m, r) => Math.min(m, Date.parse(r.startedAt)), Infinity);
   const firstTimerDate = Number.isFinite(firstTimerMs) ? vnDate(firstTimerMs) : "9999-12-31";
 
+  const goodRuns = finished.filter((r) => r.ok);
   const days: TrendReportDay[] = [];
   for (let i = dayCount - 1; i >= 0; i--) {
     const start = todayStart - i * DAY_MS;
@@ -57,20 +58,27 @@ export function buildReport(runs: TrendRun[], nowMs: number, opts: { slots: numb
     const good = mine.filter((r) => r.ok);
     const lastGood = good[good.length - 1];
     let expected: number | null = null;
+    let missed = 0;
     if (opts.slots.length && date >= firstTimerDate) {
       const times = slotTimes(start, opts.slots).filter((t) => t <= nowMs);
       // Slots before the one the first timer run answered are from when the timer was still off.
       const first = date === firstTimerDate ? Math.max(0, times.filter((t) => t <= firstTimerMs).length - 1) : 0;
-      expected = times.length - first;
+      const owed = times.slice(first);
+      expected = owed.length;
+      // A slot is covered by a good run (timer or by hand) from `COVER_MS` before it until the next slot.
+      missed = owed.filter((t) => {
+        const until = nextSlot(t, opts.slots) ?? Infinity;
+        return !goodRuns.some((r) => Date.parse(r.startedAt) >= t - COVER_MS && Date.parse(r.startedAt) < until);
+      }).length;
     }
     const checks = good.reduce((n, r) => n + (r.feedsTotal ?? 0), 0);
     const okChecks = good.reduce((n, r) => n + (r.feedsOk ?? 0), 0);
     days.push({
       date,
       runs: mine.length,
-      failedRuns: mine.length - good.length,
+      failedRuns: mine.filter((r) => !r.ok && !r.userStopped).length,
       expected,
-      missed: expected === null ? 0 : Math.max(0, expected - good.length),
+      missed,
       topics: lastGood?.topics ?? null,
       newTopics: lastGood?.newTopics ?? null,
       classifiedShare: lastGood && lastGood.topics && lastGood.classifiedTopics !== undefined ? lastGood.classifiedTopics / lastGood.topics : null,
@@ -87,7 +95,7 @@ export function buildReport(runs: TrendRun[], nowMs: number, opts: { slots: numb
 
   const warnings: string[] = [];
   const latest = [...finished].sort((a, b) => b.startedAt.localeCompare(a.startedAt))[0];
-  if (latest && latest.ok === false) warnings.push(`Lượt thu gần nhất lỗi: ${latest.error ?? "không rõ lý do"}`);
+  if (latest && latest.ok === false && !latest.userStopped) warnings.push(`Lượt thu gần nhất lỗi: ${latest.error ?? "không rõ lý do"}`);
   const gapHours = (longestGapMs(opts.slots) * 2) / 3_600_000;
   if (opts.slots.length && latest && nowMs - Date.parse(latest.startedAt) > gapHours * 3_600_000) {
     warnings.push(`Đã hơn ${gapHours} giờ chưa có lượt thu nào: dashboard có đang chạy không?`);
@@ -122,4 +130,31 @@ export function formatReport(report: TrendReport): string {
   const lines = report.days.map(formatDay);
   if (report.warnings.length) lines.push("", ...report.warnings.map((w) => `Cảnh báo: ${w}`));
   return lines.join("\n");
+}
+
+/** The longest a warning may run in the Telegram text: a long error must not push the day's line out. */
+const MAX_WARNING_CHARS = 110;
+
+/**
+ * The end-of-day text for the phone, which cuts a message at 600 characters:
+ * today's line first, then the warnings (each shortened), then earlier days
+ * newest first while they fit. `formatReport` keeps the full text for the terminal.
+ */
+export function formatTelegramReport(report: TrendReport, maxChars = 560): string {
+  const lines: string[] = [];
+  const used = () => lines.join("\n").length;
+  const days = [...report.days].reverse();
+  if (days[0]) lines.push(formatDay(days[0]));
+  for (const w of report.warnings) {
+    const line = `Cảnh báo: ${w.length > MAX_WARNING_CHARS ? `${w.slice(0, MAX_WARNING_CHARS - 1)}…` : w}`;
+    if (used() + 1 + line.length <= maxChars) lines.push(line);
+  }
+  const older: string[] = [];
+  for (const d of days.slice(1)) {
+    const line = formatDay(d);
+    if (used() + older.join("\n").length + 2 + line.length > maxChars) break;
+    older.push(line);
+  }
+  // Earlier days read top to bottom, oldest first, above today's line.
+  return [...older.reverse(), ...lines].join("\n").slice(0, maxChars);
 }

@@ -2,7 +2,7 @@
 
 > Danh sách **ngắn** các việc đã được nhắc tới nhưng chưa làm hoặc đang chờ mày chốt. AI đọc file này đầu phiên để biết đang cần làm gì, nên giữ file dưới ~40 dòng.
 > Chi tiết từng hạng mục nằm ở file riêng (cột "Chi tiết"). Không ghi diễn biến phiên làm việc ở đây (nó thuộc về commit message).
-> Cập nhật lần cuối: 2026-12-06 (Trend Radar đổi sang 2 mốc/ngày kèm chạy bù; Deploy VPS chuyển Hoãn)
+> Cập nhật lần cuối: 2026-12-06 (nâng cấp tab Xu hướng theo `PLAN1.md` xong)
 
 ## Đang chờ
 
@@ -16,8 +16,9 @@ Trạng thái: `Chờ chốt` (cần mày quyết định) · `Chờ yêu cầu`
 
 ## Đã xong gần đây
 
+- Nâng cấp tab Xu hướng theo `PLAN1.md` (2026-12-06): nút Dừng (lượt dừng tay không tính lỗi, mốc đó không chạy lại), báo cáo 21:30 chờ lượt đang chạy và vừa tin Telegram, `scoreParts`, `missed` theo mốc, badge, `trends.css` riêng, lọc/sắp xếp/ghim, mobile. Cần khởi động lại dashboard; chưa thử trên dữ liệu thật.
 - Trend Radar bước C3 phần việc làm được ngay (2026-12-06): khoá + phục hồi file hỏng đã commit ở repo công cụ, chỉnh `MAX_REDIRECTS` và id theo SPEC, fixture YouTube thật, sơ đồ `trend-radar` ở `/flows`, key YouTube, hẹn giờ 6 giờ.
-- Nâng cấp công ty AI theo `PLAN1.md` (2026-12-06; đã commit sau khi CEO duyệt): playbook 16 vị trí + `checks`/`json_valid`, quy tắc chung vào `PROMPTS`, giao diện P0–P3 (`company.css`, Hộp duyệt danh sách + chi tiết), tách `app.js` thành `company/*.js`. Chưa thử tay trên dashboard thật.
+- Nâng cấp công ty AI theo bản `PLAN1.md` cũ (file này nay là báo cáo tab Xu hướng; 2026-12-06; đã commit sau khi CEO duyệt): playbook 16 vị trí + `checks`/`json_valid`, quy tắc chung vào `PROMPTS`, giao diện P0–P3 (`company.css`, Hộp duyệt danh sách + chi tiết), tách `app.js` thành `company/*.js`. Chưa thử tay trên dashboard thật.
 - Công ty AI: nút chọn thư mục (hộp thoại macOS) và kết nối repo GitHub có sẵn khi tạo/duyệt kế hoạch (2026-12-05; chưa commit, chưa thử tay hộp thoại và clone thật).
 
 ## Cách cập nhật
