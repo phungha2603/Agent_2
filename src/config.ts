@@ -36,6 +36,7 @@ import { createHeavyLock, heavy } from "./integrations/video/heavy.js";
 import { createReaVideo } from "./integrations/video/aiLook.js";
 import { createAcestepMusic, createOpenverseMusic } from "./integrations/video/music.js";
 import { createLumreels } from "./integrations/video/lumreels.js";
+import { parseSlots } from "./integrations/trendSlots.js";
 
 function provider(name: string): "real" | "mock" {
   const v = (process.env[name] ?? "mock").toLowerCase();
@@ -339,7 +340,7 @@ export function buildTrendRadarDeps(): TrendRadarDeps | undefined {
     dir,
     model,
     python: process.env.TRENDRADAR_PYTHON?.trim() || undefined,
-    intervalHours: Math.max(0, num("TRENDRADAR_INTERVAL_HOURS", 6)),
+    slots: parseSlots(process.env.TRENDRADAR_SLOTS),
     youtubeApiKey: process.env.YOUTUBE_API_KEY?.trim() || undefined,
     ask: strong ? async (prompt, signal) => (await strong.ask(prompt, signal, undefined, { model })).text : undefined,
   };

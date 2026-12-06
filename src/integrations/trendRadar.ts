@@ -6,6 +6,9 @@ import { writeFileAtomic } from "../store/atomicWrite.js";
 import { UserError } from "../orchestrator/scheduler.js";
 import { childEnv } from "./video/env.js";
 import { buildReport, formatReport, type TrendReport } from "./trendReport.js";
+import { dayStart, formatSlot, lastSlot, nextSlot, VN_OFFSET_MS } from "./trendSlots.js";
+
+export { nextSlot, parseSlots } from "./trendSlots.js";
 
 /**
  * The Trend Radar tool (a Python project of its own, outside this repo: see
@@ -67,7 +70,8 @@ export interface TrendRadarSnapshot {
   model: string;
   /** False when no strong Gemini is configured: topics are shown unclassified. */
   gemini: boolean;
-  intervalHours: number;
+  /** Timer times of day in Vietnam time, e.g. ["09:00", "21:00"]; empty = timer off. */
+  slots: string[];
   nextRunAt: string | null;
   check: { ok: boolean; problems: string[]; checkedAt: string } | null;
   current: TrendRun | null;
@@ -82,8 +86,8 @@ export interface TrendRadarDeps {
   dir: string;
   model: string;
   python?: string;
-  /** 0 = no timer; runs are started by hand only. */
-  intervalHours: number;
+  /** Minutes of the Vietnam day (09:00 = 540) the timer runs at; empty = no timer, runs are started by hand only. */
+  slots: number[];
   /** Sends one classification prompt to Gemini. Absent, or throwing = the topics stay unclassified this round. */
   ask?: (prompt: string, signal: AbortSignal) => Promise<string>;
   youtubeApiKey?: string;
@@ -92,20 +96,37 @@ export interface TrendRadarDeps {
 }
 
 const MAX_RUNS = 120;
-/** The end-of-day report goes out at 23:30 Vietnam time, after the 18:00 slot has finished. */
-const REPORT_AT_MS = (23 * 60 + 30) * 60_000;
+/** The end-of-day report goes out this long after the day's last slot, once that run has finished. */
+const REPORT_AFTER_LAST_SLOT_MIN = 30;
+/** After the dashboard starts, wait this long before catching up a missed slot, so a quick stop-and-start starts nothing half-way. */
+const BOOT_GRACE_MS = 2 * 60_000;
+/** A good run this soon before a slot already covers it: no second run right after one. */
+const COVER_MS = 3 * 3_600_000;
+const RETRY_GAP_MS = 10 * 60_000;
+const MAX_ATTEMPTS_PER_SLOT = 3;
+const TICK_MS = 60_000;
 const MAX_TOPICS = 200;
-const VN_OFFSET_MS = 7 * 3_600_000;
 const STEP_TIMEOUT_MS: Record<Exclude<TrendStep, "classify">, number> = { collect: 15 * 60_000, cluster: 5 * 60_000, apply: 5 * 60_000 };
 const TRENDS = new Set(["new", "up", "flat", "down"]);
 
-/** The next run time: every `intervalHours` counted from midnight in Vietnam (00:00, 06:00, 12:00, 18:00 for 6). */
-export function nextSlot(nowMs: number, intervalHours: number): number {
-  const step = intervalHours * 3_600_000;
-  const local = nowMs + VN_OFFSET_MS;
-  const midnight = Math.floor(local / 86_400_000) * 86_400_000;
-  const next = midnight + (Math.floor((local - midnight) / step) + 1) * step;
-  return Math.min(next, midnight + 86_400_000) - VN_OFFSET_MS;
+const stopped = (r: TrendRun) => r.error === "Đã dừng." || Boolean(r.error?.startsWith("Dashboard đã dừng"));
+
+/**
+ * When the timer should start a run for the latest slot that has passed, or
+ * null when nothing is owed. The dashboard is only open part of the day, so a
+ * slot that passed while it was closed is run when it opens (after the boot
+ * grace). A good run (by timer or by hand) within `COVER_MS` before the slot
+ * counts for it. Failed attempts are retried a few times, ten minutes apart;
+ * a run cut short by a stop is not an attempt. `runs` is newest first.
+ */
+export function catchUpAt(nowMs: number, slots: number[], runs: TrendRun[], bootMs: number): number | null {
+  const slot = lastSlot(nowMs, slots);
+  if (slot === null) return null;
+  if (runs.some((r) => r.ok && Date.parse(r.startedAt) >= slot - COVER_MS)) return null;
+  const tries = runs.filter((r) => r.trigger === "timer" && r.ok === false && !stopped(r) && Date.parse(r.startedAt) >= slot);
+  if (tries.length >= MAX_ATTEMPTS_PER_SLOT) return null;
+  const last = tries[0];
+  return Math.max(slot, bootMs + BOOT_GRACE_MS, last ? Date.parse(last.endedAt ?? last.startedAt) + RETRY_GAP_MS : 0);
 }
 
 const text = (v: unknown, max: number) => (typeof v === "string" ? v.trim().slice(0, max) : "");
@@ -174,8 +195,9 @@ export class TrendRadarService extends EventEmitter {
   private current: TrendRun | null = null;
   private abort: AbortController | null = null;
   private timer: NodeJS.Timeout | null = null;
-  private reportTimer: NodeJS.Timeout | null = null;
-  private nextRunAt: number | null = null;
+  private bootMs = 0;
+  /** Vietnam date of the last end-of-day report sent (or skipped because it was already past at boot). */
+  private reportedDate = "";
   private feeds: TrendFeed[] = [];
   private topics: TrendTopic[] = [];
   private generatedAt: string | null = null;
@@ -200,13 +222,18 @@ export class TrendRadarService extends EventEmitter {
     }
     await this.reload();
     void this.check();
-    this.schedule();
-    this.scheduleReport();
+    this.bootMs = this.now();
+    if (this.deps.slots.length) {
+      if (this.now() >= this.reportAt()) this.reportedDate = this.today();
+      // Checked every minute against the clock, not one long timeout: a Mac that sleeps through a timeout fires it late by the whole sleep.
+      this.timer = setInterval(() => this.tick(), TICK_MS);
+      this.timer.unref();
+    }
   }
 
   /** The report as the page, the script and Telegram show it. */
   report(days = 7): TrendReport {
-    return buildReport(this.runs, this.now(), { intervalHours: this.deps.intervalHours, days, failingFeeds: this.feeds.filter((f) => !f.ok).map((f) => f.feedId) });
+    return buildReport(this.runs, this.now(), { slots: this.deps.slots, days, failingFeeds: this.feeds.filter((f) => !f.ok).map((f) => f.feedId) });
   }
 
   snapshot(): TrendRadarSnapshot {
@@ -214,8 +241,8 @@ export class TrendRadarService extends EventEmitter {
       dir: this.deps.dir,
       model: this.deps.model,
       gemini: Boolean(this.deps.ask),
-      intervalHours: this.deps.intervalHours,
-      nextRunAt: this.nextRunAt ? new Date(this.nextRunAt).toISOString() : null,
+      slots: this.deps.slots.map(formatSlot),
+      nextRunAt: this.nextRunMs() ? new Date(this.nextRunMs()!).toISOString() : null,
       check: this.lastCheck,
       current: this.current,
       runs: this.runs.slice(0, 10),
@@ -258,10 +285,8 @@ export class TrendRadarService extends EventEmitter {
 
   close(): void {
     this.closed = true;
-    if (this.timer) clearTimeout(this.timer);
-    if (this.reportTimer) clearTimeout(this.reportTimer);
+    if (this.timer) clearInterval(this.timer);
     this.timer = null;
-    this.reportTimer = null;
     this.abort?.abort();
   }
 
@@ -269,30 +294,33 @@ export class TrendRadarService extends EventEmitter {
     return new Date(this.now()).toISOString();
   }
 
-  private schedule(): void {
-    if (this.closed || !(this.deps.intervalHours > 0)) return;
-    if (this.timer) clearTimeout(this.timer);
-    this.nextRunAt = nextSlot(this.now(), this.deps.intervalHours);
-    this.timer = setTimeout(() => {
-      // A manual run still going at the hour takes this slot's place.
-      if (!this.current) this.startRun("timer");
-      this.schedule();
-    }, Math.max(1000, this.nextRunAt - this.now()));
-    this.timer.unref();
+  private today(): string {
+    return new Date(this.now() + VN_OFFSET_MS).toISOString().slice(0, 10);
   }
 
-  /** Once a day, 23:30 Vietnam time, only while the timer is on (a tab run by hand has nothing to measure). */
-  private scheduleReport(): void {
-    if (this.closed || !(this.deps.intervalHours > 0)) return;
-    if (this.reportTimer) clearTimeout(this.reportTimer);
-    const local = this.now() + VN_OFFSET_MS;
-    const midnight = Math.floor(local / 86_400_000) * 86_400_000;
-    const at = midnight + REPORT_AT_MS > local ? midnight + REPORT_AT_MS : midnight + 86_400_000 + REPORT_AT_MS;
-    this.reportTimer = setTimeout(() => {
+  /** Today's end-of-day report time: half an hour after the last slot. */
+  private reportAt(): number {
+    const last = this.deps.slots[this.deps.slots.length - 1] ?? 0;
+    return dayStart(this.now()) + Math.min(last + REPORT_AFTER_LAST_SLOT_MIN, 1439) * 60_000;
+  }
+
+  /** What the clock asks of the timer: run a slot that is owed, and send the day's report once. Called every minute. */
+  tick(): void {
+    if (this.closed || !this.deps.slots.length) return;
+    if (!this.current) {
+      const at = catchUpAt(this.now(), this.deps.slots, this.runs, this.bootMs);
+      if (at !== null && this.now() >= at) this.startRun("timer");
+    }
+    if (this.reportedDate !== this.today() && this.now() >= this.reportAt()) {
+      this.reportedDate = this.today();
       this.emit("report", this.report(), formatReport(this.report()));
-      this.scheduleReport();
-    }, Math.max(1000, at - local));
-    this.reportTimer.unref();
+    }
+  }
+
+  /** The next run: a slot owed now (or after the boot grace), else the next slot. */
+  private nextRunMs(): number | null {
+    if (!this.deps.slots.length) return null;
+    return catchUpAt(this.now(), this.deps.slots, this.runs, this.bootMs) ?? nextSlot(this.now(), this.deps.slots);
   }
 
   private async finish(run: TrendRun, signal: AbortSignal): Promise<void> {

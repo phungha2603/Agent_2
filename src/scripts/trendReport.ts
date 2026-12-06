@@ -4,6 +4,7 @@ import path from "node:path";
 import { createTelegramNotifier } from "../dashboard/telegram.js";
 import type { TrendRun } from "../integrations/trendRadar.js";
 import { buildReport, formatReport } from "../integrations/trendReport.js";
+import { parseSlots } from "../integrations/trendSlots.js";
 
 /**
  * Prints the Trend Radar tab's measurements per day (runs, missed timer slots,
@@ -37,8 +38,7 @@ async function main(): Promise<void> {
     const latest = list.reduce((m, r) => (r.runId > m ? r.runId : m), "");
     failing = list.filter((r) => r.runId === latest && r.ok !== true).map((r) => r.feedId);
   }
-  const interval = Number(process.env.TRENDRADAR_INTERVAL_HOURS ?? 6);
-  const text = formatReport(buildReport(runs as TrendRun[], Date.now(), { intervalHours: Number.isFinite(interval) ? interval : 6, days: Number.isFinite(days) ? days : 7, failingFeeds: failing }));
+  const text = formatReport(buildReport(runs as TrendRun[], Date.now(), { slots: parseSlots(process.env.TRENDRADAR_SLOTS), days: Number.isFinite(days) ? days : 7, failingFeeds: failing }));
   console.log(text);
   if (args.includes("--send")) {
     const send = createTelegramNotifier();

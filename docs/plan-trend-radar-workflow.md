@@ -10,7 +10,7 @@ Công ty AI **không ghi được vào repo dashboard này**: `validateProjectDi
 | Nửa | Nằm ở đâu | Ai làm | Nội dung |
 |---|---|---|---|
 | **Công cụ thu tin** | Thư mục riêng ngoài repo: `/Users/phungha/AI-agent/trend-radar` (cùng nơi công ty AI để các dự án của nó) | **Công ty AI** (4 Goal ở mục 5) | Thu RSS/YouTube, chuẩn hoá, gom chủ đề, chấm điểm, soạn yêu cầu phân loại cho Gemini, ghi JSON |
-| **Tab "Xu hướng"** | Repo này (`src/integrations/`, `src/dashboard/`) | **Claude Code** (mục 6) | Hẹn giờ 6 giờ/lần, gọi công cụ, gọi Gemini Hydrogen qua `agy`, API + SSE, trang `/trends`, Telegram |
+| **Tab "Xu hướng"** | Repo này (`src/integrations/`, `src/dashboard/`) | **Claude Code** (mục 6) | Hẹn giờ 2 mốc/ngày (09:00, 21:00; chốt lại 2026-12-06, trước đó 6 giờ/lần), gọi công cụ, gọi Gemini Hydrogen qua `agy`, API + SSE, trang `/trends`, Telegram |
 
 Hai nửa nói chuyện với nhau bằng **dòng lệnh + file JSON** theo hợp đồng ở mục 4. Gemini được gọi ở phía dashboard (đã có sẵn đăng nhập `agy`, theo dõi hạn mức, dọn hội thoại); công cụ chỉ soạn prompt và đọc câu trả lời, nên công ty AI test được toàn bộ logic bằng dữ liệu mẫu, không cần mạng.
 
@@ -34,7 +34,7 @@ Hai nửa nói chuyện với nhau bằng **dòng lệnh + file JSON** theo hợ
 | G4 | Chặn XML độc hại, test tấn công, test đầu-cuối, test hiệu năng, README — **xong 2026-12-06** (bản đầu bị huỷ 2026-12-05; chạy lại bằng prompt mục 5: 7 task `done`, commit `bb91c39`…`ee3af6a`, 488 test qua) | Công ty AI | G3 được duyệt; phần khoá + phục hồi đã commit |
 | C1 | `TrendRadarService` + API + SSE + cấu hình `.env` trong repo này — **xong 2026-12-04** (`src/integrations/trendRadar.ts`, `test/trendRadar.test.ts`) | Claude Code | — |
 | C2 | Trang `/trends` ("Xu hướng", cạnh "Luồng nghiệp vụ") + Telegram — **xong 2026-12-04**, mới kiểm bằng dữ liệu giả vì công cụ chưa có | Claude Code | — |
-| C3 | Bật hẹn giờ 6 giờ/lần (`TRENDRADAR_INTERVAL_HOURS=6`, xong 2026-12-06); chạy thật 3 ngày, đo, chỉnh trọng số điểm. **Xong 2026-12-06:** key YouTube, lượt thu đầu tiên chạy thật (số đo ở mục 10), fixture YouTube thật (`fixtures/youtube-real-sample.json`), sơ đồ `trend-radar` ở `/flows`. **Còn:** chạy 3 ngày rồi đo và chỉnh trọng số | Claude Code | G4 xong; chờ đủ 3 ngày chạy |
+| C3 | Bật hẹn giờ (xong 2026-12-06; cùng ngày đổi từ 6 giờ/lần sang hai mốc `TRENDRADAR_SLOTS=09:00,21:00` kèm chạy bù khi mở dashboard, vì máy chỉ mở khoảng 8–23 giờ); chạy thật 3 ngày, đo, chỉnh trọng số điểm. **Xong 2026-12-06:** key YouTube, lượt thu đầu tiên chạy thật (số đo ở mục 10), fixture YouTube thật (`fixtures/youtube-real-sample.json`), sơ đồ `trend-radar` ở `/flows`. **Còn:** chạy 3 ngày rồi đo và chỉnh trọng số | Claude Code | G4 xong; chờ đủ 3 ngày chạy |
 | U1 | Tạo API key YouTube — **xong 2026-12-06** | **Chủ repo** | — |
 | U2 | Duyệt kế hoạch và cổng duyệt của 4 Goal trên dashboard | **Chủ repo** | Theo từng Goal |
 
@@ -321,4 +321,4 @@ Chốt chặn thêm ở dashboard (`validateProjectDir`, `assertDirHoldsExisting
 | Phân loại | 3/3 lô trả lời; mỗi lượt chỉ phân loại tối đa 120 chủ đề (`classify.maxBatchesPerRun` 3 × `maxTopicsPerBatch` 40), nên còn 875 chủ đề "chưa phân loại"; 107/200 chủ đề trên tab đã có nhãn |
 | Nhạy cảm | 5 chủ đề bị gắn `sensitive` trong số 113 đã phân loại |
 
-Số đo này không cần ai ngồi tính: khung "Số đo theo ngày" trên `/trends`, tin Telegram 23:30 mỗi ngày và `npm run trends:report` cho cùng một bảng (mỗi ngày: số lượt, mốc hẹn giờ bị lỡ, tỉ lệ chủ đề đã phân loại, số lô `agy`, tỉ lệ nguồn lỗi, cảnh báo). Hẹn giờ chỉ chạy khi dashboard đang chạy, nên mốc lỡ là dấu hiệu máy ngủ hoặc dashboard tắt. Điều cần quan sát trong 3 ngày chạy thật: tỉ lệ chủ đề chưa phân loại có giảm qua các lượt không (mỗi lượt thêm 120), có nên tăng `maxBatchesPerRun` hay chỉ phân loại chủ đề điểm cao, số lượt `agy` mỗi ngày (4 lượt × 3 lô = 12), và tỉ lệ nguồn lỗi. Trọng số điểm vẫn là giả định ban đầu.
+Số đo này không cần ai ngồi tính: khung "Số đo theo ngày" trên `/trends`, tin Telegram 30 phút sau mốc cuối ngày (21:30) và `npm run trends:report` cho cùng một bảng (mỗi ngày: số lượt, mốc hẹn giờ bị lỡ, tỉ lệ chủ đề đã phân loại, số lô `agy`, tỉ lệ nguồn lỗi, cảnh báo). Hẹn giờ chỉ chạy khi dashboard đang chạy; mốc đã qua lúc dashboard đóng được chạy bù 2 phút sau khi mở, nên "mốc lỡ" nghĩa là mốc không có lượt thu tốt nào đi kèm (dashboard không mở cả ngày hoặc máy ngủ). Điều cần quan sát trong 3 ngày chạy thật: tỉ lệ chủ đề chưa phân loại có giảm qua các lượt không (mỗi lượt thêm 120), có nên tăng `maxBatchesPerRun` hay chỉ phân loại chủ đề điểm cao, số lượt `agy` mỗi ngày (4 lượt × 3 lô = 12), và tỉ lệ nguồn lỗi. Trọng số điểm vẫn là giả định ban đầu.
