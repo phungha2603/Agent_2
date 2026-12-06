@@ -5,6 +5,7 @@ import path from "node:path";
 import { writeFileAtomic } from "../store/atomicWrite.js";
 import { UserError } from "../orchestrator/scheduler.js";
 import { childEnv } from "./video/env.js";
+import { buildReport, formatReport, type TrendReport } from "./trendReport.js";
 
 /**
  * The Trend Radar tool (a Python project of its own, outside this repo: see
@@ -55,6 +56,10 @@ export interface TrendRun {
   classify?: { batches: number; answered: number; error?: string };
   topics?: number;
   newTopics?: number;
+  /** Of `topics`, how many Gemini had classified; and the tool's feeds that worked in this run. Only set on a good run. */
+  classifiedTopics?: number;
+  feedsTotal?: number;
+  feedsOk?: number;
 }
 
 export interface TrendRadarSnapshot {
@@ -70,6 +75,7 @@ export interface TrendRadarSnapshot {
   feeds: TrendFeed[];
   generatedAt: string | null;
   topics: TrendTopic[];
+  report: TrendReport;
 }
 
 export interface TrendRadarDeps {
@@ -85,7 +91,9 @@ export interface TrendRadarDeps {
   now?: () => number;
 }
 
-const MAX_RUNS = 50;
+const MAX_RUNS = 120;
+/** The end-of-day report goes out at 23:30 Vietnam time, after the 18:00 slot has finished. */
+const REPORT_AT_MS = (23 * 60 + 30) * 60_000;
 const MAX_TOPICS = 200;
 const VN_OFFSET_MS = 7 * 3_600_000;
 const STEP_TIMEOUT_MS: Record<Exclude<TrendStep, "classify">, number> = { collect: 15 * 60_000, cluster: 5 * 60_000, apply: 5 * 60_000 };
@@ -166,6 +174,7 @@ export class TrendRadarService extends EventEmitter {
   private current: TrendRun | null = null;
   private abort: AbortController | null = null;
   private timer: NodeJS.Timeout | null = null;
+  private reportTimer: NodeJS.Timeout | null = null;
   private nextRunAt: number | null = null;
   private feeds: TrendFeed[] = [];
   private topics: TrendTopic[] = [];
@@ -192,6 +201,12 @@ export class TrendRadarService extends EventEmitter {
     await this.reload();
     void this.check();
     this.schedule();
+    this.scheduleReport();
+  }
+
+  /** The report as the page, the script and Telegram show it. */
+  report(days = 7): TrendReport {
+    return buildReport(this.runs, this.now(), { intervalHours: this.deps.intervalHours, days, failingFeeds: this.feeds.filter((f) => !f.ok).map((f) => f.feedId) });
   }
 
   snapshot(): TrendRadarSnapshot {
@@ -207,6 +222,7 @@ export class TrendRadarService extends EventEmitter {
       feeds: this.feeds,
       generatedAt: this.generatedAt,
       topics: this.topics,
+      report: this.report(),
     };
   }
 
@@ -243,7 +259,9 @@ export class TrendRadarService extends EventEmitter {
   close(): void {
     this.closed = true;
     if (this.timer) clearTimeout(this.timer);
+    if (this.reportTimer) clearTimeout(this.reportTimer);
     this.timer = null;
+    this.reportTimer = null;
     this.abort?.abort();
   }
 
@@ -263,6 +281,20 @@ export class TrendRadarService extends EventEmitter {
     this.timer.unref();
   }
 
+  /** Once a day, 23:30 Vietnam time, only while the timer is on (a tab run by hand has nothing to measure). */
+  private scheduleReport(): void {
+    if (this.closed || !(this.deps.intervalHours > 0)) return;
+    if (this.reportTimer) clearTimeout(this.reportTimer);
+    const local = this.now() + VN_OFFSET_MS;
+    const midnight = Math.floor(local / 86_400_000) * 86_400_000;
+    const at = midnight + REPORT_AT_MS > local ? midnight + REPORT_AT_MS : midnight + 86_400_000 + REPORT_AT_MS;
+    this.reportTimer = setTimeout(() => {
+      this.emit("report", this.report(), formatReport(this.report()));
+      this.scheduleReport();
+    }, Math.max(1000, at - local));
+    this.reportTimer.unref();
+  }
+
   private async finish(run: TrendRun, signal: AbortSignal): Promise<void> {
     try {
       await this.pipeline(run, signal);
@@ -276,6 +308,11 @@ export class TrendRadarService extends EventEmitter {
     await this.reload().catch(() => undefined);
     run.topics = this.topics.length;
     run.newTopics = this.topics.filter((t) => t.trend === "new").length;
+    if (run.ok) {
+      run.classifiedTopics = this.topics.filter((t) => t.classified).length;
+      run.feedsTotal = this.feeds.length;
+      run.feedsOk = this.feeds.filter((f) => f.ok).length;
+    }
     this.runs = [run, ...this.runs].slice(0, MAX_RUNS);
     this.current = null;
     this.abort = null;

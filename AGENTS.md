@@ -28,6 +28,7 @@ src/
   integrations/
     contentSeo.ts      tab Auto Content SEO
     trendRadar.ts      tab Xu hướng (gọi công cụ Trend Radar nằm ngoài repo)
+    trendReport.ts     số đo theo ngày của tab Xu hướng (khung "Số đo theo ngày", tin Telegram 23:30, `npm run trends:report`)
     video/             tab Auto Video (service.ts là máy trạng thái; ~35 file theo chủ đề)
   scripts/        đăng nhập Muse / Gemini web / YouTube, thiết lập Telegram
 playbooks/        AG-01.md … AG-16.md, nhúng vào prompt theo vị trí
@@ -62,7 +63,7 @@ docs/             tài liệu chi tiết (xem bên dưới)
 | Auto Video: luồng, kịch bản, hình, âm thanh | `integrations/video/` — xem [docs/auto-video.md](docs/auto-video.md) |
 | Auto Video: vẽ ảnh bằng iPhone, lỗi thiết bị (`DrawerUnavailable`) | `integrations/video/iphoneGemini.ts`, gọi từ `service.ts`; video dừng ở "Lỗi", bấm Chạy lại thì chỉ vẽ ảnh còn thiếu — [docs/auto-video.md](docs/auto-video.md), [docs/operations.md](docs/operations.md) |
 | Sơ đồ luồng ở trang /flows | [docs/flow-diagrams.md](docs/flow-diagrams.md) |
-| Tab Xu hướng (`/trends`): hẹn giờ, gọi công cụ, Gemini phân loại, Telegram | `integrations/trendRadar.ts`, `dashboard/public/trends.html`/`trends.js`, `buildTrendRadarDeps` ở `config.ts`; luật về nguồn, chủ đề, điểm thuộc công cụ ở `TRENDRADAR_DIR` (`SPEC.md` của nó) — [docs/plan-trend-radar-workflow.md](docs/plan-trend-radar-workflow.md) |
+| Tab Xu hướng (`/trends`): hẹn giờ, gọi công cụ, Gemini phân loại, Telegram | `integrations/trendRadar.ts`, `integrations/trendReport.ts` (số đo theo ngày), `dashboard/public/trends.html`/`trends.js`, `buildTrendRadarDeps` ở `config.ts`; luật về nguồn, chủ đề, điểm thuộc công cụ ở `TRENDRADAR_DIR` (`SPEC.md` của nó) — [docs/plan-trend-radar-workflow.md](docs/plan-trend-radar-workflow.md) |
 | Trang /github (Nguồn GitHub): repo đang dùng, mục đích, tiến trình | `dashboard/public/github-sources.json` + `github.html`/`github.js`; thêm hoặc bỏ repo thì sửa cả file này lẫn [docs/external-repos.md](docs/external-repos.md) (`test/githubSources.test.ts` kiểm file mã và việc docs có nhắc repo) |
 
 ## Lệnh

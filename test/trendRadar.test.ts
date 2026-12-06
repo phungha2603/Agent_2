@@ -1,7 +1,8 @@
 import { chmodSync, existsSync, mkdtempSync, readFileSync, readdirSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
+import { buildReport, formatReport } from "../src/integrations/trendReport.js";
 import { nextSlot, sanitizeTopics, topicsToAnnounce, TrendRadarService, type TrendRun, type TrendTopic } from "../src/integrations/trendRadar.js";
 
 const topic = (id: string, over: Record<string, unknown> = {}) => ({
@@ -118,7 +119,8 @@ describe("TrendRadarService", () => {
     await svc.init();
     const { run, fresh } = await runOnce(svc);
 
-    expect(run).toMatchObject({ ok: true, classify: { batches: 2, answered: 2 }, topics: 3 });
+    expect(run).toMatchObject({ ok: true, classify: { batches: 2, answered: 2 }, topics: 3, feedsTotal: 2, feedsOk: 1 });
+    expect(run.classifiedTopics).toBeTypeOf("number");
     expect(asked).toEqual(["PROMPT-1", "PROMPT-2"]);
     const apply = tool.calls().find((c) => c.includes(" apply "))!;
     expect(apply.match(/--response/g)).toHaveLength(2);
@@ -177,5 +179,91 @@ describe("TrendRadarService", () => {
     expect(run.error).toMatch(/Mọi nguồn đều lỗi/);
     expect(tool.calls().some((c) => c.includes(" cluster"))).toBe(false);
     svc.close();
+  });
+});
+
+describe("buildReport", () => {
+  const run = (startedAt: string, over: Partial<TrendRun> = {}): TrendRun => ({
+    id: `run-${startedAt}`,
+    trigger: "timer",
+    startedAt,
+    endedAt: startedAt,
+    ok: true,
+    topics: 200,
+    newTopics: 20,
+    classifiedTopics: 100,
+    feedsTotal: 26,
+    feedsOk: 26,
+    classify: { batches: 3, answered: 3 },
+    ...over,
+  });
+  // 2026-12-06 11:00 UTC = 18:00 Vietnam: the 00:00, 06:00, 12:00 and 18:00 slots have all come.
+  const now = Date.parse("2026-12-06T11:05:00Z");
+
+  it("counts runs, agy batches, source failures and missed timer slots per Vietnam day", () => {
+    const runs = [
+      run("2026-12-05T17:00:30Z"), // 00:00 on the 6th, Vietnam
+      run("2026-12-05T23:00:30Z", { classifiedTopics: 80, feedsOk: 24, classify: { batches: 3, answered: 2 } }), // 06:00
+      run("2026-12-06T05:00:30Z", { ok: false, error: "Mọi nguồn đều lỗi", topics: undefined }), // 12:00 — failed
+    ];
+    const rep = buildReport(runs, now, { intervalHours: 6, days: 3, failingFeeds: ["znews-xa-hoi"] });
+    expect(rep.days).toHaveLength(1); // days before the first recorded run are dropped
+    expect(rep.days[0]).toMatchObject({
+      date: "2026-12-06",
+      runs: 3,
+      failedRuns: 1,
+      expected: 4,
+      missed: 1, // the 18:00 slot has not run yet
+      topics: 200,
+      classifiedShare: 0.4,
+      agyAsked: 9,
+      agyAnswered: 8,
+      feedChecks: 52,
+      feedFailures: 2,
+    });
+    expect(rep.warnings.join("\n")).toMatch(/Lượt thu gần nhất lỗi/);
+    expect(rep.warnings.join("\n")).toMatch(/1 nguồn đang lỗi: znews-xa-hoi/);
+    expect(rep.warnings.join("\n")).toMatch(/Mới 40% chủ đề/);
+  });
+
+  it("does not call slots before the first timer run missed, and flags a silent dashboard", () => {
+    const manual = run("2026-12-06T03:00:00Z", { trigger: "manual" });
+    const first = buildReport([manual], now, { intervalHours: 6 });
+    expect(first.days[0].expected).toBeNull(); // the timer has never fired: nothing to miss
+
+    const late = Date.parse("2026-12-06T23:00:00Z");
+    const stale = buildReport([run("2026-12-06T03:00:00Z")], late, { intervalHours: 6 });
+    expect(stale.warnings.join("\n")).toMatch(/Đã hơn 12 giờ chưa có lượt thu nào/);
+  });
+
+  it("prints one line per day and the warnings", () => {
+    const text = formatReport(buildReport([run("2026-12-06T05:00:30Z", { classifiedTopics: 180 })], now, { intervalHours: 6, failingFeeds: ["a"] }));
+    expect(text).toContain("06/12 · 1 lượt");
+    expect(text).toContain("200 chủ đề (20 mới)");
+    expect(text).toContain("phân loại 90%");
+    expect(text).toContain("agy 3/3 lô");
+    expect(text).toContain("Cảnh báo: 1 nguồn đang lỗi: a");
+  });
+});
+
+describe("daily report", () => {
+  it("is emitted at 23:30 Vietnam time while the timer is on, with the text Telegram gets", async () => {
+    vi.useFakeTimers();
+    try {
+      vi.setSystemTime(Date.parse("2026-12-06T10:00:00Z")); // 17:00 Vietnam
+      const tool = fakeTool({ "draft.fixture.json": DRAFT });
+      const svc = new TrendRadarService({ dir: tool.dir, python: tool.python, model: "gemini-x", intervalHours: 6, dataDir: mkdtempSync(path.join(tmpdir(), "trends-data-")) });
+      const got: string[] = [];
+      svc.on("report", (_report, body: string) => got.push(body));
+      await svc.init();
+      await vi.advanceTimersByTimeAsync(6 * 3_600_000); // 23:00 — not yet
+      expect(got).toHaveLength(0);
+      await vi.advanceTimersByTimeAsync(31 * 60_000); // 23:31
+      expect(got).toHaveLength(1);
+      expect(got[0]).toContain("06/12");
+      svc.close();
+    } finally {
+      vi.useRealTimers();
+    }
   });
 });

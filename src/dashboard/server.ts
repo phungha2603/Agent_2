@@ -16,6 +16,7 @@ import { createGithubOps } from "../verify/gitProject.js";
 import { ContentSeoService } from "../integrations/contentSeo.js";
 import { VideoService } from "../integrations/video/service.js";
 import { TrendRadarService, type TrendRun, type TrendTopic } from "../integrations/trendRadar.js";
+import type { TrendReport } from "../integrations/trendReport.js";
 import { allowedHostnames, basicAuth, csrfGuard, hostGuard, isLoopback } from "./auth.js";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
@@ -288,6 +289,11 @@ trends?.on("finished", (run: TrendRun, fresh: TrendTopic[]) => {
   const lines = fresh.map((t, i) => `${i + 1}. ${t.title} (điểm ${Math.round(t.score)} · ${t.sources.length} nguồn)`);
   notifier?.(`Xu hướng · ${fresh.length} chủ đề mới`, fresh[0].title);
   phone?.(`Xu hướng · ${fresh.length} chủ đề mới`, lines.join("\n"), "/trends");
+});
+trends?.on("report", (report: TrendReport, body: string) => {
+  const title = `Xu hướng · Báo cáo ngày ${report.days[report.days.length - 1]?.date.slice(5).split("-").reverse().join("/") ?? ""}`;
+  notifier?.(title, report.warnings[0] ?? "Không có cảnh báo");
+  phone?.(title, body, "/trends");
 });
 contentSeo?.on("finished", (run) => {
   const what = { done: "Xong", partial: "Xong một phần", quota: "Dừng vì hết quota Gemini", failed: "Lỗi", stopped: "Đã dừng", running: "" }[run.status as string] ?? run.status;

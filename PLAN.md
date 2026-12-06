@@ -2,7 +2,7 @@
 
 > Danh sách **ngắn** các việc đã được nhắc tới nhưng chưa làm hoặc đang chờ mày chốt. AI đọc file này đầu phiên để biết đang cần làm gì, nên giữ file dưới ~40 dòng.
 > Chi tiết từng hạng mục nằm ở file riêng (cột "Chi tiết"). Không ghi diễn biến phiên làm việc ở đây (nó thuộc về commit message).
-> Cập nhật lần cuối: 2026-12-06 (Trend Radar: chỉ còn chạy 3 ngày và chỉnh trọng số)
+> Cập nhật lần cuối: 2026-12-06 (Trend Radar: số đo tự động đã commit; còn chạy 3 ngày và chỉnh trọng số)
 
 ## Đang chờ
 
@@ -10,7 +10,7 @@ Trạng thái: `Chờ chốt` (cần mày quyết định) · `Chờ yêu cầu`
 
 | # | Việc | Trạng thái | Đang chờ gì | Chi tiết |
 |---|---|---|---|---|
-| 1 | Trend Radar: thu tin nóng/xu hướng từ báo, Google, YouTube, Threads… về tab "Xu hướng" | Đang làm | Mọi Goal và bước C0–C2 xong; hẹn giờ 6 giờ/lần đã bật, lượt chạy thật đầu tiên ổn (26/26 nguồn, key YouTube chạy). Còn: **chạy 3 ngày rồi đo và chỉnh trọng số** (bước C3 cuối). Quan sát: mỗi lượt chỉ phân loại 120 chủ đề nên phần lớn chủ đề còn "chưa phân loại" | [docs/plan-trend-radar.md](docs/plan-trend-radar.md), [số đo + quy trình](docs/plan-trend-radar-workflow.md) |
+| 1 | Trend Radar: thu tin nóng/xu hướng từ báo, Google, YouTube, Threads… về tab "Xu hướng" | Đang làm | Mọi Goal và bước C0–C2 xong; hẹn giờ 6 giờ/lần đã bật, lượt chạy thật đầu tiên ổn (26/26 nguồn, key YouTube chạy). Còn: **chạy 3 ngày rồi đo và chỉnh trọng số** (bước C3 cuối). Quan sát: mỗi lượt chỉ phân loại 120 chủ đề nên phần lớn chủ đề còn "chưa phân loại". Số đo tự động đã commit và push 2026-12-06: khung "Số đo theo ngày" ở `/trends`, tin Telegram 23:30, `npm run trends:report`; cần khởi động lại dashboard để có hiệu lực. Hẹn giờ chỉ chạy khi dashboard chạy; chỉnh trọng số do mày quyết sau khi xem số đo | [docs/plan-trend-radar.md](docs/plan-trend-radar.md), [số đo + quy trình](docs/plan-trend-radar-workflow.md) |
 | 2 | Chặn cứng task thiếu file đầu vào do người cung cấp (hiện chỉ có quy tắc nhắc trong `playbooks/AG-01.md`, chưa có kiểm tra trong `planner.ts`/`scheduler.ts`) | Chờ yêu cầu | Mày bảo làm thì thêm khai báo file đầu vào vào kế hoạch và kiểm tra trước khi chạy | `playbooks/AG-01.md` |
 
 ## Đã xong gần đây

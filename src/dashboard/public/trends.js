@@ -56,6 +56,7 @@ function render() {
       </div>
       <p id="tr-count" class="muted small"></p>
       <ol id="tr-list" class="tr-list"></ol>
+      <details class="tr-box"><summary id="tr-report-sum"></summary><div id="tr-report"></div></details>
       <details class="tr-box"><summary id="tr-feeds-sum"></summary><div id="tr-feeds"></div></details>
       <details class="tr-box"><summary>Các lượt thu gần đây</summary><div id="tr-runs"></div></details>`;
     $("#tr-search").addEventListener("input", (e) => {
@@ -66,6 +67,7 @@ function render() {
   renderStatus();
   renderChips();
   renderList();
+  renderReport();
   renderFeeds();
   renderRuns();
 }
@@ -131,6 +133,28 @@ function renderList() {
       </li>`;
     })
     .join("");
+}
+
+function renderReport() {
+  const r = state.data.report;
+  const warns = r?.warnings ?? [];
+  $("#tr-report-sum").innerHTML = `Số đo theo ngày${warns.length ? ` · <span class="tr-bad">${warns.length} cảnh báo</span>` : ""}`;
+  if (!r || !r.days.length) return void ($("#tr-report").innerHTML = `<div class="muted">Chưa có số đo.</div>`);
+  const pct = (n) => `${Math.round(n * 100)}%`;
+  const rows = [...r.days].reverse().map((d) => {
+    const [, m, day] = d.date.split("-");
+    return `<tr><td>${day}/${m}</td>
+      <td>${d.runs}${d.failedRuns ? ` <span class="tr-bad">(${d.failedRuns} lỗi)</span>` : ""}</td>
+      <td>${d.expected === null ? "—" : d.missed ? `<span class="tr-bad">${d.missed}</span> / ${d.expected}` : `0 / ${d.expected}`}</td>
+      <td>${d.topics ?? "—"}${d.newTopics ? ` <span class="muted small">(${d.newTopics} mới)</span>` : ""}</td>
+      <td>${d.classifiedShare === null ? "—" : pct(d.classifiedShare)}</td>
+      <td>${d.agyAnswered}/${d.agyAsked}</td>
+      <td>${d.feedChecks ? `${d.feedFailures}/${d.feedChecks} (${pct(d.feedFailures / d.feedChecks)})` : "—"}</td></tr>`;
+  });
+  $("#tr-report").innerHTML =
+    warns.map((w) => `<div class="feedback-box is-error">${ico("alert")}${esc(w)}</div>`).join("") +
+    `<table class="seo-table"><thead><tr><th>Ngày</th><th>Lượt thu</th><th>Mốc lỡ</th><th>Chủ đề</th><th>Đã phân loại</th><th>Lô Gemini (agy)</th><th>Nguồn lỗi</th></tr></thead><tbody>${rows.join("")}</tbody></table>
+     <p class="muted small">Tin tóm tắt này cũng gửi Telegram lúc 23:30 mỗi ngày khi hẹn giờ đang bật. Chạy <code>npm run trends:report</code> để xem trong terminal.</p>`;
 }
 
 function renderFeeds() {
