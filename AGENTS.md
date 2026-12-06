@@ -28,7 +28,7 @@ src/
   integrations/
     contentSeo.ts      tab Auto Content SEO
     trendRadar.ts      tab Xu hướng (gọi công cụ Trend Radar nằm ngoài repo)
-    trendReport.ts     số đo theo ngày của tab Xu hướng (khung "Số đo theo ngày", tin Telegram 23:30, `npm run trends:report`)
+    trendReport.ts     số đo theo ngày của tab Xu hướng (khung "Số đo theo ngày", tin Telegram 21:30, `npm run trends:report`)
     video/             tab Auto Video (service.ts là máy trạng thái; ~35 file theo chủ đề)
   scripts/        đăng nhập Muse / Gemini web / YouTube, thiết lập Telegram
 playbooks/        AG-01.md … AG-16.md, nhúng vào prompt theo vị trí

@@ -2,7 +2,7 @@
 
 > Danh sách **ngắn** các việc đã được nhắc tới nhưng chưa làm hoặc đang chờ mày chốt. AI đọc file này đầu phiên để biết đang cần làm gì, nên giữ file dưới ~40 dòng.
 > Chi tiết từng hạng mục nằm ở file riêng (cột "Chi tiết"). Không ghi diễn biến phiên làm việc ở đây (nó thuộc về commit message).
-> Cập nhật lần cuối: 2026-12-06 (nâng cấp tab Xu hướng theo `PLAN1.md` xong)
+> Cập nhật lần cuối: 2026-12-06 (giờ báo cáo Xu hướng 21:30 đã sửa ở AGENTS.md và sơ đồ /flows, chưa commit)
 
 ## Đang chờ
 
