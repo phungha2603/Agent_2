@@ -3,7 +3,8 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import { describe, expect, it, vi } from "vitest";
 import { buildReport, formatReport } from "../src/integrations/trendReport.js";
-import { nextSlot, sanitizeTopics, topicsToAnnounce, TrendRadarService, type TrendRun, type TrendTopic } from "../src/integrations/trendRadar.js";
+import { lastSlot } from "../src/integrations/trendSlots.js";
+import { catchUpAt, nextSlot, parseSlots, sanitizeTopics, topicsToAnnounce, TrendRadarService, type TrendRun, type TrendTopic } from "../src/integrations/trendRadar.js";
 
 const topic = (id: string, over: Record<string, unknown> = {}) => ({
   id,
@@ -79,12 +80,57 @@ async function runOnce(svc: TrendRadarService): Promise<{ run: TrendRun; fresh: 
   return done;
 }
 
-describe("nextSlot", () => {
-  it("runs at 00:00, 06:00, 12:00 and 18:00 Vietnam time for a 6-hour interval", () => {
-    const at = (iso: string) => new Date(nextSlot(Date.parse(iso), 6)).toISOString();
-    expect(at("2026-12-04T00:30:00Z")).toBe("2026-12-04T05:00:00.000Z"); // 07:30 VN -> 12:00 VN
-    expect(at("2026-12-04T05:00:00Z")).toBe("2026-12-04T11:00:00.000Z"); // exactly 12:00 VN -> 18:00 VN
-    expect(at("2026-12-04T16:59:59Z")).toBe("2026-12-04T17:00:00.000Z"); // 23:59 VN -> midnight VN
+const SLOTS = parseSlots("09:00,21:00");
+const vn = (hhmm: string, day = "2026-12-06") => Date.parse(`${day}T${hhmm}:00+07:00`);
+
+describe("timer slots", () => {
+  it("reads 09:00,21:00, an empty value as the default, off as no timer, and refuses a typo", () => {
+    expect(SLOTS).toEqual([540, 1260]);
+    expect(parseSlots(undefined)).toEqual([540, 1260]);
+    expect(parseSlots("21:00, 9:00 ,09:00")).toEqual([540, 1260]);
+    expect(parseSlots("off")).toEqual([]);
+    expect(() => parseSlots("9h,21h")).toThrow(/TRENDRADAR_SLOTS/);
+    expect(() => parseSlots("25:00")).toThrow(/TRENDRADAR_SLOTS/);
+  });
+
+  it("finds the next and the latest slot in Vietnam time, across midnight", () => {
+    const iso = (ms: number | null) => new Date(ms!).toISOString();
+    expect(iso(nextSlot(vn("07:30"), SLOTS))).toBe(iso(vn("09:00")));
+    expect(iso(nextSlot(vn("09:00"), SLOTS))).toBe(iso(vn("21:00"))); // exactly at a slot -> the one after
+    expect(iso(nextSlot(vn("23:59"), SLOTS))).toBe(iso(vn("09:00", "2026-12-07")));
+    expect(iso(lastSlot(vn("08:30"), SLOTS))).toBe(iso(vn("21:00", "2026-12-05")));
+    expect(iso(lastSlot(vn("09:00"), SLOTS))).toBe(iso(vn("09:00")));
+    expect(nextSlot(vn("09:00"), [])).toBeNull();
+  });
+});
+
+describe("catchUpAt", () => {
+  const good = (at: number, over: Partial<TrendRun> = {}): TrendRun => ({ id: `r${at}`, trigger: "timer", startedAt: new Date(at).toISOString(), endedAt: new Date(at + 240_000).toISOString(), ok: true, ...over });
+  const boot = (hhmm: string) => vn(hhmm);
+
+  it("opening the app in the morning after a closed evening runs the missed slot two minutes later", () => {
+    expect(catchUpAt(vn("08:30"), SLOTS, [good(vn("12:00", "2026-12-04"))], boot("08:30"))).toBe(vn("08:32")); // last good run two days ago
+  });
+
+  it("owes nothing when a good run already sits within three hours before the slot", () => {
+    expect(catchUpAt(vn("08:30"), SLOTS, [good(vn("20:00", "2026-12-05"))], boot("08:30"))).toBeNull(); // yesterday's 21:00 slot
+    expect(catchUpAt(vn("09:05"), SLOTS, [good(vn("08:30"), { trigger: "manual" })], boot("08:30"))).toBeNull(); // by hand counts
+    expect(catchUpAt(vn("14:00"), SLOTS, [good(vn("09:05"))], boot("14:00"))).toBeNull(); // stop-and-start in the afternoon starts nothing
+  });
+
+  it("runs a slot right when it comes, and late (after the grace) when the app opened after it", () => {
+    const yesterday = good(vn("21:05", "2026-12-05"));
+    expect(catchUpAt(vn("09:00"), SLOTS, [yesterday], boot("08:00"))).toBe(vn("09:00"));
+    expect(catchUpAt(vn("09:20"), SLOTS, [yesterday], boot("09:20"))).toBe(vn("09:22"));
+  });
+
+  it("retries a failed attempt ten minutes later, at most three times, and ignores a run cut short by a stop", () => {
+    const failed = (at: number, error = "Mọi nguồn đều lỗi") => good(at, { ok: false, error });
+    const slot = vn("09:00");
+    expect(catchUpAt(vn("09:08"), SLOTS, [failed(slot)], boot("08:00"))).toBe(slot + 240_000 + 600_000);
+    expect(catchUpAt(vn("09:08"), SLOTS, [failed(slot, "Đã dừng.")], boot("08:00"))).toBe(slot);
+    expect(catchUpAt(vn("11:00"), SLOTS, [failed(slot + 1_800_000), failed(slot + 900_000), failed(slot)], boot("08:00"))).toBeNull();
+    expect(catchUpAt(vn("11:00"), [], [], boot("08:00"))).toBeNull();
   });
 });
 
@@ -115,7 +161,7 @@ describe("TrendRadarService", () => {
     const tool = fakeTool({ "runs.fixture.json": RUNS, "draft.fixture.json": DRAFT, "request.fixture.json": REQUEST, "final.fixture.json": FINAL });
     const data = mkdtempSync(path.join(tmpdir(), "trends-data-"));
     const asked: string[] = [];
-    const svc = new TrendRadarService({ dir: tool.dir, python: tool.python, model: "gemini-x", intervalHours: 0, dataDir: data, ask: async (p) => (asked.push(p), `ANSWER for ${p}`) });
+    const svc = new TrendRadarService({ dir: tool.dir, python: tool.python, model: "gemini-x", slots: [], dataDir: data, ask: async (p) => (asked.push(p), `ANSWER for ${p}`) });
     await svc.init();
     const { run, fresh } = await runOnce(svc);
 
@@ -142,7 +188,7 @@ describe("TrendRadarService", () => {
     const tool = fakeTool({ "runs.fixture.json": RUNS, "draft.fixture.json": DRAFT, "request.fixture.json": REQUEST, "final.fixture.json": FINAL });
     let n = 0;
     const svc = new TrendRadarService({
-      dir: tool.dir, python: tool.python, model: "gemini-x", intervalHours: 0, dataDir: mkdtempSync(path.join(tmpdir(), "trends-data-")),
+      dir: tool.dir, python: tool.python, model: "gemini-x", slots: [], dataDir: mkdtempSync(path.join(tmpdir(), "trends-data-")),
       ask: async () => {
         if (++n === 2) throw new Error("Antigravity (agy) đã hết hạn mức");
         return "[]";
@@ -157,7 +203,7 @@ describe("TrendRadarService", () => {
 
   it("applies with --skip when no Gemini is configured, and shows the draft", async () => {
     const tool = fakeTool({ "runs.fixture.json": RUNS, "draft.fixture.json": DRAFT, "request.fixture.json": REQUEST });
-    const svc = new TrendRadarService({ dir: tool.dir, python: tool.python, model: "gemini-x", intervalHours: 0, dataDir: mkdtempSync(path.join(tmpdir(), "trends-data-")) });
+    const svc = new TrendRadarService({ dir: tool.dir, python: tool.python, model: "gemini-x", slots: [], dataDir: mkdtempSync(path.join(tmpdir(), "trends-data-")) });
     const { run } = await runOnce(svc);
     expect(run.ok).toBe(true);
     expect(tool.calls().some((c) => c.endsWith("apply --skip"))).toBe(true);
@@ -168,9 +214,10 @@ describe("TrendRadarService", () => {
 
   it("reports a run where every feed failed, refuses a second run while one is going, and keeps the clock", async () => {
     const tool = fakeTool({ "draft.fixture.json": DRAFT }, { collectExit: 3 });
-    const svc = new TrendRadarService({ dir: tool.dir, python: tool.python, model: "gemini-x", intervalHours: 6, dataDir: mkdtempSync(path.join(tmpdir(), "trends-data-")), now: () => Date.parse("2026-12-04T00:30:00Z") });
+    const svc = new TrendRadarService({ dir: tool.dir, python: tool.python, model: "gemini-x", slots: [540, 1260], dataDir: mkdtempSync(path.join(tmpdir(), "trends-data-")), now: () => Date.parse("2026-12-04T00:30:00Z") });
     await svc.init();
-    expect(svc.snapshot().nextRunAt).toBe("2026-12-04T05:00:00.000Z");
+    expect(svc.snapshot().nextRunAt).toBe("2026-12-04T00:32:00.000Z"); // opened after the 21:00 slot: catches it up after the 2-minute grace
+    expect(svc.snapshot().slots).toEqual(["09:00", "21:00"]);
     const done = new Promise<TrendRun>((resolve) => svc.once("finished", resolve));
     svc.startRun("manual");
     expect(() => svc.startRun("manual")).toThrow(/Đang thu tin/);
@@ -179,6 +226,38 @@ describe("TrendRadarService", () => {
     expect(run.error).toMatch(/Mọi nguồn đều lỗi/);
     expect(tool.calls().some((c) => c.includes(" cluster"))).toBe(false);
     svc.close();
+  });
+});
+
+describe("TrendRadarService timer", () => {
+  it("catches up a missed slot after the boot grace, once, and a restart in the afternoon starts nothing", async () => {
+    const tool = fakeTool({ "runs.fixture.json": RUNS, "draft.fixture.json": DRAFT, "final.fixture.json": FINAL });
+    const data = mkdtempSync(path.join(tmpdir(), "trends-data-"));
+    let t = vn("08:30");
+    const make = () => new TrendRadarService({ dir: tool.dir, python: tool.python, model: "gemini-x", slots: SLOTS, dataDir: data, now: () => t });
+
+    const svc = make();
+    await svc.init();
+    t = vn("08:31");
+    svc.tick();
+    expect(svc.snapshot().current).toBeNull(); // still inside the grace
+    t = vn("08:32");
+    const done = new Promise<TrendRun>((resolve) => svc.once("finished", resolve));
+    svc.tick();
+    expect(svc.snapshot().current).toMatchObject({ trigger: "timer" });
+    expect((await done).ok).toBe(true);
+    svc.tick();
+    expect(svc.snapshot().current).toBeNull(); // covered now
+    svc.close();
+
+    t = vn("14:00"); // closed and opened again
+    const again = make();
+    await again.init();
+    t = vn("14:05");
+    again.tick();
+    expect(again.snapshot().current).toBeNull();
+    expect(again.snapshot().nextRunAt).toBe(new Date(vn("21:00")).toISOString());
+    again.close();
   });
 });
 
@@ -197,28 +276,28 @@ describe("buildReport", () => {
     classify: { batches: 3, answered: 3 },
     ...over,
   });
-  // 2026-12-06 11:00 UTC = 18:00 Vietnam: the 00:00, 06:00, 12:00 and 18:00 slots have all come.
+  // 2026-12-06 11:05 UTC = 18:05 Vietnam: only the 09:00 slot has come.
   const now = Date.parse("2026-12-06T11:05:00Z");
 
   it("counts runs, agy batches, source failures and missed timer slots per Vietnam day", () => {
     const runs = [
-      run("2026-12-05T17:00:30Z"), // 00:00 on the 6th, Vietnam
-      run("2026-12-05T23:00:30Z", { classifiedTopics: 80, feedsOk: 24, classify: { batches: 3, answered: 2 } }), // 06:00
-      run("2026-12-06T05:00:30Z", { ok: false, error: "Mọi nguồn đều lỗi", topics: undefined }), // 12:00 — failed
+      run("2026-12-06T08:00:00Z", { ok: false, error: "Mọi nguồn đều lỗi", topics: undefined }), // 15:00, failed (newest first)
+      run("2026-12-06T02:00:30Z", { classifiedTopics: 80, feedsOk: 24, classify: { batches: 3, answered: 2 } }), // 09:00
+      run("2026-12-05T14:00:30Z"), // 21:00 on the 5th
     ];
-    const rep = buildReport(runs, now, { intervalHours: 6, days: 3, failingFeeds: ["znews-xa-hoi"] });
-    expect(rep.days).toHaveLength(1); // days before the first recorded run are dropped
-    expect(rep.days[0]).toMatchObject({
-      date: "2026-12-06",
-      runs: 3,
+    const rep = buildReport(runs, now, { slots: SLOTS, days: 3, failingFeeds: ["znews-xa-hoi"] });
+    expect(rep.slots).toEqual(["09:00", "21:00"]);
+    expect(rep.days.map((d) => d.date)).toEqual(["2026-12-05", "2026-12-06"]);
+    expect(rep.days[1]).toMatchObject({
+      runs: 2,
       failedRuns: 1,
-      expected: 4,
-      missed: 1, // the 18:00 slot has not run yet
+      expected: 1,
+      missed: 0,
       topics: 200,
       classifiedShare: 0.4,
-      agyAsked: 9,
-      agyAnswered: 8,
-      feedChecks: 52,
+      agyAsked: 6,
+      agyAnswered: 5,
+      feedChecks: 26,
       feedFailures: 2,
     });
     expect(rep.warnings.join("\n")).toMatch(/Lượt thu gần nhất lỗi/);
@@ -226,18 +305,27 @@ describe("buildReport", () => {
     expect(rep.warnings.join("\n")).toMatch(/Mới 40% chủ đề/);
   });
 
+  it("counts a slot with no good run as missed", () => {
+    const late = Date.parse("2026-12-06T14:40:00Z"); // 21:40: both slots have come
+    const rep = buildReport([run("2026-12-06T02:00:30Z"), run("2026-12-05T14:00:30Z")], late, { slots: SLOTS, days: 1 });
+    expect(rep.days[0]).toMatchObject({ expected: 2, missed: 1 });
+    expect(rep.warnings.join("\n")).toMatch(/Lỡ 1 mốc/);
+  });
+
   it("does not call slots before the first timer run missed, and flags a silent dashboard", () => {
     const manual = run("2026-12-06T03:00:00Z", { trigger: "manual" });
-    const first = buildReport([manual], now, { intervalHours: 6 });
+    const first = buildReport([manual], now, { slots: SLOTS });
     expect(first.days[0].expected).toBeNull(); // the timer has never fired: nothing to miss
 
-    const late = Date.parse("2026-12-06T23:00:00Z");
-    const stale = buildReport([run("2026-12-06T03:00:00Z")], late, { intervalHours: 6 });
-    expect(stale.warnings.join("\n")).toMatch(/Đã hơn 12 giờ chưa có lượt thu nào/);
+    const overnight = Date.parse("2026-12-06T23:00:00Z"); // 06:00 next day, 20 hours on: the app was simply closed overnight
+    expect(buildReport([run("2026-12-06T03:00:00Z")], overnight, { slots: SLOTS }).warnings.join("\n")).not.toMatch(/Đã hơn/);
+    const days = Date.parse("2026-12-07T04:00:00Z"); // 25 hours on
+    const stale = buildReport([run("2026-12-06T03:00:00Z")], days, { slots: SLOTS });
+    expect(stale.warnings.join("\n")).toMatch(/Đã hơn 24 giờ chưa có lượt thu nào/);
   });
 
   it("prints one line per day and the warnings", () => {
-    const text = formatReport(buildReport([run("2026-12-06T05:00:30Z", { classifiedTopics: 180 })], now, { intervalHours: 6, failingFeeds: ["a"] }));
+    const text = formatReport(buildReport([run("2026-12-06T05:00:30Z", { classifiedTopics: 180 })], now, { slots: SLOTS, failingFeeds: ["a"] }));
     expect(text).toContain("06/12 · 1 lượt");
     expect(text).toContain("200 chủ đề (20 mới)");
     expect(text).toContain("phân loại 90%");
@@ -247,18 +335,18 @@ describe("buildReport", () => {
 });
 
 describe("daily report", () => {
-  it("is emitted at 23:30 Vietnam time while the timer is on, with the text Telegram gets", async () => {
+  it("is emitted 30 minutes after the last slot (21:30) while the timer is on, with the text Telegram gets", async () => {
     vi.useFakeTimers();
     try {
       vi.setSystemTime(Date.parse("2026-12-06T10:00:00Z")); // 17:00 Vietnam
       const tool = fakeTool({ "draft.fixture.json": DRAFT });
-      const svc = new TrendRadarService({ dir: tool.dir, python: tool.python, model: "gemini-x", intervalHours: 6, dataDir: mkdtempSync(path.join(tmpdir(), "trends-data-")) });
+      const svc = new TrendRadarService({ dir: tool.dir, python: tool.python, model: "gemini-x", slots: [540, 1260], dataDir: mkdtempSync(path.join(tmpdir(), "trends-data-")) });
       const got: string[] = [];
       svc.on("report", (_report, body: string) => got.push(body));
       await svc.init();
-      await vi.advanceTimersByTimeAsync(6 * 3_600_000); // 23:00 — not yet
+      await vi.advanceTimersByTimeAsync(3.5 * 3_600_000); // 20:30 — not yet
       expect(got).toHaveLength(0);
-      await vi.advanceTimersByTimeAsync(31 * 60_000); // 23:31
+      await vi.advanceTimersByTimeAsync(61 * 60_000); // 21:31
       expect(got).toHaveLength(1);
       expect(got[0]).toContain("06/12");
       svc.close();

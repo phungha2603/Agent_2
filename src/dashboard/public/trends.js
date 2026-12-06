@@ -79,7 +79,7 @@ function renderStatus() {
   $("#tr-status").innerHTML = `
     ${run ? `<span class="qstate q-running">Đang thu</span><span class="tr-stat">${esc(STEPS[run.step] ?? "đang khởi động")}${run.classify ? ` <b>${run.classify.answered}/${run.classify.batches}</b> lô` : ""}</span>` : ""}
     <span class="tr-stat">Dữ liệu lúc <b>${esc(when(d.generatedAt))}</b></span>
-    <span class="tr-stat">${d.intervalHours > 0 ? `Lần thu tới <b>${esc(when(d.nextRunAt))}</b> · ${d.intervalHours} giờ một lần` : "Hẹn giờ đang tắt"}</span>
+    <span class="tr-stat">${d.slots.length ? `Lần thu tới <b>${esc(when(d.nextRunAt))}</b> · mốc ${esc(d.slots.join(", "))}` : "Hẹn giờ đang tắt"}</span>
     <span class="tr-stat">Phân loại: <code>${esc(d.model)}</code>${d.gemini ? "" : " (chưa cấu hình)"}</span>
     <button class="btn btn-primary" data-action="tr-run"${run ? " disabled" : ""}>${ico("refresh")}Thu ngay</button>`;
   const notes = [];
@@ -135,6 +135,14 @@ function renderList() {
     .join("");
 }
 
+function reportTime(slots) {
+  const last = slots[slots.length - 1];
+  if (!last) return "—";
+  const [h, m] = last.split(":").map(Number);
+  const t = Math.min(h * 60 + m + 30, 1439);
+  return `${String(Math.floor(t / 60)).padStart(2, "0")}:${String(t % 60).padStart(2, "0")}`;
+}
+
 function renderReport() {
   const r = state.data.report;
   const warns = r?.warnings ?? [];
@@ -154,7 +162,7 @@ function renderReport() {
   $("#tr-report").innerHTML =
     warns.map((w) => `<div class="feedback-box is-error">${ico("alert")}${esc(w)}</div>`).join("") +
     `<table class="seo-table"><thead><tr><th>Ngày</th><th>Lượt thu</th><th>Mốc lỡ</th><th>Chủ đề</th><th>Đã phân loại</th><th>Lô Gemini (agy)</th><th>Nguồn lỗi</th></tr></thead><tbody>${rows.join("")}</tbody></table>
-     <p class="muted small">Tin tóm tắt này cũng gửi Telegram lúc 23:30 mỗi ngày khi hẹn giờ đang bật. Chạy <code>npm run trends:report</code> để xem trong terminal.</p>`;
+     <p class="muted small">Tin tóm tắt này cũng gửi Telegram 30 phút sau mốc cuối ngày (${esc(reportTime(r.slots))}) khi hẹn giờ đang bật và dashboard đang mở. Chạy <code>npm run trends:report</code> để xem trong terminal.</p>`;
 }
 
 function renderFeeds() {

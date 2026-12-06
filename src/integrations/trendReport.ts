@@ -1,4 +1,5 @@
 import type { TrendRun } from "./trendRadar.js";
+import { DAY_MS, dayStart, formatSlot, longestGapMs, slotTimes, VN_OFFSET_MS } from "./trendSlots.js";
 
 /**
  * Daily measurements of the Trend Radar tab, computed from the run history
@@ -6,17 +7,14 @@ import type { TrendRun } from "./trendRadar.js";
  * Telegram message and `npm run trends:report`. Days are Vietnam calendar days.
  */
 
-const VN_OFFSET_MS = 7 * 3_600_000;
-const DAY_MS = 86_400_000;
-
 export interface TrendReportDay {
   /** YYYY-MM-DD in Vietnam time. */
   date: string;
   runs: number;
   failedRuns: number;
-  /** Timer slots that should have run that day; null when the timer is off or the day is before the first recorded run. */
+  /** Timer slots that had come by then that day; null when the timer is off or the day is before the first timer run. */
   expected: number | null;
-  /** Timer slots with no timer run: the dashboard was off or the machine asleep. */
+  /** Slots with no good run to show for them: the dashboard stayed closed or the machine asleep. */
   missed: number;
   /** Topics the page showed after the day's last good run, and how many of them were new. */
   topics: number | null;
@@ -33,23 +31,17 @@ export interface TrendReportDay {
 
 export interface TrendReport {
   generatedAt: string;
-  intervalHours: number;
+  /** Timer times of day, e.g. ["09:00", "21:00"]; empty = timer off. */
+  slots: string[];
   days: TrendReportDay[];
   warnings: string[];
 }
 
 const vnDate = (ms: number) => new Date(ms + VN_OFFSET_MS).toISOString().slice(0, 10);
 
-/** How many timer slots a day has had by `untilMs` (the whole day when it is over). */
-function slotsByNow(dayStartMs: number, untilMs: number, intervalHours: number): number {
-  const stepMs = intervalHours * 3_600_000;
-  const span = Math.min(untilMs, dayStartMs + DAY_MS - 1) - dayStartMs;
-  return Math.floor(span / stepMs) + 1;
-}
-
-export function buildReport(runs: TrendRun[], nowMs: number, opts: { intervalHours: number; days?: number; failingFeeds?: string[] }): TrendReport {
+export function buildReport(runs: TrendRun[], nowMs: number, opts: { slots: number[]; days?: number; failingFeeds?: string[] }): TrendReport {
   const dayCount = Math.max(1, Math.min(opts.days ?? 7, 30));
-  const todayStart = Math.floor((nowMs + VN_OFFSET_MS) / DAY_MS) * DAY_MS - VN_OFFSET_MS;
+  const todayStart = dayStart(nowMs);
   const finished = runs.filter((r) => r.endedAt && Number.isFinite(Date.parse(r.startedAt)));
   const firstRunMs = finished.reduce((m, r) => Math.min(m, Date.parse(r.startedAt)), Infinity);
   const firstDate = Number.isFinite(firstRunMs) ? vnDate(firstRunMs) : "9999-12-31";
@@ -65,11 +57,12 @@ export function buildReport(runs: TrendRun[], nowMs: number, opts: { intervalHou
     const good = mine.filter((r) => r.ok);
     const lastGood = good[good.length - 1];
     let expected: number | null = null;
-    if (opts.intervalHours > 0 && date >= firstTimerDate) {
-      expected = slotsByNow(start, nowMs, opts.intervalHours);
-      if (date === firstTimerDate) expected -= Math.floor((firstTimerMs - start) / (opts.intervalHours * 3_600_000));
+    if (opts.slots.length && date >= firstTimerDate) {
+      const times = slotTimes(start, opts.slots).filter((t) => t <= nowMs);
+      // Slots before the one the first timer run answered are from when the timer was still off.
+      const first = date === firstTimerDate ? Math.max(0, times.filter((t) => t <= firstTimerMs).length - 1) : 0;
+      expected = times.length - first;
     }
-    const timerRuns = mine.filter((r) => r.trigger === "timer").length;
     const checks = good.reduce((n, r) => n + (r.feedsTotal ?? 0), 0);
     const okChecks = good.reduce((n, r) => n + (r.feedsOk ?? 0), 0);
     days.push({
@@ -77,7 +70,7 @@ export function buildReport(runs: TrendRun[], nowMs: number, opts: { intervalHou
       runs: mine.length,
       failedRuns: mine.length - good.length,
       expected,
-      missed: expected === null ? 0 : Math.max(0, expected - timerRuns),
+      missed: expected === null ? 0 : Math.max(0, expected - good.length),
       topics: lastGood?.topics ?? null,
       newTopics: lastGood?.newTopics ?? null,
       classifiedShare: lastGood && lastGood.topics && lastGood.classifiedTopics !== undefined ? lastGood.classifiedTopics / lastGood.topics : null,
@@ -95,18 +88,19 @@ export function buildReport(runs: TrendRun[], nowMs: number, opts: { intervalHou
   const warnings: string[] = [];
   const latest = [...finished].sort((a, b) => b.startedAt.localeCompare(a.startedAt))[0];
   if (latest && latest.ok === false) warnings.push(`Lượt thu gần nhất lỗi: ${latest.error ?? "không rõ lý do"}`);
-  if (opts.intervalHours > 0 && latest && nowMs - Date.parse(latest.startedAt) > opts.intervalHours * 2 * 3_600_000) {
-    warnings.push(`Đã hơn ${opts.intervalHours * 2} giờ chưa có lượt thu nào: dashboard có đang chạy không?`);
+  const gapHours = (longestGapMs(opts.slots) * 2) / 3_600_000;
+  if (opts.slots.length && latest && nowMs - Date.parse(latest.startedAt) > gapHours * 3_600_000) {
+    warnings.push(`Đã hơn ${gapHours} giờ chưa có lượt thu nào: dashboard có đang chạy không?`);
   }
   const missed = days.reduce((n, d) => n + d.missed, 0);
-  if (missed) warnings.push(`Lỡ ${missed} mốc hẹn giờ trong ${days.length} ngày (dashboard tắt hoặc máy ngủ).`);
+  if (missed) warnings.push(`Lỡ ${missed} mốc hẹn giờ trong ${days.length} ngày (dashboard không mở hoặc máy ngủ).`);
   const lastShare = [...days].reverse().find((d) => d.classifiedShare !== null)?.classifiedShare;
   if (lastShare !== null && lastShare !== undefined && lastShare < 0.5) {
     warnings.push(`Mới ${Math.round(lastShare * 100)}% chủ đề trên tab đã được Gemini phân loại; mỗi lượt chỉ phân loại tối đa 120 chủ đề, cân nhắc tăng classify.maxBatchesPerRun.`);
   }
   if (opts.failingFeeds?.length) warnings.push(`${opts.failingFeeds.length} nguồn đang lỗi: ${opts.failingFeeds.slice(0, 6).join(", ")}${opts.failingFeeds.length > 6 ? "…" : ""}`);
 
-  return { generatedAt: new Date(nowMs).toISOString(), intervalHours: opts.intervalHours, days, warnings };
+  return { generatedAt: new Date(nowMs).toISOString(), slots: opts.slots.map(formatSlot), days, warnings };
 }
 
 const pct = (n: number) => `${Math.round(n * 100)}%`;
