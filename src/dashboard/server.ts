@@ -9,7 +9,7 @@ import { pipeline } from "node:stream/promises";
 import { fileURLToPath } from "node:url";
 import express, { type NextFunction, type Request, type Response } from "express";
 import { Company, isUserError, UserError } from "../orchestrator/scheduler.js";
-import { buildAgents, buildPipelineConfig, buildProjectConfigSnapshot, buildSchedulerSettings, buildTrendRadarDeps, buildVideoDeps, companyModelMap } from "../config.js";
+import { buildAgents, buildFbPredictDeps, buildPipelineConfig, buildProjectConfigSnapshot, buildSchedulerSettings, buildTrendRadarDeps, buildVideoDeps, companyModelMap } from "../config.js";
 import { createMacNotifier } from "./notify.js";
 import { batchPhone, createTelegramNotifier } from "./telegram.js";
 import { createGithubOps } from "../verify/gitProject.js";
@@ -17,6 +17,7 @@ import { ContentSeoService } from "../integrations/contentSeo.js";
 import { VideoService } from "../integrations/video/service.js";
 import { TrendRadarService, type TrendRun, type TrendTopic } from "../integrations/trendRadar.js";
 import type { TrendReport } from "../integrations/trendReport.js";
+import { FbPredictService, type FbRun } from "../integrations/fbPredict.js";
 import { allowedHostnames, basicAuth, csrfGuard, hostGuard, isLoopback } from "./auth.js";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
@@ -78,6 +79,8 @@ const contentSeo = process.env.CONTENTSEO_DIR?.trim() ? new ContentSeoService(pr
 const video = new VideoService(buildVideoDeps(agents.muse));
 const trendDeps = buildTrendRadarDeps();
 const trends = trendDeps ? new TrendRadarService(trendDeps) : undefined;
+const fbDeps = buildFbPredictDeps();
+const fbPredict = fbDeps ? new FbPredictService(fbDeps) : undefined;
 
 function publicOrigins(): string[] {
   try {
@@ -101,6 +104,7 @@ app.get("/video", (_req, res) => res.sendFile(path.join(__dirname, "public", "vi
 app.get("/seo", (_req, res) => res.sendFile(path.join(__dirname, "public", "seo.html")));
 app.get("/flows", (_req, res) => res.sendFile(path.join(__dirname, "public", "flows.html")));
 app.get("/trends", (_req, res) => res.sendFile(path.join(__dirname, "public", "trends.html")));
+app.get("/fbpredict", (_req, res) => res.sendFile(path.join(__dirname, "public", "fbpredict.html")));
 app.get("/github", (_req, res) => res.sendFile(path.join(__dirname, "public", "github.html")));
 
 /** Express 4 doesn't catch rejected promises — without this, one bad request crashes the server. */
@@ -155,8 +159,8 @@ app.get("/api/artifacts/content", route(async (req, res) => {
 
 // ---- Server-Sent Events: one card at a time, instead of polling the whole grid ----
 /** Which page an event belongs to: each page subscribes to its own (`?topic=`), so Video is not flooded with the company's card updates. */
-type Topic = "company" | "video" | "seo" | "trends";
-const topicOf = (event: string): Topic => (event === "video" ? "video" : event === "contentseo" ? "seo" : event === "trends" ? "trends" : "company");
+type Topic = "company" | "video" | "seo" | "trends" | "fbpredict";
+const topicOf = (event: string): Topic => (event === "video" ? "video" : event === "contentseo" ? "seo" : event === "trends" ? "trends" : event === "fbpredict" ? "fbpredict" : "company");
 const clients = new Map<Response, Topic | null>();
 const MAX_SSE_CLIENTS = 50;
 /** A client that has not read this much is stalled (lost network, sleeping laptop): dropped instead of buffering for it. */
@@ -290,6 +294,10 @@ trends?.on("finished", (run: TrendRun, fresh: TrendTopic[]) => {
   notifier?.(`Xu hướng · ${fresh.length} chủ đề mới`, fresh[0].title);
   phone?.(`Xu hướng · ${fresh.length} chủ đề mới`, lines.join("\n"), "/trends");
 });
+fbPredict?.on("change", debounced(300, () => broadcast("fbpredict", fbPredict.snapshot()), "fbpredict"));
+fbPredict?.on("finished", (run: FbRun) => {
+  if (!run.ok && !run.userStopped) notifier?.("FbPredict · Lỗi", run.error ?? "");
+});
 trends?.on("report", (report: TrendReport, body: string) => {
   const title = `Xu hướng · Báo cáo ngày ${report.days[report.days.length - 1]?.date.slice(5).split("-").reverse().join("/") ?? ""}`;
   notifier?.(title, report.warnings[0] ?? "Không có cảnh báo");
@@ -310,7 +318,7 @@ app.get("/api/events", (req, res) => {
   });
   res.write("retry: 3000\n\n");
   const t = String(req.query.topic ?? "");
-  clients.set(res, t === "company" || t === "video" || t === "seo" || t === "trends" ? t : null);
+  clients.set(res, t === "company" || t === "video" || t === "seo" || t === "trends" || t === "fbpredict" ? t : null);
   const cleanup = () => {
     clearInterval(ping);
     clients.delete(res);
@@ -460,6 +468,19 @@ const needTrends = () => {
 app.post("/api/trends/run", route(async (_req, res) => ok(res, { run: needTrends().startRun("manual") })));
 app.post("/api/trends/stop", route(async (_req, res) => ok(res, needTrends().stopRun())));
 app.post("/api/trends/check", route(async (_req, res) => ok(res, { check: await needTrends().check() })));
+// ---------- "FbPredict" tab (the FootPredict Maxwell tool, a project of its own) ----------
+app.get("/api/fbpredict", (_req, res) => res.json(fbPredict ? fbPredict.snapshot() : null));
+const needFb = () => {
+  if (!fbPredict) throw new UserError("Chưa cấu hình FBPREDICT_DIR trong .env.");
+  return fbPredict;
+};
+app.post("/api/fbpredict/run", route(async (req, res) => ok(res, { run: needFb().startRun("manual", req.body?.kind === "backtest" ? "backtest" : "daily") })));
+app.post("/api/fbpredict/stop", route(async (_req, res) => ok(res, needFb().stopRun())));
+app.post("/api/fbpredict/check", route(async (_req, res) => ok(res, { check: await needFb().check() })));
+app.post("/api/fbpredict/quotes", route(async (req, res) =>
+  ok(res, { quote: await needFb().addQuote({ matchId: str(req.body?.matchId) ?? "", market: str(req.body?.market) ?? "", period: str(req.body?.period) ?? "", line: Number(req.body?.line), prices: req.body?.prices && typeof req.body.prices === "object" ? req.body.prices : {}, book: str(req.body?.book) }) }),
+));
+app.post("/api/fbpredict/quotes/void", route(async (req, res) => ok(res, await needFb().voidQuote(str(req.body?.id) ?? ""))));
 // ---------- Auto Content SEO tab (an existing project, run as-is) ----------
 app.get("/api/contentseo", (_req, res) => res.json(contentSeo ? contentSeo.snapshot() : null));
 const needContentSeo = () => {
@@ -475,7 +496,7 @@ app.post("/api/contentseo/check", route(async (_req, res) => ok(res, await needC
 // What waits for you on each page, for the counts on the page switcher.
 app.get("/api/nav-badges", route(async (_req, res) => {
   const t = await company.telemetry();
-  res.json({ company: t.waitingAll, video: video.waitingCount(), seo: 0, trends: trends ? trends.attentionCount() : 0 });
+  res.json({ company: t.waitingAll, video: video.waitingCount(), seo: 0, trends: trends ? trends.attentionCount() : 0, fbpredict: fbPredict ? fbPredict.attentionCount() : 0 });
 }));
 
 // ---------- Auto Video tab ----------
@@ -617,6 +638,7 @@ app.use((err: Error & { status?: number; type?: string }, _req: Request, res: Re
 await company.init();
 await contentSeo?.init();
 await trends?.init();
+await fbPredict?.init();
 await video.init();
 const server = app.listen(PORT, HOST, () => {
   console.log(`AI Company dashboard: http://${isLoopback(HOST) ? "localhost" : HOST}:${PORT}${AUTH_ENABLED ? " (login required)" : ""}`);
@@ -639,6 +661,7 @@ const shutdown = async () => {
   clients.clear();
   contentSeo?.close();
   trends?.close();
+  fbPredict?.close();
   // A close that hangs must not keep the process alive for ever; the work still running is lost either way.
   await Promise.race([Promise.allSettled([video.close(), company.close()]), new Promise((r) => setTimeout(r, 10_000))]);
   process.exit(0);
