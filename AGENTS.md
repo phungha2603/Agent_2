@@ -2,7 +2,7 @@
 
 Node 22 + TypeScript (ESM, chạy bằng `tsx`), Express + SSE, giao diện thuần JS (không framework). Trả lời và viết chữ giao diện bằng **tiếng Việt**; mã, tên biến, commit bằng **tiếng Anh**.
 
-Repo là một dashboard điều khiển ba thứ: (1) "công ty AI" gồm 16 vị trí chạy một pipeline viết phần mềm, (2) tab Auto Video làm video từ ý tưởng tới đăng bài, (3) tab Xu hướng thu tin nóng thành chủ đề có chấm điểm.
+Repo là một dashboard điều khiển bốn thứ: (1) "công ty AI" gồm 16 vị trí chạy một pipeline viết phần mềm, (2) tab Auto Video làm video từ ý tưởng tới đăng bài, (3) tab Xu hướng thu tin nóng thành chủ đề có chấm điểm, (4) tab FbPredict hiện xác suất và giá hợp lý của công cụ dự đoán bóng đá.
 
 ## Luồng công ty AI
 
@@ -29,6 +29,7 @@ src/
     contentSeo.ts      tab Auto Content SEO
     trendRadar.ts      tab Xu hướng (gọi công cụ Trend Radar nằm ngoài repo)
     trendReport.ts     số đo theo ngày của tab Xu hướng (khung "Số đo theo ngày", tin Telegram 21:30, `npm run trends:report`)
+    fbPredict.ts       tab FbPredict (gọi công cụ FootPredict Maxwell nằm ngoài repo)
     video/             tab Auto Video (service.ts là máy trạng thái; ~35 file theo chủ đề)
   scripts/        đăng nhập Muse / Gemini web / YouTube, thiết lập Telegram
 playbooks/        AG-01.md … AG-16.md, nhúng vào prompt theo vị trí
@@ -64,6 +65,7 @@ docs/             tài liệu chi tiết (xem bên dưới)
 | Auto Video: vẽ ảnh bằng iPhone, lỗi thiết bị (`DrawerUnavailable`) | `integrations/video/iphoneGemini.ts`, gọi từ `service.ts`; video dừng ở "Lỗi", bấm Chạy lại thì chỉ vẽ ảnh còn thiếu — [docs/auto-video.md](docs/auto-video.md), [docs/operations.md](docs/operations.md) |
 | Sơ đồ luồng ở trang /flows | [docs/flow-diagrams.md](docs/flow-diagrams.md) |
 | Tab Xu hướng (`/trends`): hẹn giờ, gọi công cụ, Gemini phân loại, Telegram | `integrations/trendRadar.ts`, `integrations/trendReport.ts` (số đo theo ngày), `dashboard/public/trends.html`/`trends.js`, `buildTrendRadarDeps` ở `config.ts`; luật về nguồn, chủ đề, điểm thuộc công cụ ở `TRENDRADAR_DIR` (`SPEC.md` của nó) — [docs/plan-trend-radar-workflow.md](docs/plan-trend-radar-workflow.md) |
+| Tab FbPredict (`/fbpredict`): hẹn giờ, gọi công cụ, sổ kèo nhập tay | `integrations/fbPredict.ts`, `dashboard/public/fbpredict.html`/`fbpredict.js`/`fbpredict.css`, `buildFbPredictDeps` ở `config.ts`; mọi luật về dữ liệu, mô hình, kết toán, JSON thuộc công cụ ở `FBPREDICT_DIR` (`SPEC.md` của nó) — [docs/plan-fbpredict.md](docs/plan-fbpredict.md), prompt các Goal ở [docs/plan-fbpredict-goals.md](docs/plan-fbpredict-goals.md) |
 | Trang /github (Nguồn GitHub): repo đang dùng, mục đích, tiến trình | `dashboard/public/github-sources.json` + `github.html`/`github.js`; thêm hoặc bỏ repo thì sửa cả file này lẫn [docs/external-repos.md](docs/external-repos.md) (`test/githubSources.test.ts` kiểm file mã và việc docs có nhắc repo) |
 
 ## Lệnh

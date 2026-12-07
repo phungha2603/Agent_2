@@ -15,6 +15,7 @@ import { createIphoneGeminiImages } from "./integrations/video/iphoneGemini.js";
 import { createSfxLibrary } from "./integrations/video/sfx.js";
 import { videoModelMap } from "./integrations/video/modelMap.js";
 import type { TrendRadarDeps } from "./integrations/trendRadar.js";
+import type { FbPredictDeps } from "./integrations/fbPredict.js";
 import { createGeminiImageGenerator } from "./agents/geminiImage.js";
 import { createClaudeAgent } from "./agents/claude.js";
 import { createClaudeCliAgent } from "./agents/claude-cli.js";
@@ -344,6 +345,23 @@ export function buildTrendRadarDeps(): TrendRadarDeps | undefined {
     youtubeApiKey: process.env.YOUTUBE_API_KEY?.trim() || undefined,
     ask: strong ? async (prompt, signal) => (await strong.ask(prompt, signal, undefined, { model })).text : undefined,
   };
+}
+
+/**
+ * The "FbPredict" tab: FBPREDICT_DIR is the FootPredict Maxwell tool's folder
+ * (a project of its own). One update a day by default; the tool's own `py`
+ * script picks its Python unless FBPREDICT_PYTHON names another.
+ */
+export function buildFbPredictDeps(): FbPredictDeps | undefined {
+  const dir = process.env.FBPREDICT_DIR?.trim();
+  if (!dir) return undefined;
+  let slots: number[];
+  try {
+    slots = parseSlots(process.env.FBPREDICT_SLOTS, "08:00");
+  } catch (err) {
+    throw new Error((err as Error).message.replace("TRENDRADAR_SLOTS", "FBPREDICT_SLOTS").replace("09:00,21:00", "08:00"));
+  }
+  return { dir, python: process.env.FBPREDICT_PYTHON?.trim() || undefined, slots };
 }
 
 export function buildVideoDeps(muse?: MuseAgent): VideoDeps {
