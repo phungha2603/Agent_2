@@ -350,7 +350,8 @@ export function buildTrendRadarDeps(): TrendRadarDeps | undefined {
 /**
  * The "FbPredict" tab: FBPREDICT_DIR is the FootPredict Maxwell tool's folder
  * (a project of its own). One update a day by default; the tool's own `py`
- * script picks its Python unless FBPREDICT_PYTHON names another.
+ * script picks its Python unless FBPREDICT_PYTHON names another. With
+ * API_FOOTBALL_KEY set, the daily run also calls the tool's `api-pull`.
  */
 export function buildFbPredictDeps(): FbPredictDeps | undefined {
   const dir = process.env.FBPREDICT_DIR?.trim();
@@ -361,7 +362,7 @@ export function buildFbPredictDeps(): FbPredictDeps | undefined {
   } catch (err) {
     throw new Error((err as Error).message.replace("TRENDRADAR_SLOTS", "FBPREDICT_SLOTS").replace("09:00,21:00", "08:00"));
   }
-  return { dir, python: process.env.FBPREDICT_PYTHON?.trim() || undefined, slots };
+  return { dir, python: process.env.FBPREDICT_PYTHON?.trim() || undefined, slots, apiPull: Boolean(process.env.API_FOOTBALL_KEY?.trim()) };
 }
 
 export function buildVideoDeps(muse?: MuseAgent): VideoDeps {

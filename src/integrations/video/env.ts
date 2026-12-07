@@ -20,6 +20,7 @@ const SECRET_EXACT = new Set([
   "ANTHROPIC_API_KEY",
   "MUSE_PROXY_USER",
   "MUSE_PROXY_PASS",
+  "API_FOOTBALL_KEY",
 ]);
 
 const SECRET_PATTERNS = [

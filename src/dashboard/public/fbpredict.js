@@ -6,7 +6,21 @@ const SIDES = { home: "Chủ", away: "Khách", over: "Tài", under: "Xỉu" };
 const SIDES_OF = { ah: ["home", "away"], ou_goals: ["over", "under"], ou_corners: ["over", "under"] };
 const EVIDENCE = { market: "Có kèo lịch sử để đối chứng", baseline: "Chỉ so được với baseline", derived: "Suy ra, chưa kiểm chứng" };
 const VERDICT = { better_than_baseline1: "Hơn Baseline 1", not_better_than_baseline1: "Chưa hơn Baseline 1", unverified: "Chưa kiểm chứng" };
-const STEPS = { update: "Tải dữ liệu", settle: "Kết toán kèo", predict: "Dự đoán", backtest: "Backtest" };
+const STEPS = { update: "Tải dữ liệu", api: "API-Football", settle: "Kết toán kèo", predict: "Dự đoán", backtest: "Backtest" };
+const ADVICE = { bet: "Nên đánh", consider: "Cân nhắc", skip: "Bỏ" };
+const REASON = {
+  no_edge: "giá này không đủ lợi thế",
+  lineup_against: "tin đội hình làm mất lợi thế",
+  new_team: "đội mới, mô hình ít dữ liệu",
+  stale_data: "dữ liệu của giải đã cũ",
+  degraded_cell: "ô này dùng tỷ lệ giả định",
+  ledger_negative: "sổ kèo của ô này đang lỗ rõ",
+  backtest_negative: "backtest của ô này lỗ rõ",
+  ledger_positive: "sổ kèo của ô này lãi có ý nghĩa thống kê",
+  backtest_positive: "backtest của ô này lãi có ý nghĩa thống kê",
+  unproven: "mô hình thấy lợi thế, nhưng ô này chưa chứng minh được là có lãi",
+};
+const BASIS = { lineups: "đội hình chính thức", injuries: "danh sách vắng mặt" };
 const QUOTE_STATUS = { open: "Đang mở", settled: "Đã kết toán", no_result: "Không có kết quả", void: "Đã huỷ" };
 const STATE = { win: "Thắng", halfWin: "Thắng nửa", push: "Hoà tiền", halfLoss: "Thua nửa", loss: "Thua" };
 const WARNING = { new_team: "Đội mới, ít trận", stale_data: "Dữ liệu cũ", no_kickoff_time: "Chưa có giờ đá", no_data: "Chưa có dữ liệu" };
@@ -27,6 +41,7 @@ const lineText = (line, side) => {
 };
 const dayText = (iso) => new Date(`${iso}T12:00:00Z`).toLocaleDateString("vi-VN", { weekday: "short", day: "2-digit", month: "2-digit" });
 const kickoff = (m) => (m.kickoffUtc ? new Date(m.kickoffUtc).toLocaleString("vi-VN", { weekday: "short", day: "2-digit", month: "2-digit", hour: "2-digit", minute: "2-digit" }) : dayText(m.date));
+const signed = (x, digits = 2) => (x == null ? "—" : `${x > 0 ? "+" : ""}${x.toFixed(digits)}`);
 const stamp = (iso) => (iso ? new Date(iso).toLocaleString("vi-VN", { day: "2-digit", month: "2-digit", hour: "2-digit", minute: "2-digit" }) : "—");
 /** Expected value of one unit at `odds`, from the tool's five settlement probabilities. */
 const expectedValue = (s, odds) => (s.win + s.halfWin / 2) * (odds - 1) - s.halfLoss / 2 - s.loss;
@@ -76,7 +91,7 @@ function renderStatus() {
   const through = d.predictions?.dataThrough ?? {};
   const stats = Object.entries(LEAGUES).map(([k, name]) => `<span class="fb-stat">${esc(name)} tới <b>${through[k] ? esc(dayText(through[k])) : "—"}</b></span>`).join("");
   const steps = run
-    ? `<ol class="fb-stepper">${(run.kind === "backtest" ? ["backtest"] : ["update", "settle", "predict"]).map((s) => `<li class="${s === run.step ? "is-active" : ""}">${ico(s === run.step ? "dot" : "circle")}${STEPS[s]}</li>`).join("")}</ol>`
+    ? `<ol class="fb-stepper">${(run.kind === "backtest" ? ["backtest"] : d.api ? ["update", "api", "settle", "predict"] : ["update", "settle", "predict"]).map((s) => `<li class="${s === run.step ? "is-active" : ""}">${ico(s === run.step ? "dot" : "circle")}${STEPS[s]}</li>`).join("")}</ol>`
     : `<span class="fb-stat">Dự đoán lúc <b>${stamp(d.predictions?.generatedAt)}</b></span><span class="fb-stat">Lượt kế tiếp <b>${d.nextRunAt ? stamp(d.nextRunAt) : d.ready ? "chỉ chạy tay" : "—"}</b></span>`;
   const off = d.ready ? "" : " disabled";
   $("#fb-status").innerHTML = `${stats}${steps}
@@ -94,7 +109,8 @@ function renderNotes() {
   const last = d.runs[0];
   if (last && last.ok === false && !last.userStopped) notes.push(`${ico("alert")}<span class="fb-bad">Lượt chạy gần nhất lỗi:</span> ${esc(last.error ?? "")}`);
   if (last?.failedFiles?.length) notes.push(`${ico("alert")}Nguồn không trả ${last.failedFiles.length} file (${last.failedFiles.slice(0, 4).map(esc).join(", ")}); dự đoán dùng dữ liệu đã có.`);
-  notes.push(`${ico("scale")}Trên 7 mùa 2019/20–2025/26, mô hình <b>chưa tốt hơn kèo thị trường</b> ở ô nào có kèo để so (bảng bên dưới). Số ở đây là xác suất và giá hợp lý để tham khảo, không phải lời khuyên đặt cược.`);
+  if (last?.api?.error) notes.push(`${ico("alert")}Bước API-Football lỗi (${esc(last.api.error)}); dự đoán dùng dữ liệu đã có.`);
+  notes.push(`${ico("scale")}Trên 7 mùa 2019/20–2025/26, mô hình <b>chưa tốt hơn kèo thị trường</b> ở ô nào có kèo để so (bảng bên dưới). Ô đề xuất của từng kèo chỉ ghi "Nên đánh" khi sổ kèo hoặc backtest của ô đó lãi có ý nghĩa thống kê; "Cân nhắc" nghĩa là mô hình thấy lợi thế nhưng chưa có bằng chứng lãi.`);
   $("#fb-notes").innerHTML = notes.map((n) => `<p class="fb-note">${n.replace("</svg>", "</svg><span>")}</span></p>`).join("");
 }
 
@@ -107,6 +123,37 @@ function renderFilters() {
 const cellKey = (m, market, period) => `${m.id}|${market}|${period}`;
 const quotesOf = (m, market, period) => state.data.ledger.quotes.filter((q) => q.matchId === m.id && q.market === market && q.period === period && q.status !== "void");
 
+/** The price the advice of a cell is shown for: the newest bookmaker quote, else the market average of the source. */
+function pricedOf(c) {
+  const quote = [...(c.quotes ?? [])].sort((x, y) => (x.takenAt < y.takenAt ? 1 : -1))[0];
+  if (quote) return { block: quote, from: quote.book };
+  return c.market ? { block: c.market, from: "giá trung bình thị trường" } : null;
+}
+
+function adviceHtml(block, market, from) {
+  const a = block?.advice;
+  if (!a) return "";
+  const side = a.side ? ` ${SIDES[a.side]} ${esc(lineText(block.line, a.side))} @${price(block.prices[a.side])}` : "";
+  const why = a.reasons.map((r) => REASON[r] ?? r).join("; ");
+  return `<span class="fb-advice fb-advice-${a.verdict}"><b>${ADVICE[a.verdict]}${side}</b><span class="fb-num">EV ${signedPct(a.ev)}</span><span class="fb-advice-why">${esc(why)}${from ? ` · ${esc(from)}` : ""}</span></span>`;
+}
+
+/** Where the team news moves the cell: fair prices at the cell's balanced line, and that line itself. */
+function shiftHtml(c, market) {
+  const l = c.lineup;
+  if (!l) return "";
+  const main = c.lines.find((x) => x.line === c.mainLine);
+  const moved = l.sides
+    .map((s) => {
+      const before = main?.sides.find((x) => x.side === s.side)?.fair;
+      return `${SIDES[s.side]} ${esc(lineText(c.mainLine, s.side))} ${price(before)}→<b>${price(s.fair)}</b>`;
+    })
+    .join(" · ");
+  const line = l.mainLine != null && l.mainLine !== c.mainLine ? ` · mốc cân bằng ${esc(lineText(c.mainLine, SIDES_OF[market][0]))}→<b>${esc(lineText(l.mainLine, SIDES_OF[market][0]))}</b>` : "";
+  const still = l.sides.every((s) => !s.fairShift) && !line;
+  return `<span class="fb-shift fb-num">Đội hình: ${still ? "không đổi giá" : `${moved}${line}`}</span>`;
+}
+
 function cellHtml(m, market, period) {
   const c = m.markets[market][period];
   const key = cellKey(m, market, period);
@@ -114,6 +161,7 @@ function cellHtml(m, market, period) {
   const line = c.market?.line ?? c.mainLine;
   const row = c.lines.find((l) => l.line === line);
   const quotes = quotesOf(m, market, period).length;
+  const priced = pricedOf(c);
   const sides = SIDES_OF[market]
     .map((side) => {
       const s = (c.market?.sides ?? []).find((x) => x.side === side) ?? row?.sides.find((x) => x.side === side);
@@ -124,6 +172,8 @@ function cellHtml(m, market, period) {
   return `<td class="fb-cell${state.open === key ? " is-open" : ""}">
     <button class="fb-cell-btn" data-action="fb-open" data-key="${esc(key)}" aria-expanded="${state.open === key}">
       ${sides}
+      ${shiftHtml(c, market)}
+      ${priced ? adviceHtml(priced.block, market, priced.from) : ""}
       <span class="fb-tags"><span class="fb-tag fb-ev-${c.evidence}" title="${EVIDENCE[c.evidence]}">${EVIDENCE[c.evidence]}</span>${quotes ? `<span class="fb-tag fb-has-quote">${quotes} kèo đã nhập</span>` : ""}</span>
     </button></td>`;
 }
@@ -141,13 +191,25 @@ function detailHtml(m, market, period) {
     .join("");
   const quotes = quotesOf(m, market, period)
     .map((q) => {
-      const sides = (q.evaluation?.sides ?? []).map((s) => `${SIDES[s.side]} ${price(q.prices[s.side])} → EV <b class="${s.ev > 0 ? "fb-good" : ""}">${signedPct(s.ev)}</b>`).join(" · ");
-      return `<li>${esc(q.book)} · mốc ${esc(lineText(q.line, a))} · ${sides || "chưa đánh giá"} <span class="fb-dim">(${stamp(q.takenAt)}${q.evaluation?.late ? ", nhập muộn" : ""})</span></li>`;
+      const now = (c.quotes ?? []).find((x) => x.id === q.id);
+      const sides = (q.evaluation?.sides ?? [])
+        .map((s) => {
+          const after = now?.sides.find((x) => x.side === s.side)?.evLineup;
+          return `${SIDES[s.side]} ${price(q.prices[s.side])} → EV <b class="${s.ev > 0 ? "fb-good" : ""}">${signedPct(s.ev)}</b>${after == null ? "" : ` <span class="fb-dim">(sau tin đội hình ${signedPct(after)})</span>`}`;
+        })
+        .join(" · ");
+      return `<li>${esc(q.book)} · mốc ${esc(lineText(q.line, a))} · ${sides || "chưa đánh giá"} <span class="fb-dim">(${stamp(q.takenAt)}${q.evaluation?.late ? ", nhập muộn" : ""})</span>${now ? adviceHtml(now, market, "") : ""}</li>`;
     })
     .join("");
+  const news = m.lineups;
+  const shift = c.lineup && news
+    ? `<p class="fb-detail-title fb-num">Sau tin đội hình (${BASIS[news.basis]}, lấy lúc ${stamp(news.fetchedAt)}): kỳ vọng ${dec(c.expected, 2)} → <b>${dec(c.lineup.expected, 2)}</b> (${signed(c.lineup.shift)})${c.lineup.mainLine != null && c.lineup.mainLine !== c.mainLine ? ` · mốc cân bằng ${esc(lineText(c.mainLine, a))} → <b>${esc(lineText(c.lineup.mainLine, a))}</b>` : ""}. Bảng bên dưới và giá hợp lý của ô chưa tính phần này.</p>`
+    : "";
   const key = cellKey(m, market, period);
   return `<tr class="fb-detail-row"><td colspan="3"><div class="fb-detail">
     <p class="fb-detail-title"><b>${MARKETS[market]} · ${PERIODS[period]}</b> — kỳ vọng ${market === "ah" ? "hiệu số" : "tổng"} <span class="fb-num">${dec(c.expected, 2)}</span>${c.reason === "no_half_time_corner_labels" ? ` · <span class="fb-bad">góc Hiệp 1 lấy bằng 45% góc cả trận, chưa có nhãn thật để kiểm</span>` : ""}</p>
+    ${shift}
+    ${c.market?.advice ? `<p class="fb-detail-title">Theo giá trung bình thị trường (mốc ${esc(lineText(c.market.line, a))}): ${adviceHtml(c.market, market, "")}</p>` : ""}
     <div class="fb-scroll"><table class="fb-table"><thead><tr><th class="num">Mốc (${SIDES[a]})</th><th class="num">Thắng</th><th class="num">Thắng nửa</th><th class="num">Hoà tiền</th><th class="num">Thua nửa</th><th class="num">Thua</th><th class="num">Giá hợp lý ${SIDES[a]}</th><th class="num">Giá hợp lý ${SIDES[b]}</th></tr></thead><tbody>${rows}</tbody></table></div>
     ${quotes ? `<ul class="fb-quotes">${quotes}</ul>` : ""}
     <form class="fb-form" data-key="${esc(key)}">
@@ -175,11 +237,16 @@ function renderList() {
         const [code, who] = w.split(":");
         return `<span class="fb-tag fb-warn">${esc(WARNING[code] ?? code)}${who && code === "new_team" ? `: ${esc(who)}` : ""}</span>`;
       });
+      const absent = (team, t) => (t.missing.length ? `${esc(team)}: ${t.missing.slice(0, 4).map((p) => `${esc(p.name)} (${pct(p.share, 0)})`).join(", ")}` : "");
+      const news = m.lineups
+        ? `<p class="fb-news">${ico("info")}<span>Tin ${BASIS[m.lineups.basis]} lúc ${stamp(m.lineups.fetchedAt)}. ${[absent(m.home, m.lineups.home), absent(m.away, m.lineups.away)].filter(Boolean).join(" · ") || "Không cầu thủ thường đá nào vắng."} <span class="fb-dim">(% = phần số phút đã đá trong 10 trận gần nhất)</span></span></p>`
+        : "";
       const rows = Object.keys(MARKETS)
         .map((market) => `<tr><th scope="row">${MARKETS[market]}</th>${cellHtml(m, market, "ht")}${cellHtml(m, market, "ft")}</tr>${openMarket === market ? detailHtml(m, market, openPeriod) : ""}`)
         .join("");
       return `<li class="fb-match">
         <div class="fb-match-head"><h2 class="fb-title">${esc(m.home)} – ${esc(m.away)}</h2><span class="fb-dim">${esc(LEAGUES[m.league] ?? m.league)} · ${esc(kickoff(m))}</span>${warnings.join("")}</div>
+        ${news}
         <div class="fb-scroll"><table class="fb-grid"><thead><tr><th class="fb-grid-label"></th><th>Hiệp 1</th><th>Cả trận</th></tr></thead><tbody>${rows}</tbody></table></div>
       </li>`;
     })

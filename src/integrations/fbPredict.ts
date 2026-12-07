@@ -33,6 +33,15 @@ export interface FbSide {
   fair: number | null;
   /** Only where a price is known. */
   ev?: number;
+  /** The same expected value once the team news is counted; only where the tool has such news. */
+  evLineup?: number;
+}
+/** The tool's verdict on one price: bet, consider or skip, and the reasons it gives. */
+export interface FbAdvice {
+  verdict: "bet" | "consider" | "skip";
+  side: string | null;
+  ev: number | null;
+  reasons: string[];
 }
 export interface FbPrice {
   line: number;
@@ -40,6 +49,27 @@ export interface FbPrice {
   margin: number | null;
   sides: FbSide[];
   pick: string | null;
+  advice?: FbAdvice;
+}
+/** An open bookmaker quote of the ledger, priced again in this prediction. */
+export interface FbCellQuote extends FbPrice {
+  id: string;
+  book: string;
+  takenAt: string;
+}
+/** Where the cell moves once the team news is counted; the cell's own numbers do not include it. */
+export interface FbLineupShift {
+  expected: number;
+  shift: number;
+  mainLine: number | null;
+  sides: { side: string; fair: number | null; fairShift: number | null }[];
+}
+export interface FbTeamNews {
+  matches: number;
+  lineup: number | null;
+  absence: number | null;
+  signal: number;
+  missing: { name: string; share: number }[];
 }
 export interface FbCell {
   status: "ok" | "degraded" | "unavailable";
@@ -48,6 +78,8 @@ export interface FbCell {
   mainLine: number | null;
   lines: { line: number; sides: FbSide[] }[];
   market: FbPrice | null;
+  quotes: FbCellQuote[];
+  lineup?: FbLineupShift;
   reason?: string;
 }
 export interface FbMatch {
@@ -58,6 +90,8 @@ export interface FbMatch {
   home: string;
   away: string;
   warnings: string[];
+  /** `lineups`: the official starting elevens are in; `injuries`: only the list of absent players. */
+  lineups?: { basis: "lineups" | "injuries"; fetchedAt: string; home: FbTeamNews; away: FbTeamNews };
   markets: Record<FbMarket, Record<FbPeriod, FbCell>>;
 }
 export interface FbBacktestCell {
@@ -108,11 +142,11 @@ export interface FbLedgerRow {
   logLoss: { n: number; model: number; market: number } | null;
 }
 
-export type FbStep = "update" | "settle" | "predict" | "backtest";
+export type FbStep = "update" | "api" | "settle" | "predict" | "backtest";
 export interface FbRun {
   id: string;
   trigger: "timer" | "manual";
-  /** `daily`: update → settle → predict (+ backtest when it is missing or old). `backtest`: the walk-forward alone. */
+  /** `daily`: update → api-pull (when a key is set) → settle → predict (+ backtest when it is missing or old). `backtest`: the walk-forward alone. */
   kind: "daily" | "backtest";
   startedAt: string;
   endedAt?: string;
@@ -123,6 +157,8 @@ export interface FbRun {
   matches?: number;
   /** Files the source did not give this time; the run went on with the files it already had. */
   failedFiles?: string[];
+  /** What the API-Football step did; `error` when it failed (the run then went on without it). */
+  api?: { requests: number; quotes: number; labels: number; failed: number; error?: string };
 }
 
 export interface FbPredictSnapshot {
@@ -132,6 +168,8 @@ export interface FbPredictSnapshot {
   /** True when what is shown is the sample files of the tool's contract, not a real run. */
   sample: boolean;
   slots: string[];
+  /** True when the daily run also pulls from API-Football (results the season files lack, bookmaker odds, team news). */
+  api: boolean;
   nextRunAt: string | null;
   check: { ok: boolean; problems: string[]; checkedAt: string } | null;
   current: FbRun | null;
@@ -147,6 +185,8 @@ export interface FbPredictDeps {
   python?: string;
   /** Minutes of the Vietnam day the timer runs at; empty = runs are started by hand only. */
   slots: number[];
+  /** True when API_FOOTBALL_KEY is set: the daily run then also calls the tool's `api-pull`. */
+  apiPull?: boolean;
   dataDir?: string;
   now?: () => number;
 }
@@ -163,7 +203,10 @@ export interface FbQuoteInput {
 const MAX_RUNS = 60;
 const TICK_MS = 60_000;
 const BACKTEST_MAX_AGE_MS = 7 * 86_400_000;
-const STEP_TIMEOUT_MS: Record<FbStep, number> = { update: 10 * 60_000, settle: 2 * 60_000, predict: 5 * 60_000, backtest: 15 * 60_000 };
+const STEP_TIMEOUT_MS: Record<FbStep, number> = { update: 10 * 60_000, api: 15 * 60_000, settle: 2 * 60_000, predict: 5 * 60_000, backtest: 15 * 60_000 };
+/** The only secret the tool is ever given, and only for its `api-pull` command. */
+const API_KEY_ENV = "API_FOOTBALL_KEY";
+const ADVICE_REASONS = new Set(["no_edge", "lineup_against", "new_team", "stale_data", "degraded_cell", "ledger_negative", "backtest_negative", "ledger_positive", "backtest_positive", "unproven"]);
 const MAX_MATCHES = 120;
 const MAX_QUOTES = 2000;
 const STATES = new Set(["win", "halfWin", "push", "halfLoss", "loss"]);
@@ -195,7 +238,8 @@ function sides(raw: unknown, market: FbMarket): FbSide[] {
     const p = ["win", "halfWin", "push", "halfLoss", "loss"].map((k) => num(s[k]));
     if (p.some((x) => x === null)) continue;
     const ev = num(s.ev);
-    out.push({ side: s.side as string, win: p[0]!, halfWin: p[1]!, push: p[2]!, halfLoss: p[3]!, loss: p[4]!, fair: num(s.fair), ...(ev === null ? {} : { ev }) });
+    const evLineup = num(s.evLineup);
+    out.push({ side: s.side as string, win: p[0]!, halfWin: p[1]!, push: p[2]!, halfLoss: p[3]!, loss: p[4]!, fair: num(s.fair), ...(ev === null ? {} : { ev }), ...(evLineup === null ? {} : { evLineup }) });
   }
   return out.slice(0, 2);
 }
@@ -210,26 +254,77 @@ function prices(raw: unknown, market: FbMarket): Record<string, number> {
   return out;
 }
 
+function advice(raw: unknown, market: FbMarket): FbAdvice | undefined {
+  const a = obj(raw);
+  const verdict = (["bet", "consider", "skip"] as const).find((v) => v === a?.verdict);
+  if (!a || !verdict) return undefined;
+  const reasons = (Array.isArray(a.reasons) ? a.reasons : []).filter((r): r is string => typeof r === "string" && ADVICE_REASONS.has(r)).slice(0, 8);
+  return { verdict, side: SIDES[market].includes(a.side as string) ? (a.side as string) : null, ev: num(a.ev), reasons };
+}
+
 function priceBlock(raw: unknown, market: FbMarket): FbPrice | null {
   const b = obj(raw);
   const line = num(b?.line);
   if (!b || line === null) return null;
   const pick = SIDES[market].includes(b.pick as string) ? (b.pick as string) : null;
-  return { line, prices: prices(b.prices, market), margin: num(b.margin), sides: sides(b.sides, market), pick };
+  const adv = advice(b.advice, market);
+  return { line, prices: prices(b.prices, market), margin: num(b.margin), sides: sides(b.sides, market), pick, ...(adv ? { advice: adv } : {}) };
+}
+
+function cellQuotes(raw: unknown, market: FbMarket): FbCellQuote[] {
+  const out: FbCellQuote[] = [];
+  for (const q of list(raw)) {
+    const block = priceBlock(q, market);
+    const id = text(q.id, 96);
+    if (block && ID_RE.test(id)) out.push({ ...block, id, book: text(q.book, 32), takenAt: text(q.takenAt, 20) });
+  }
+  return out.slice(0, 20);
+}
+
+function lineupShift(raw: unknown, market: FbMarket): FbLineupShift | undefined {
+  const l = obj(raw);
+  const expected = num(l?.expected);
+  const shift = num(l?.shift);
+  if (!l || expected === null || shift === null) return undefined;
+  const moved = list(l.sides)
+    .filter((s) => SIDES[market].includes(s.side as string))
+    .map((s) => ({ side: s.side as string, fair: num(s.fair), fairShift: num(s.fairShift) }))
+    .slice(0, 2);
+  return { expected, shift, mainLine: num(l.mainLine), sides: moved };
+}
+
+function teamNews(raw: unknown): FbTeamNews | null {
+  const t = obj(raw);
+  const signal = num(t?.signal);
+  if (!t || signal === null) return null;
+  const missing = list(t.missing)
+    .map((p) => ({ name: text(p.name, 40), share: num(p.share) ?? 0 }))
+    .filter((p) => p.name)
+    .slice(0, 12);
+  return { matches: num(t.matches) ?? 0, lineup: num(t.lineup), absence: num(t.absence), signal, missing };
+}
+
+function matchLineups(raw: unknown): FbMatch["lineups"] {
+  const l = obj(raw);
+  const basis = (["lineups", "injuries"] as const).find((b) => b === l?.basis);
+  const home = teamNews(l?.home);
+  const away = teamNews(l?.away);
+  return l && basis && home && away ? { basis, fetchedAt: text(l.fetchedAt, 20), home, away } : undefined;
 }
 
 function cell(raw: unknown, market: FbMarket, period: FbPeriod): FbCell {
   const c = obj(raw);
   const evidence = (["market", "baseline", "derived"] as const).find((e) => e === c?.evidence) ?? "derived";
   if (!c || (c.status !== "ok" && c.status !== "degraded")) {
-    return { status: "unavailable", evidence, expected: null, mainLine: null, lines: [], market: null, ...(text(c?.reason, 80) ? { reason: text(c?.reason, 80) } : {}) };
+    return { status: "unavailable", evidence, expected: null, mainLine: null, lines: [], market: null, quotes: [], ...(text(c?.reason, 80) ? { reason: text(c?.reason, 80) } : {}) };
   }
   const lines = list(c.lines)
     .map((l) => ({ line: num(l.line), sides: sides(l.sides, market) }))
     .filter((l): l is { line: number; sides: FbSide[] } => l.line !== null && l.sides.length === 2)
     .slice(0, 40);
   void period;
-  return { status: c.status, evidence, expected: num(c.expected), mainLine: num(c.mainLine), lines, market: priceBlock(c.market, market), ...(text(c.reason, 80) ? { reason: text(c.reason, 80) } : {}) };
+  const shift = lineupShift(c.lineup, market);
+  return { status: c.status, evidence, expected: num(c.expected), mainLine: num(c.mainLine), lines, market: priceBlock(c.market, market), quotes: cellQuotes(c.quotes, market), ...(shift ? { lineup: shift } : {}), ...(text(c.reason, 80) ? { reason: text(c.reason, 80) } : {}) };
 }
 
 /**
@@ -252,6 +347,7 @@ export function sanitizePredictions(raw: unknown): FbPredictSnapshot["prediction
     const markets = Object.fromEntries(
       FB_MARKETS.map((mk) => [mk, Object.fromEntries(FB_PERIODS.map((p) => [p, cell(obj(src[mk])?.[p], mk, p)]))]),
     ) as FbMatch["markets"];
+    const lineups = matchLineups(m.lineups);
     matches.push({
       id,
       league,
@@ -260,6 +356,7 @@ export function sanitizePredictions(raw: unknown): FbPredictSnapshot["prediction
       home,
       away,
       warnings: (Array.isArray(m.warnings) ? m.warnings : []).map((w) => text(w, 80)).filter(Boolean).slice(0, 8),
+      ...(lineups ? { lineups } : {}),
       markets,
     });
     if (matches.length >= MAX_MATCHES) break;
@@ -423,6 +520,11 @@ export class FbPredictService extends EventEmitter {
     return existsSync(path.join(this.deps.dir, "maxwell", "__main__.py"));
   }
 
+  /** The API-Football step runs when a key is set and the tool already has that part (its `apisync.py`). */
+  private apiReady(): boolean {
+    return this.deps.apiPull === true && existsSync(path.join(this.deps.dir, "maxwell", "apisync.py"));
+  }
+
   snapshot(): FbPredictSnapshot {
     const next = this.nextRunMs();
     return {
@@ -430,6 +532,7 @@ export class FbPredictService extends EventEmitter {
       ready: this.ready(),
       sample: this.sample,
       slots: this.deps.slots.map(formatSlot),
+      api: this.apiReady(),
       nextRunAt: next ? new Date(next).toISOString() : null,
       check: this.lastCheck,
       current: this.current,
@@ -611,10 +714,27 @@ export class FbPredictService extends EventEmitter {
     const updated = await step("update", ["update"]);
     const failed = list(updated.failed).map((f) => text(f.file, 40)).filter(Boolean).slice(0, 40);
     if (failed.length) run.failedFiles = failed;
+    if (this.apiReady()) await this.apiPull(run, signal);
     await step("settle", ["settle"]);
     await step("predict", ["predict"]);
     const age = this.backtest?.generatedAt && !this.sample ? this.now() - Date.parse(this.backtest.generatedAt) : Infinity;
     if (!(age < BACKTEST_MAX_AGE_MS)) await step("backtest", ["backtest"]);
+  }
+
+  /**
+   * API-Football only adds to what the season files give, so a failure here is
+   * noted on the run and the day's predictions go on. A tool whose command
+   * line does not know `api-pull` yet (`usage`) is not a failure.
+   */
+  private async apiPull(run: FbRun, signal: AbortSignal): Promise<void> {
+    run.step = "api";
+    this.emit("change");
+    const r = await this.exec(["api-pull"], STEP_TIMEOUT_MS.api, signal, [API_KEY_ENV]);
+    if (signal.aborted) throw new Error("Đã dừng.");
+    if (r.code === 4) throw new Error("Công cụ đang có một lượt chạy khác giữ khoá (data/.lock).");
+    const pulled = obj(r.json) ?? {};
+    if (r.code === 0) run.api = { requests: num(pulled.requests) ?? 0, quotes: num(obj(pulled.quotes)?.added) ?? 0, labels: num(pulled.labels) ?? 0, failed: list(pulled.failed).length };
+    else if (obj(pulled.error)?.code !== "usage") run.api = { requests: 0, quotes: 0, labels: 0, failed: 0, error: `mã ${r.code}${r.error ? `: ${r.error}` : ""}`.slice(0, 300) };
   }
 
   /** Reads what the tool last wrote; before the tool can run, the sample files of its contract. */
@@ -636,12 +756,12 @@ export class FbPredictService extends EventEmitter {
     this.ledger = sanitizeLedger(l);
   }
 
-  private exec(args: string[], timeoutMs: number, signal?: AbortSignal): Promise<{ code: number; json?: unknown; error?: string }> {
+  private exec(args: string[], timeoutMs: number, signal?: AbortSignal, keep: string[] = []): Promise<{ code: number; json?: unknown; error?: string }> {
     return new Promise((resolve) => {
       execFile(
         this.python,
         ["-m", "maxwell", ...args],
-        { cwd: this.deps.dir, timeout: timeoutMs, signal, maxBuffer: 4 * 1024 * 1024, env: childEnv({ PYTHONDONTWRITEBYTECODE: "1" }) },
+        { cwd: this.deps.dir, timeout: timeoutMs, signal, maxBuffer: 4 * 1024 * 1024, env: childEnv({ PYTHONDONTWRITEBYTECODE: "1" }, { keep }) },
         (err, stdout, stderr) => {
           const code = err ? (typeof (err as { code?: unknown }).code === "number" ? (err as { code: number }).code : 1) : 0;
           let json: unknown;
