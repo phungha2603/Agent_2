@@ -282,12 +282,12 @@ Không đặt cược, không nối tài khoản nhà cái, không cào trang nh
 | T1 (**xong**) | `FbPredictService`, API, SSE, `.env`, test với công cụ giả; trang `/fbpredict` vẽ từ JSON mẫu của công cụ | Claude Code | C0 xong (song song G1–G4) |
 | T2 | Nối công cụ thật, bật hẹn giờ; sơ đồ ở `/flows`; cập nhật tài liệu | Claude Code | G5 xong |
 | T3 | Chạy thật 2–3 vòng đấu, ghi số đo vào file này, chỉnh ngưỡng | Claude Code + mày | T2 xong |
-| C1 (**xong**, chưa commit ở repo công cụ) | Hợp đồng phần API-Football: `SPEC-API.md`, `config/ext.json`, `config/teams.json`, 84 phản hồi thật đã ghi, bảng mốc, file mẫu, bộ kiểm trong `tests/helpers.py`; prompt Goal 6–8 | Claude Code | mày chốt mục 12 |
-| G6 | Nguồn API: cấu hình, lớp gọi API có ngân sách request, 6 bộ đọc phản hồi, bộ nhớ đệm, `apisync.pull` (5 việc) | Công ty AI | C1 đã commit |
-| G7 | Kèo tự động vào sổ, `rates()` của hai mô hình bàn thắng, tín hiệu đội hình, đề xuất (4 việc) | Công ty AI | G6 được duyệt |
-| G8 | Lệnh `api-pull`, nối vào `predict`, test đầu-cuối, test bảo mật, README (4 việc) | Công ty AI | G7 được duyệt |
-| T4 (**xong**, chưa commit) | Tab: bước `api-pull` trong lượt hằng ngày, ô đề xuất, dòng dịch chuyển theo đội hình trong ô kèo | Claude Code | C1 xong (song song G6–G8) |
-| T5 | Nạp `data/api/` từ dữ liệu đã tải, chạy `api-pull` và `backtest` thật, khởi động lại dashboard | Claude Code | G8 xong |
+| C1 (**xong**) | Hợp đồng phần API-Football: `SPEC-API.md`, `config/ext.json`, `config/teams.json`, 84 phản hồi thật đã ghi, bảng mốc, file mẫu, bộ kiểm trong `tests/helpers.py`; prompt Goal 6–8 | Claude Code | mày chốt mục 12 |
+| G6 (**xong**) | Nguồn API: cấu hình, lớp gọi API có ngân sách request, 6 bộ đọc phản hồi, bộ nhớ đệm, `apisync.pull` (5 việc) | Công ty AI | C1 đã commit |
+| G7 (**xong**) | Kèo tự động vào sổ, `rates()` của hai mô hình bàn thắng, tín hiệu đội hình, đề xuất (4 việc) | Công ty AI | G6 được duyệt |
+| G8 (**xong**) | Lệnh `api-pull`, nối vào `predict`, test đầu-cuối, test bảo mật, README (4 việc) | Công ty AI | G7 được duyệt |
+| T4 (**xong**) | Tab: bước `api-pull` trong lượt hằng ngày, ô đề xuất, dòng dịch chuyển theo đội hình trong ô kèo | Claude Code | C1 xong (song song G6–G8) |
+| T5 (**xong** 2026-12-07: 34 request, 12 kèo 1xBet vào sổ; ô `ou_corners/ht` hơn Baseline 1 ở cả 3 giải) | Nạp `data/api/` từ dữ liệu đã tải, chạy `api-pull` và `backtest` thật, khởi động lại dashboard | Claude Code | G8 xong |
 | U1 | Tạo key API-Football miễn phí (nếu D4 chọn thử) | mày | trước C0 |
 | U2 | Duyệt kế hoạch và cổng duyệt của từng Goal trên trang Công ty AI | mày | theo từng Goal |
 
@@ -376,4 +376,6 @@ Hai điều phát hiện khi dựng hợp đồng: cờ `games.substitute` của
 
 Phía tab (T4): `FbPredictService` gọi `api-pull` khi `.env` có `API_FOOTBALL_KEY` và công cụ đã có `maxwell/apisync.py`; key chỉ truyền cho đúng lệnh đó (`childEnv` lọc nó khỏi mọi tiến trình con khác). `api-pull` lỗi thì lượt chạy vẫn đi tiếp và trang ghi một dòng báo. Trang hiện ô đề xuất và dòng "Đội hình: …" ngay trong ô kèo, danh sách cầu thủ vắng dưới tên trận.
 
-Chưa làm: gọi `api-pull` sát giờ đá để lấy đội hình chính thức (API có đội hình 20–40 phút trước giờ bóng lăn, lượt 08:00 chỉ có danh sách vắng); hiện kèo Pinnacle và so giá đóng cửa (CLV); đo lại phần đội hình bằng dữ liệu tự lưu.
+Lượt trước trận (2026-12-07): 25 phút trước mỗi giờ đá (`FBPREDICT_LINEUP_LEAD`), tab chạy `api-pull → predict` để lấy đội hình chính thức; giờ đá nào còn trận chưa có đội hình thì thử lại 10 phút trước giờ đá, rồi thôi. Các trận cùng giờ đá dùng chung một lượt. Chỉ chạy khi dashboard mở, nên trận đá sau 23 giờ (giờ Việt Nam) không có lượt này khi máy tắt.
+
+Chưa làm: hiện kèo Pinnacle và so giá đóng cửa (CLV); đo lại phần đội hình bằng dữ liệu tự lưu.

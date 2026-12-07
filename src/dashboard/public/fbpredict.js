@@ -91,8 +91,8 @@ function renderStatus() {
   const through = d.predictions?.dataThrough ?? {};
   const stats = Object.entries(LEAGUES).map(([k, name]) => `<span class="fb-stat">${esc(name)} tới <b>${through[k] ? esc(dayText(through[k])) : "—"}</b></span>`).join("");
   const steps = run
-    ? `<ol class="fb-stepper">${(run.kind === "backtest" ? ["backtest"] : d.api ? ["update", "api", "settle", "predict"] : ["update", "settle", "predict"]).map((s) => `<li class="${s === run.step ? "is-active" : ""}">${ico(s === run.step ? "dot" : "circle")}${STEPS[s]}</li>`).join("")}</ol>`
-    : `<span class="fb-stat">Dự đoán lúc <b>${stamp(d.predictions?.generatedAt)}</b></span><span class="fb-stat">Lượt kế tiếp <b>${d.nextRunAt ? stamp(d.nextRunAt) : d.ready ? "chỉ chạy tay" : "—"}</b></span>`;
+    ? `<ol class="fb-stepper">${(run.kind === "backtest" ? ["backtest"] : run.kind === "lineup" ? ["api", "predict"] : d.api ? ["update", "api", "settle", "predict"] : ["update", "settle", "predict"]).map((s) => `<li class="${s === run.step ? "is-active" : ""}">${ico(s === run.step ? "dot" : "circle")}${STEPS[s]}</li>`).join("")}</ol>`
+    : `<span class="fb-stat">Dự đoán lúc <b>${stamp(d.predictions?.generatedAt)}</b></span><span class="fb-stat">Lượt kế tiếp <b>${d.nextRunAt ? stamp(d.nextRunAt) : d.ready ? "chỉ chạy tay" : "—"}</b></span>${d.nextLineupAt ? `<span class="fb-stat">Lấy đội hình lúc <b>${stamp(d.nextLineupAt)}</b></span>` : ""}`;
   const off = d.ready ? "" : " disabled";
   $("#fb-status").innerHTML = `${stats}${steps}
     <div class="fb-actions-bar">
@@ -306,7 +306,7 @@ function renderRuns() {
   const runs = state.data.runs;
   $("#fb-runs").innerHTML = runs.length
     ? `<table class="fb-table"><thead><tr><th>Bắt đầu</th><th>Loại</th><th>Kết quả</th><th class="num">Thời gian</th><th class="num">Số trận</th></tr></thead><tbody>${runs
-        .map((r) => `<tr><td>${stamp(r.startedAt)}</td><td>${r.kind === "backtest" ? "Backtest" : "Cập nhật"} · ${r.trigger === "timer" ? "hẹn giờ" : "bấm tay"}</td><td>${r.ok ? "Xong" : `<span class="${r.userStopped ? "fb-dim" : "fb-bad"}">${esc(r.error ?? "")}</span>`}</td><td class="num">${r.endedAt ? fmtDur(new Date(r.endedAt) - new Date(r.startedAt)) : "—"}</td><td class="num">${r.matches ?? "—"}</td></tr>`)
+        .map((r) => `<tr><td>${stamp(r.startedAt)}</td><td>${r.kind === "backtest" ? "Backtest" : r.kind === "lineup" ? "Đội hình trước trận" : "Cập nhật"} · ${r.trigger === "timer" ? "hẹn giờ" : "bấm tay"}</td><td>${r.ok ? "Xong" : `<span class="${r.userStopped ? "fb-dim" : "fb-bad"}">${esc(r.error ?? "")}</span>`}</td><td class="num">${r.endedAt ? fmtDur(new Date(r.endedAt) - new Date(r.startedAt)) : "—"}</td><td class="num">${r.matches ?? "—"}</td></tr>`)
         .join("")}</tbody></table>`
     : `<p class="fb-dim">Chưa có lượt chạy nào.</p>`;
 }

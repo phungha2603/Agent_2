@@ -143,11 +143,13 @@ export interface FbLedgerRow {
 }
 
 export type FbStep = "update" | "api" | "settle" | "predict" | "backtest";
+/** When the official line-ups of a kickoff are fetched again if the first try did not find them. */
+export const LINEUP_RETRY_MIN = 10;
 export interface FbRun {
   id: string;
   trigger: "timer" | "manual";
-  /** `daily`: update → api-pull (when a key is set) → settle → predict (+ backtest when it is missing or old). `backtest`: the walk-forward alone. */
-  kind: "daily" | "backtest";
+  /** `daily`: update → api-pull (when a key is set) → settle → predict (+ backtest when it is missing or old). `backtest`: the walk-forward alone. `lineup`: api-pull → predict shortly before kickoff, for the official line-ups. */
+  kind: "daily" | "backtest" | "lineup";
   startedAt: string;
   endedAt?: string;
   step?: FbStep;
@@ -171,6 +173,8 @@ export interface FbPredictSnapshot {
   /** True when the daily run also pulls from API-Football (results the season files lack, bookmaker odds, team news). */
   api: boolean;
   nextRunAt: string | null;
+  /** When the next pre-kickoff run (official line-ups) is due; null when there is none or it is off. */
+  nextLineupAt: string | null;
   check: { ok: boolean; problems: string[]; checkedAt: string } | null;
   current: FbRun | null;
   runs: FbRun[];
@@ -187,6 +191,8 @@ export interface FbPredictDeps {
   slots: number[];
   /** True when API_FOOTBALL_KEY is set: the daily run then also calls the tool's `api-pull`. */
   apiPull?: boolean;
+  /** Minutes before each kickoff to fetch the official line-ups (api-pull → predict); unset = off. */
+  lineupLeadMin?: number;
   dataDir?: string;
   now?: () => number;
 }
@@ -480,6 +486,8 @@ export class FbPredictService extends EventEmitter {
   private abort: AbortController | null = null;
   private timer: NodeJS.Timeout | null = null;
   private bootMs = 0;
+  /** Pre-kickoff runs already started, by kickoff time: how many and when the last one began. */
+  private lineupTries = new Map<string, { n: number; at: number }>();
   /** One quote command at a time, and never beside a run: the tool holds a lock on its data folder. */
   private busy = false;
   private seq = 0;
@@ -527,6 +535,7 @@ export class FbPredictService extends EventEmitter {
 
   snapshot(): FbPredictSnapshot {
     const next = this.nextRunMs();
+    const lineup = this.lineupDue();
     return {
       dir: this.deps.dir,
       ready: this.ready(),
@@ -534,6 +543,7 @@ export class FbPredictService extends EventEmitter {
       slots: this.deps.slots.map(formatSlot),
       api: this.apiReady(),
       nextRunAt: next ? new Date(next).toISOString() : null,
+      nextLineupAt: lineup ? new Date(lineup.at).toISOString() : null,
       check: this.lastCheck,
       current: this.current,
       runs: this.runs.slice(0, 10),
@@ -666,9 +676,42 @@ export class FbPredictService extends EventEmitter {
   }
 
   tick(): void {
-    if (this.closed || !this.deps.slots.length || !this.ready() || this.current || this.busy) return;
-    const at = catchUpAt(this.now(), this.deps.slots, this.daily(), this.bootMs);
-    if (at !== null && this.now() >= at) this.startRun("timer");
+    if (this.closed || !this.ready() || this.current || this.busy) return;
+    const at = this.deps.slots.length ? catchUpAt(this.now(), this.deps.slots, this.daily(), this.bootMs) : null;
+    if (at !== null && this.now() >= at) return void this.startRun("timer");
+    const due = this.lineupDue();
+    if (!due || this.now() < due.at) return;
+    for (const k of due.kickoffs) this.lineupTries.set(k, { n: (this.lineupTries.get(k)?.n ?? 0) + 1, at: this.now() });
+    this.startRun("timer", "lineup");
+  }
+
+  /**
+   * The next pre-kickoff run: `lineupLeadMin` before a kickoff of an upcoming
+   * match, and once more 10 minutes before it when a match of that kickoff
+   * still has no official line-ups (they come out 20–40 minutes before).
+   * `kickoffs` are every kickoff that run serves.
+   */
+  private lineupDue(): { at: number; kickoffs: string[] } | null {
+    const lead = this.deps.lineupLeadMin;
+    if (!lead || !this.apiReady() || this.sample || !this.predictions) return null;
+    const now = this.now();
+    const groups = new Map<string, FbMatch[]>();
+    for (const m of this.predictions.matches) {
+      const k = m.kickoffUtc && Date.parse(m.kickoffUtc) > now ? m.kickoffUtc : null;
+      if (k) groups.set(k, [...(groups.get(k) ?? []), m]);
+    }
+    const dues: { at: number; kickoff: string }[] = [];
+    for (const [kickoff, matches] of groups) {
+      const ko = Date.parse(kickoff);
+      const tried = this.lineupTries.get(kickoff);
+      const retry = ko - LINEUP_RETRY_MIN * 60_000;
+      if (!tried) dues.push({ at: ko - lead * 60_000, kickoff });
+      else if (tried.n === 1 && tried.at < retry && matches.some((m) => m.lineups?.basis !== "lineups")) dues.push({ at: retry, kickoff });
+    }
+    if (!dues.length) return null;
+    const at = Math.min(...dues.map((d) => d.at));
+    // One run serves every kickoff already due when it starts.
+    return { at, kickoffs: dues.filter((d) => d.at <= Math.max(at, now)).map((d) => d.kickoff) };
   }
 
   private nextRunMs(): number | null {
@@ -711,6 +754,11 @@ export class FbPredictService extends EventEmitter {
       return obj(r.json) ?? {};
     };
     if (run.kind === "backtest") return void (await step("backtest", ["backtest"]));
+    if (run.kind === "lineup") {
+      await this.apiPull(run, signal);
+      if (run.api?.error) throw new Error(`Bước API-Football lỗi (${run.api.error}).`);
+      return void (await step("predict", ["predict"]));
+    }
     const updated = await step("update", ["update"]);
     const failed = list(updated.failed).map((f) => text(f.file, 40)).filter(Boolean).slice(0, 40);
     if (failed.length) run.failedFiles = failed;

@@ -15,7 +15,7 @@ import { createIphoneGeminiImages } from "./integrations/video/iphoneGemini.js";
 import { createSfxLibrary } from "./integrations/video/sfx.js";
 import { videoModelMap } from "./integrations/video/modelMap.js";
 import type { TrendRadarDeps } from "./integrations/trendRadar.js";
-import type { FbPredictDeps } from "./integrations/fbPredict.js";
+import { LINEUP_RETRY_MIN, type FbPredictDeps } from "./integrations/fbPredict.js";
 import { createGeminiImageGenerator } from "./agents/geminiImage.js";
 import { createClaudeAgent } from "./agents/claude.js";
 import { createClaudeCliAgent } from "./agents/claude-cli.js";
@@ -351,7 +351,9 @@ export function buildTrendRadarDeps(): TrendRadarDeps | undefined {
  * The "FbPredict" tab: FBPREDICT_DIR is the FootPredict Maxwell tool's folder
  * (a project of its own). One update a day by default; the tool's own `py`
  * script picks its Python unless FBPREDICT_PYTHON names another. With
- * API_FOOTBALL_KEY set, the daily run also calls the tool's `api-pull`.
+ * API_FOOTBALL_KEY set, the daily run also calls the tool's `api-pull`, and
+ * FBPREDICT_LINEUP_LEAD minutes (default 25) before each kickoff a short run
+ * fetches the official line-ups.
  */
 export function buildFbPredictDeps(): FbPredictDeps | undefined {
   const dir = process.env.FBPREDICT_DIR?.trim();
@@ -362,7 +364,12 @@ export function buildFbPredictDeps(): FbPredictDeps | undefined {
   } catch (err) {
     throw new Error((err as Error).message.replace("TRENDRADAR_SLOTS", "FBPREDICT_SLOTS").replace("09:00,21:00", "08:00"));
   }
-  return { dir, python: process.env.FBPREDICT_PYTHON?.trim() || undefined, slots, apiPull: Boolean(process.env.API_FOOTBALL_KEY?.trim()) };
+  const lead = (process.env.FBPREDICT_LINEUP_LEAD ?? "25").trim().toLowerCase();
+  const lineupLeadMin = lead === "off" || lead === "0" ? undefined : Number(lead);
+  if (lineupLeadMin !== undefined && !(Number.isInteger(lineupLeadMin) && lineupLeadMin > LINEUP_RETRY_MIN && lineupLeadMin <= 180)) {
+    throw new Error(`FBPREDICT_LINEUP_LEAD phải là số phút từ ${LINEUP_RETRY_MIN + 1} tới 180, hoặc off.`);
+  }
+  return { dir, python: process.env.FBPREDICT_PYTHON?.trim() || undefined, slots, apiPull: Boolean(process.env.API_FOOTBALL_KEY?.trim()), lineupLeadMin };
 }
 
 export function buildVideoDeps(muse?: MuseAgent): VideoDeps {

@@ -244,6 +244,40 @@ describe("FbPredict: running the tool", () => {
     }
   });
 
+  it("fetches the official line-ups before kickoff, and once more when they were not out yet", async () => {
+    const tool = fakeTool({ api: true });
+    mkdirSync(path.join(tool.dir, "data"));
+    cpSync(path.join(tool.dir, "predictions.fixture.json"), path.join(tool.dir, "data", "predictions.json"));
+    cpSync(path.join(tool.dir, "backtest.fixture.json"), path.join(tool.dir, "data", "backtest.json"));
+    let now = Date.parse("2026-12-05T14:30:00Z"); // kickoff 15:00
+    const svc = service(tool.dir, { apiPull: true, lineupLeadMin: 25, now: () => now });
+    await svc.init();
+    svc.tick();
+    expect(svc.snapshot()).toMatchObject({ current: null, nextLineupAt: "2026-12-05T14:35:00.000Z" });
+    now = Date.parse("2026-12-05T14:36:00Z");
+    let done = new Promise<FbRun>((resolve) => svc.once("finished", resolve));
+    svc.tick();
+    expect(await done).toMatchObject({ kind: "lineup", trigger: "timer", ok: true });
+    expect(tool.calls().filter((c) => c !== "check")).toEqual(["api-pull", "predict"]);
+    svc.tick();
+    expect(svc.snapshot()).toMatchObject({ current: null, nextLineupAt: "2026-12-05T14:50:00.000Z" });
+    now = Date.parse("2026-12-05T14:51:00Z");
+    done = new Promise<FbRun>((resolve) => svc.once("finished", resolve));
+    svc.tick();
+    await done;
+    now = Date.parse("2026-12-05T14:55:00Z");
+    svc.tick();
+    expect(svc.snapshot()).toMatchObject({ current: null, nextLineupAt: null });
+    expect(tool.calls().filter((c) => c !== "check")).toEqual(["api-pull", "predict", "api-pull", "predict"]);
+    svc.close();
+
+    // Without the key or with the option off there are no such runs.
+    const off = service(tool.dir, { lineupLeadMin: 25, now: () => Date.parse("2026-12-05T14:40:00Z") });
+    await off.init();
+    expect(off.snapshot().nextLineupAt).toBeNull();
+    off.close();
+  });
+
   it("reports the tool's own error message and counts the failure", async () => {
     const tool = fakeTool({ predictExit: 3, failed: true });
     const svc = service(tool.dir);
