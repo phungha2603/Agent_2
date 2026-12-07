@@ -50,6 +50,21 @@
 .fb-tag.fb-ev-derived, .fb-tag.fb-warn { color: var(--yellow-soft); }
 .fb-tag.fb-has-quote { color: var(--accent-ink); }
 
+/* the advice on a price, and where the team news moves a cell */
+.fb-advice { display: flex; flex-wrap: wrap; align-items: baseline; gap: 2px 8px; font-size: 13px; border-left: 3px solid var(--card-border); padding: 2px 0 2px 8px; }
+.fb-advice b { font-weight: 600; }
+.fb-advice-why { flex-basis: 100%; font-size: 12px; color: var(--text-dim); }
+.fb-advice-bet { border-left-color: var(--green); }
+.fb-advice-bet b { color: var(--green); }
+.fb-advice-consider { border-left-color: var(--yellow-soft); }
+.fb-advice-consider b { color: var(--yellow-soft); }
+.fb-advice-skip b { color: var(--text-dim); }
+.fb-shift { font-size: 12px; color: var(--text-soft); }
+.fb-shift b { font-family: var(--mono); font-weight: 500; color: var(--text); }
+.fb-news { display: flex; align-items: flex-start; gap: 8px; margin: 0 0 8px; font-size: 12px; line-height: 1.55; color: var(--text-soft); }
+.fb-news .ico { flex: none; margin-top: 3px; }
+.fb-quotes .fb-advice { margin: 2px 0 6px; }
+
 /* one cell opened: the ladder of lines and the quote form */
 .fb-detail { background: var(--panel); border-radius: 6px; padding: 12px; margin: 3px; display: flex; flex-direction: column; gap: 10px; }
 .fb-detail-title { margin: 0; font-size: 13px; }

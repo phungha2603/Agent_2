@@ -282,6 +282,12 @@ Không đặt cược, không nối tài khoản nhà cái, không cào trang nh
 | T1 (**xong**) | `FbPredictService`, API, SSE, `.env`, test với công cụ giả; trang `/fbpredict` vẽ từ JSON mẫu của công cụ | Claude Code | C0 xong (song song G1–G4) |
 | T2 | Nối công cụ thật, bật hẹn giờ; sơ đồ ở `/flows`; cập nhật tài liệu | Claude Code | G5 xong |
 | T3 | Chạy thật 2–3 vòng đấu, ghi số đo vào file này, chỉnh ngưỡng | Claude Code + mày | T2 xong |
+| C1 (**xong**) | Hợp đồng phần API-Football: `SPEC-API.md`, `config/ext.json`, `config/teams.json`, 84 phản hồi thật đã ghi, bảng mốc, file mẫu, bộ kiểm trong `tests/helpers.py`; prompt Goal 6–8 | Claude Code | mày chốt mục 12 |
+| G6 (**xong**) | Nguồn API: cấu hình, lớp gọi API có ngân sách request, 6 bộ đọc phản hồi, bộ nhớ đệm, `apisync.pull` (5 việc) | Công ty AI | C1 đã commit |
+| G7 (**xong**) | Kèo tự động vào sổ, `rates()` của hai mô hình bàn thắng, tín hiệu đội hình, đề xuất (4 việc) | Công ty AI | G6 được duyệt |
+| G8 (**xong**) | Lệnh `api-pull`, nối vào `predict`, test đầu-cuối, test bảo mật, README (4 việc) | Công ty AI | G7 được duyệt |
+| T4 (**xong**) | Tab: bước `api-pull` trong lượt hằng ngày, ô đề xuất, dòng dịch chuyển theo đội hình trong ô kèo | Claude Code | C1 xong (song song G6–G8) |
+| T5 (**xong** 2026-12-07: 34 request, 12 kèo 1xBet vào sổ; ô `ou_corners/ht` hơn Baseline 1 ở cả 3 giải) | Nạp `data/api/` từ dữ liệu đã tải, chạy `api-pull` và `backtest` thật, khởi động lại dashboard | Claude Code | G8 xong |
 | U1 | Tạo key API-Football miễn phí (nếu D4 chọn thử) | mày | trước C0 |
 | U2 | Duyệt kế hoạch và cổng duyệt của từng Goal trên trang Công ty AI | mày | theo từng Goal |
 
@@ -330,3 +336,46 @@ Bổ sung cho D5: mày cung cấp kèo 1xbet khi được hỏi; kèo đi vào s
 
 - 2026-12-06 — Tạo file: đánh giá PLAN2 và đề xuất triển khai có tab FbPredict. Vì sao: yêu cầu mới của chủ repo; số đo trên dữ liệu thật cho thấy luận điểm 9 họ mô hình và hợp đồng dữ liệu của PLAN2 cần sửa trước khi viết `SPEC.md`.
 - 2026-12-06 — Chốt D1–D8; C0 xong. Vì sao đổi thiết kế so với đề xuất đầu: đo từng cơ chế trên dữ liệu thật cho thấy phình hoà, hình dạng CMP và hệ số Hiệp 1 → Hiệp 2 không cải thiện giá kèo, còn trộn cú sút và co giãn chênh lệch thì có (mục 4.7). Thêm sổ kèo vì chủ repo cung cấp được kèo 1xbet: đó là nguồn đối chứng duy nhất cho 4 ô không có kèo lịch sử. Tách 5 Goal để không việc nào sửa file của việc khác.
+- 2026-12-07 — Thêm mục 12: kết quả thử key API-Football gói Pro và các hướng nâng cấp đang chờ chốt. Vì sao: chủ repo đã mua key; D4 (góc Hiệp 1) nay có nguồn được xác minh.
+- 2026-12-07 — Chốt A–D, thêm mục 13 và ba Goal 6–8. Vì sao tách hợp đồng sang `SPEC-API.md`: `SPEC.md` đã 44.600 ký tự, thêm nữa thì vượt mức 60.000 ký tự mà lõi Công ty AI cắt ở mỗi file đính kèm. Vì sao đội hình chỉ là "dịch chuyển" chứ không đổi số chính của ô: phần cải thiện đo được nhỏ (mục 13) và lượt 08:00 chưa có đội hình chính thức.
+
+## 12. API-Football: kết quả thử key Pro (2026-12-07)
+
+Key ở `.env` (`API_FOOTBALL_KEY`), host `v3.football.api-sports.io`, header `x-apisports-key`. Gói Pro: 7.500 request/ngày, 300/phút, hết hạn 2027-01-07. Mã giải: Premier League 39, Bundesliga 78, Serie A 135; mùa ghi bằng năm bắt đầu (`2026` = 2026/27). Chưa có mã nào trong hai repo dùng key này.
+
+| Thử | Kết quả |
+|---|---|
+| Kết quả và lịch (`fixtures?league&season`, 1 request/giải) | Có đủ cả mùa 2026/27; kết quả tới 06/12 trong khi football-data.co.uk dừng ở 29/11–03/12 |
+| Thống kê trận (`fixtures/statistics`) | Cú sút, sút trúng đích, phạt góc cả trận: có từ mùa 2015 |
+| Góc theo hiệp (`fixtures/statistics?half=true`) | **Chỉ có từ mùa 2024** (2024/25, 2025/26, 2026/27) ở cả 3 giải; mùa 2017–2023 trả rỗng. 24 trận mẫu: góc Hiệp 1 + Hiệp 2 = cả trận ở mọi trận; tỉ lệ Hiệp 1 = 0,441 (giả định đang dùng 0,45) |
+| Đội hình (`fixtures/lineups`) | Trận đã đá: đủ 11 đá chính + dự bị + sơ đồ, có từ mùa 2015. Trận còn 12 giờ nữa mới đá: rỗng. Tài liệu của API ghi đội hình có 20–40 phút trước giờ bóng lăn (chưa thử trực tiếp) |
+| Chấn thương/treo giò (`injuries?fixture`) | Có từ mùa 2020. Trận đá trong ngày: có danh sách (7 tên); trận còn 5 ngày: rỗng |
+| Thống kê cầu thủ theo trận (`fixtures/players`) | Phút thi đấu, đá chính/dự bị, điểm, cú sút… từng cầu thủ; có từ mùa 2015 |
+| Kèo trước trận (`odds?fixture`) | 9 nhà cái, có **1xBet** và Pinnacle. Đủ 6 ô của công cụ: `Asian Handicap`, `Asian Handicap First Half`, `Goals Over/Under`, `Goals Over/Under First Half`, `Corners Over Under`, `Total Corners (1st Half)`, mỗi ô nhiều mốc. Kèo góc chỉ xuất hiện gần ngày đá (trận còn 5 ngày chưa có). Giá trị dạng `Home -0.75` / `Away -0.75` là hai cửa của cùng một mốc tính theo đội nhà (trùng quy ước `AHh`) |
+| Lịch sử kèo | **Chỉ giữ khoảng 7 ngày:** trận 03/12 còn kèo, trận 29/11, 22/11, 25/10 trả rỗng. Muốn có kèo lịch sử phải tự lưu hằng ngày |
+
+Bốn hướng nâng cấp, **đã chốt làm cả bốn** (2026-12-07; thiết kế ở mục 13): (A) nhãn góc Hiệp 1 vào `data/labels/ht_corners.csv`; (B) tự lưu kèo 1xBet + Pinnacle của 6 ô mỗi ngày; (C) bù kết quả và lịch cho các trận football-data chưa có; (D) đội hình/chấn thương.
+
+## 13. API-Football: thiết kế đã chốt (2026-12-07)
+
+Hợp đồng đầy đủ: `SPEC-API.md` (mục 20–29) ở repo công cụ. Prompt cho Công ty AI: [plan-fbpredict-goals-api.md](plan-fbpredict-goals-api.md). Số đo dưới đây lấy từ 3 mùa 2024/25–2026/27 đã tải về `/Users/phungha/Project/fbpredict-research/api/` (2.521 trận).
+
+Một lệnh mới `api-pull` đứng giữa `update` và `settle`. Mỗi lượt tối đa 600 request (dừng khi hạn mức ngày còn 300), làm theo thứ tự lịch → kèo → chấn thương → đội hình → cầu thủ ra sân → thống kê theo hiệp; hết ngân sách thì lượt sau làm tiếp phần còn lại. Mọi thứ tải về nằm ở `data/api/`; không có thư mục đó thì các lệnh cũ cho đúng kết quả như trước.
+
+| Phần | Công cụ làm gì | Căn cứ đo được |
+|---|---|---|
+| A — nhãn góc Hiệp 1 | Ghi `data/labels/ht_corners.csv` từ thống kê theo hiệp; ô `ou_corners/ht` thôi dùng tỉ lệ giả định 45% | Góc Hiệp 1 = 46,6% góc cả trận (44,8–48,2% tuỳ giải và mùa); Hiệp 1 + Hiệp 2 = cả trận ở 5.040/5.040 đội-trận. Mô hình hơn Baseline 1: E0 0,0112, D1 0,0057, I1 0,0101 log-loss (760/612/760 trận) → ngưỡng `gates.minGain.ou_corners.ht = 0,004` |
+| B — kèo nhà cái | Lưu ảnh chụp kèo 1xBet và Pinnacle của 6 ô cho trận trong 3 ngày tới. Mốc chính của 1xBet (hai giá gần nhau nhất) tự vào sổ kèo với mã `af-…`, chạy lại không sinh kèo trùng. Pinnacle mới chỉ lưu | API chỉ giữ kèo khoảng 7 ngày, nên phải tự lưu mới có lịch sử |
+| C — bù trận | Kết quả và lịch từ API ghép sau file mùa giải; trùng thì file mùa giải thắng | Hai nguồn trùng 98–100% về cú sút, sút trúng, phạt góc ở mùa 2025/26–2026/27 của cả 3 giải |
+| D — đội hình | Tín hiệu của một đội = sức của 11 người ra sân so với mức quen thuộc của đội trong 10 trận gần nhất, cộng phần cầu thủ vắng. Chưa có đội hình thì chỉ dùng danh sách vắng. Tín hiệu nhân vào số bàn kỳ vọng rồi tính lại giá | Kèo chấp cả trận tốt lên 0,0023 log-loss, thu hẹp khoảng 1/5 khoảng cách tới kèo đóng cửa; tài/xỉu gần như không đổi. Vì mức cải thiện nhỏ nên số chính của ô **không đổi**: phần đội hình hiện riêng thành "dịch chuyển" (kỳ vọng mới, mốc cân bằng mới, giá hợp lý mới, EV sau tin đội hình). Chỉ áp cho kèo chấp và tài/xỉu bàn thắng |
+| Đề xuất | Mỗi giá (kèo nhà cái hoặc giá trung bình thị trường) được ghi `Nên đánh` / `Cân nhắc` / `Bỏ` kèm lý do. `Bỏ` khi giá không đủ lợi thế (EV < 3%), tin đội hình làm mất lợi thế, đội mới, dữ liệu cũ, ô dùng tỉ lệ giả định, hoặc ô đó đang lỗ rõ ở sổ kèo hay backtest. `Nên đánh` chỉ khi ô đó lãi có ý nghĩa thống kê: sổ kèo có ≥ 30 lần đặt và cận dưới ROI > 0, hoặc backtest như vậy. Còn lại là `Cân nhắc` | ROI theo nhóm EV không tăng đều (mọi nhóm đều âm), nên không đặt trần hay thưởng theo mức EV |
+
+Hệ quả với số đo hiện có (backtest 2026-12-07): kèo chấp và tài/xỉu bàn thắng cả trận của Bundesliga và Serie A sẽ ra `Bỏ` (backtest lỗ rõ, cận trên ROI âm); mọi ô khác cao nhất là `Cân nhắc`. `Nên đánh` chỉ xuất hiện sau khi sổ kèo của một ô tích đủ 30 lần đặt có lãi rõ: việc tự lưu kèo 1xBet mỗi ngày (phần B) là thứ làm sổ kèo đầy lên.
+
+Hai điều phát hiện khi dựng hợp đồng: cờ `games.substitute` của API sai ở một nửa số đội-trận mùa 2026/27 (mọi cầu thủ đều `false`), nên "đá chính" lấy từ `lineups.startXI`; `config/model.json` thiếu ngưỡng `minGain` cho `ou_corners/ht`, có nhãn là `backtest` hỏng, đã thêm.
+
+Phía tab (T4): `FbPredictService` gọi `api-pull` khi `.env` có `API_FOOTBALL_KEY` và công cụ đã có `maxwell/apisync.py`; key chỉ truyền cho đúng lệnh đó (`childEnv` lọc nó khỏi mọi tiến trình con khác). `api-pull` lỗi thì lượt chạy vẫn đi tiếp và trang ghi một dòng báo. Trang hiện ô đề xuất và dòng "Đội hình: …" ngay trong ô kèo, danh sách cầu thủ vắng dưới tên trận.
+
+Lượt trước trận (2026-12-07): 25 phút trước mỗi giờ đá (`FBPREDICT_LINEUP_LEAD`), tab chạy `api-pull → predict` để lấy đội hình chính thức; giờ đá nào còn trận chưa có đội hình thì thử lại 10 phút trước giờ đá, rồi thôi. Các trận cùng giờ đá dùng chung một lượt. Chỉ chạy khi dashboard mở, nên trận đá sau 23 giờ (giờ Việt Nam) không có lượt này khi máy tắt.
+
+Chưa làm: hiện kèo Pinnacle và so giá đóng cửa (CLV); đo lại phần đội hình bằng dữ liệu tự lưu.

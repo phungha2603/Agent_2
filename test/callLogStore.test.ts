@@ -29,6 +29,8 @@ describe("call log metadata", () => {
     const agent = limitAgent(inner, new Semaphore(1), "claude", { onCall: (r) => void appendCall(r).then(() => records.push(r)) });
     const opts: SendOptions = { taskId: "t-meta", stage: "architecture", slotId: "AG-08", model: "claude-opus" };
     await agent.send("PROMPT", { title: "T" }, opts);
+    // onCall does not wait for the write, so let the first line land before the second call starts.
+    await vi.waitFor(() => expect(records).toHaveLength(1));
     fail = true;
     await expect(agent.send("PROMPT", { title: "T" }, { ...opts, stage: "review_claude" })).rejects.toThrow(/turns/);
     await vi.waitFor(async () => expect(await readCalls("t-meta")).toHaveLength(2));

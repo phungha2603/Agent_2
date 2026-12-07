@@ -40,11 +40,12 @@ const BACKTEST = {
  * data/ and logs every call. `odds-add` turns the quotes file it was given
  * into a ledger, or rejects it when REJECT is set.
  */
-function fakeTool(opts: { ready?: boolean; predictExit?: number; reject?: string; failed?: boolean } = {}) {
+function fakeTool(opts: { ready?: boolean; predictExit?: number; reject?: string; failed?: boolean; api?: boolean; apiExit?: number } = {}) {
   const dir = mkdtempSync(path.join(tmpdir(), "fake-fb-"));
   mkdirSync(path.join(dir, "maxwell"));
   mkdirSync(path.join(dir, "tests", "samples"), { recursive: true });
   if (opts.ready !== false) writeFileSync(path.join(dir, "maxwell", "__main__.py"), "");
+  if (opts.api) writeFileSync(path.join(dir, "maxwell", "apisync.py"), "");
   writeFileSync(path.join(dir, "predictions.fixture.json"), JSON.stringify(PREDICTIONS));
   writeFileSync(path.join(dir, "backtest.fixture.json"), JSON.stringify(BACKTEST));
   writeFileSync(path.join(dir, "tests", "samples", "predictions.sample.json"), JSON.stringify({ ...PREDICTIONS, matches: [match("e0-20261205-sample-a-sample-b", { home: "Sample A", away: "Sample B" })] }));
@@ -54,7 +55,11 @@ function fakeTool(opts: { ready?: boolean; predictExit?: number; reject?: string
     `#!/bin/bash
 mkdir -p data
 echo "$*" >> calls.log
+echo "$3 \${API_FOOTBALL_KEY:-none}" >> env.log
 case "$3" in
+  api-pull)
+    if [ "${opts.apiExit ?? 0}" != "0" ]; then echo '{"ok": false, "command": "api-pull", "error": {"code": "${opts.apiExit === 2 ? "usage" : "data"}", "message": "${opts.apiExit === 2 ? "lệnh lạ: api-pull" : "API-Football không trả lời"}"}}'; exit ${opts.apiExit ?? 0}; fi
+    echo '{"ok": true, "command": "api-pull", "requests": 81, "budgetExhausted": false, "fixtureFiles": 3, "odds": 54, "injuries": 2, "lineups": 0, "players": 386, "stats": 27, "labels": 27, "unmapped": [], "failed": [{"request": "odds__fixture-1", "error": "HTTP 500"}], "quotes": {"added": 12, "unchanged": 0, "rejected": []}}' ;;
   check) echo '{"ok": true, "command": "check", "problems": [], "seasonFiles": 30}' ;;
   update) echo '{"ok": true, "command": "update", "downloaded": [], "kept": 27, "failed": ${opts.failed ? '[{"file": "D1_2627.csv", "error": "HTTP 503"}]' : "[]"}}' ;;
   settle) echo '{"ok": true, "command": "settle", "settled": 0, "open": 0, "noResult": 0}' ;;
@@ -83,7 +88,8 @@ esac
   );
   chmodSync(py, 0o755);
   const calls = () => (existsSync(path.join(dir, "calls.log")) ? readFileSync(path.join(dir, "calls.log"), "utf8").trim().split("\n").map((l) => l.split(" ")[2]) : []);
-  return { dir, calls };
+  const envSeen = () => readFileSync(path.join(dir, "env.log"), "utf8").trim().split("\n");
+  return { dir, calls, envSeen };
 }
 
 const service = (dir: string, over: Record<string, unknown> = {}) => new FbPredictService({ dir, slots: [], dataDir: mkdtempSync(path.join(tmpdir(), "fb-state-")), now: () => Date.parse("2026-12-04T01:00:00Z"), ...over });
@@ -105,6 +111,35 @@ describe("FbPredict: what the page is given", () => {
     expect(p.matches[0].markets.ou_corners.ht).toMatchObject({ status: "unavailable", lines: [], reason: "no_data" });
     expect(sanitizePredictions({ schemaVersion: 2, matches: [] })).toBeNull();
     expect(sanitizePredictions("x")).toBeNull();
+  });
+
+  it("passes the advice and the team-news shift, typed, and drops what it does not know", () => {
+    const advice = { verdict: "consider", side: "away", ev: 0.1665, reasons: ["unproven", "<b>x</b>", 7] };
+    const block = { line: -0.75, prices: { home: 1.87, away: 1.96 }, margin: 0.045, sides: [side("home", { ev: -0.2154, evLineup: -0.233 }), side("away", { ev: 0.1482, evLineup: 0.1665 })], pick: "away" };
+    const news = (over: Record<string, unknown> = {}) => ({ matches: 10, lineup: null, absence: -0.0233, signal: -0.021, missing: [{ name: "Viery", share: 0.644 }, { name: "", share: 0.2 }, "junk"], ...over });
+    const ft = cellOf("home", "away", {
+      market: { ...block, source: "Avg", advice: { ...advice, verdict: "all-in" } },
+      quotes: [{ ...block, id: "af-27faf7e26370c7aff6fe632e", book: "1xbet", takenAt: "2026-12-07T04:04:19Z", advice }, { ...block, id: "bad id!" }, { id: "no-line" }],
+      lineup: { expected: 0.407, shift: -0.039, mainLine: -0.25, sides: [{ side: "home", fair: 2.151, fairShift: 0.045 }, { side: "away", fair: 1.869, fairShift: -0.035 }, { side: "draw", fair: 3 }] },
+    });
+    const ht = cellOf("home", "away", { lineup: { expected: "0.4", shift: 0 } });
+    const p = sanitizePredictions({
+      ...PREDICTIONS,
+      matches: [
+        match("with-news", { lineups: { basis: "injuries", fetchedAt: "2026-12-07T01:00:00Z", home: news(), away: news({ missing: [] }) }, markets: { ...match("x").markets, ah: { ht, ft } } }),
+        match("bad-news", { lineups: { basis: "rumour", fetchedAt: "2026-12-07T01:00:00Z", home: news(), away: news() } }),
+      ],
+    })!;
+    const cell = p.matches[0].markets.ah.ft;
+    expect(cell.market!.advice).toBeUndefined();
+    expect(cell.market!.sides.map((s) => s.evLineup)).toEqual([-0.233, 0.1665]);
+    expect(cell.quotes).toHaveLength(1);
+    expect(cell.quotes[0]).toMatchObject({ id: "af-27faf7e26370c7aff6fe632e", book: "1xbet", line: -0.75, advice: { verdict: "consider", side: "away", ev: 0.1665, reasons: ["unproven"] } });
+    expect(cell.lineup).toEqual({ expected: 0.407, shift: -0.039, mainLine: -0.25, sides: [{ side: "home", fair: 2.151, fairShift: 0.045 }, { side: "away", fair: 1.869, fairShift: -0.035 }] });
+    expect(p.matches[0].markets.ah.ht.lineup).toBeUndefined();
+    expect(p.matches[0].markets.ou_goals.ft).toMatchObject({ quotes: [] });
+    expect(p.matches[0].lineups).toMatchObject({ basis: "injuries", home: { matches: 10, lineup: null, signal: -0.021, missing: [{ name: "Viery", share: 0.644 }] }, away: { missing: [] } });
+    expect(p.matches[1].lineups).toBeUndefined();
   });
 
   it("reads the backtest cells and the ledger, and ignores rows outside the scope", () => {
@@ -155,6 +190,92 @@ describe("FbPredict: running the tool", () => {
     await runOnce(svc, "backtest");
     expect(tool.calls().filter((c) => c !== "check").slice(3)).toEqual(["backtest"]);
     svc.close();
+  });
+
+  it("pulls from API-Football between update and settle, and gives the key to that command alone", async () => {
+    const before = process.env.API_FOOTBALL_KEY;
+    process.env.API_FOOTBALL_KEY = "test-key";
+    try {
+      const tool = fakeTool({ api: true });
+      const svc = service(tool.dir, { apiPull: true });
+      await svc.init();
+      expect(svc.snapshot().api).toBe(true);
+      const run = await runOnce(svc);
+      expect(run).toMatchObject({ ok: true, api: { requests: 81, quotes: 12, labels: 27, failed: 1 } });
+      expect(tool.calls().filter((c) => c !== "check")).toEqual(["update", "api-pull", "settle", "predict", "backtest"]);
+      expect(tool.envSeen().filter((l) => !l.startsWith("check"))).toEqual(["update none", "api-pull test-key", "settle none", "predict none", "backtest none"]);
+      svc.close();
+
+      const broken = fakeTool({ api: true, apiExit: 3 });
+      const svc2 = service(broken.dir, { apiPull: true });
+      await svc2.init();
+      const run2 = await runOnce(svc2);
+      expect(run2.ok).toBe(true);
+      expect(run2.api!.error).toContain("API-Football không trả lời");
+      expect(broken.calls().filter((c) => c !== "check")).toEqual(["update", "api-pull", "settle", "predict", "backtest"]);
+      expect(svc2.attentionCount()).toBe(0);
+      svc2.close();
+
+      // Between two Goals the tool has the module but not the command yet: no error is shown for that.
+      const early = fakeTool({ api: true, apiExit: 2 });
+      const svc5 = service(early.dir, { apiPull: true });
+      await svc5.init();
+      const run5 = await runOnce(svc5);
+      expect(run5.ok).toBe(true);
+      expect(run5.api).toBeUndefined();
+      svc5.close();
+
+      // A key without the tool's API part, or the part without a key: the step is left out.
+      const old = fakeTool();
+      const svc3 = service(old.dir, { apiPull: true });
+      await svc3.init();
+      expect(svc3.snapshot().api).toBe(false);
+      await runOnce(svc3);
+      const noKey = fakeTool({ api: true });
+      const svc4 = service(noKey.dir);
+      await svc4.init();
+      await runOnce(svc4);
+      for (const t of [old, noKey]) expect(t.calls()).not.toContain("api-pull");
+      svc3.close();
+      svc4.close();
+    } finally {
+      if (before === undefined) delete process.env.API_FOOTBALL_KEY;
+      else process.env.API_FOOTBALL_KEY = before;
+    }
+  });
+
+  it("fetches the official line-ups before kickoff, and once more when they were not out yet", async () => {
+    const tool = fakeTool({ api: true });
+    mkdirSync(path.join(tool.dir, "data"));
+    cpSync(path.join(tool.dir, "predictions.fixture.json"), path.join(tool.dir, "data", "predictions.json"));
+    cpSync(path.join(tool.dir, "backtest.fixture.json"), path.join(tool.dir, "data", "backtest.json"));
+    let now = Date.parse("2026-12-05T14:30:00Z"); // kickoff 15:00
+    const svc = service(tool.dir, { apiPull: true, lineupLeadMin: 25, now: () => now });
+    await svc.init();
+    svc.tick();
+    expect(svc.snapshot()).toMatchObject({ current: null, nextLineupAt: "2026-12-05T14:35:00.000Z" });
+    now = Date.parse("2026-12-05T14:36:00Z");
+    let done = new Promise<FbRun>((resolve) => svc.once("finished", resolve));
+    svc.tick();
+    expect(await done).toMatchObject({ kind: "lineup", trigger: "timer", ok: true });
+    expect(tool.calls().filter((c) => c !== "check")).toEqual(["api-pull", "predict"]);
+    svc.tick();
+    expect(svc.snapshot()).toMatchObject({ current: null, nextLineupAt: "2026-12-05T14:50:00.000Z" });
+    now = Date.parse("2026-12-05T14:51:00Z");
+    done = new Promise<FbRun>((resolve) => svc.once("finished", resolve));
+    svc.tick();
+    await done;
+    now = Date.parse("2026-12-05T14:55:00Z");
+    svc.tick();
+    expect(svc.snapshot()).toMatchObject({ current: null, nextLineupAt: null });
+    expect(tool.calls().filter((c) => c !== "check")).toEqual(["api-pull", "predict", "api-pull", "predict"]);
+    svc.close();
+
+    // Without the key or with the option off there are no such runs.
+    const off = service(tool.dir, { lineupLeadMin: 25, now: () => Date.parse("2026-12-05T14:40:00Z") });
+    await off.init();
+    expect(off.snapshot().nextLineupAt).toBeNull();
+    off.close();
   });
 
   it("reports the tool's own error message and counts the failure", async () => {
