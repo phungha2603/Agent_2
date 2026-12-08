@@ -351,6 +351,23 @@ const filmScenes = (script: Script) => script.scenes.map((s, i) => ({ scene: i +
 
 type FilmBrief = { language?: Language; lib: string; style: FilmStyle; project: string; script: Script; format: VideoFormat; seconds: number; idea?: string; /** The owner's notes on earlier versions of this video. */ notes?: string[]; library?: PromptLibrary };
 
+/** Category in the library's style.json whose films are rendered with three.js. */
+const STYLE_3D_CATEGORY = "3D & Miniature";
+
+/**
+ * Notes for the 3D styles, written against the library's own three.js (r170, not the newer API
+ * that general-purpose three.js guides assume): the page is seeked frame by frame, so anything
+ * driven by a real-time clock would break the film.
+ */
+const THREE_NOTES = `- 3D notes (three.js r170, the version in the library's node_modules; THREE.Timer, HDRLoader and other newer APIs do not exist in it):
+  · Time: the page is seeked, never played. Drive every animation from the t passed to window.render(t) — mixer.setTime(t) for AnimationMixer clips, a function of t for everything else. No requestAnimationFrame, setAnimationLoop, Clock or wall-clock time.
+  · Mixer order: call the mixer first, then set any procedural bone or object pose; the mixer overwrites poses written before it.
+  · Lights: point and spot intensity is in candela with inverse-square falloff, so values run to the hundreds (PointLight(0xffffff, 100, 20)), not 1. RectAreaLight lights only MeshStandardMaterial and MeshPhysicalMaterial, casts no shadow and needs RectAreaLightUniformsLib.init() once before the first render.
+  · Environment: set texture.mapping = THREE.EquirectangularReflectionMapping and assign scene.environment directly (no PMREMGenerator for an equirect file); scale it with scene.environmentIntensity, since material.envMapIntensity does not affect scene.environment.
+  · Shadows: renderer.shadowMap.enabled = true. Fit the directional light's shadow camera (left/right/top/bottom, near/far) to each shot and call updateProjectionMatrix() after changing it. Fight acne with a small negative shadow.bias (about -0.0001) and shadow.normalBias (about 0.02). A spot light's shadow fov comes from angle × shadow.focus, and a point or spot shadow far from light.distance: set those, not shadow.camera.fov or far.
+  · Contact shadow: there is no ContactShadows class; fake it with a plane carrying a radial-gradient texture.
+`;
+
 /** Quote paths containing spaces or shell metacharacters so shell commands stay safe. */
 const q = (p: string) => (/[\s"'$`\\]/.test(p) ? JSON.stringify(p) : p);
 
@@ -373,7 +390,7 @@ ${o.idea ? `- Visual direction, settled with the art director before the script 
 - Subtitles: burned in, ${en ? "English" : "Vietnamese"}, timed from narration.json, styled as STYLE.md says, never covering the key action; also write ${srt}.
 - Frame: ${SIZE[o.format]} — pass --size to every render tool and lay the page out from innerWidth × innerHeight. 24 fps.
 - Music and sound: score and foley in the style's sound palette, the voice on top (duck under it); loudness about −14 LUFS as TECHNIQUE.md says. Only samples the library fetches (record them in CREDITS).
-- Deliver: ${q(`${o.project}/film.mp4`)}. Before rendering the whole film, look at stills from every scene and fix what does not match STYLE.md or this brief.
+${o.style.category === STYLE_3D_CATEGORY ? THREE_NOTES : ""}- Deliver: ${q(`${o.project}/film.mp4`)}. Before rendering the whole film, look at stills from every scene and fix what does not match STYLE.md or this brief.
 ${o.library ? `- Ideas: a library of ${o.library.count} prompts for videos Claude wrote as code is at ${q(o.library.file)}; Grep it for motion or explainer ideas when useful (adapt, never copy).\n` : ""}
 Script (JSON): ${JSON.stringify({ title: o.script.title, scenes: filmScenes(o.script) })}
 
