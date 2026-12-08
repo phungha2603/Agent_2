@@ -11,7 +11,7 @@
       "url": "https://github.com/phungha2603/Agent_2.git",
       "provider": "github",
       "link_mode": "local-only",
-      "revision": "68cc640d33b45b0dd93c95e24b9e8129892ba5c8"
+      "revision": "7cfda5d3ee7687f1c4e7ff9181914aa3781c4558"
     },
     "translations": {
       "page.title": "{title}",
@@ -108,6 +108,7 @@
     "scriptOk",
     "voice",
     "build",
+    "measure",
     "look",
     "seo",
     "final"
@@ -123,12 +124,12 @@
       "sources": [
         {
           "path": "src/integrations/video/service.ts",
-          "line": 1173,
+          "line": 1182,
           "label": "decideScript"
         },
         {
           "path": "src/integrations/video/service.ts",
-          "line": 1882,
+          "line": 1909,
           "label": "setFilmStyle"
         }
       ]
@@ -139,11 +140,11 @@
       "col": 1,
       "type": "database",
       "label": "Giọng đọc VieNeu",
-      "sublabel": "mốc từng chữ + từ khớp hình",
+      "sublabel": "mốc từng chữ · phụ đề gom sẵn · quãng lặng",
       "sources": [
         {
           "path": "src/integrations/video/service.ts",
-          "line": 1905,
+          "line": 1936,
           "label": "produceStyled"
         }
       ]
@@ -154,12 +155,27 @@
       "col": 2,
       "type": "backend",
       "label": "Dựng cả phim bằng code",
-      "sublabel": "hình, nhạc, phụ đề · 30–90 phút",
+      "sublabel": "vùng an toàn · 24 khung/giây · 30–90 phút",
       "sources": [
         {
           "path": "src/integrations/video/styledFilm.ts",
-          "line": 392,
+          "line": 660,
           "label": "buildStyledFilm"
+        }
+      ]
+    },
+    {
+      "id": "measure",
+      "lane": "local",
+      "col": 3,
+      "type": "security",
+      "label": "Máy đo bản dựng",
+      "sublabel": "chữ, khung đen, âm thanh · 0 token",
+      "sources": [
+        {
+          "path": "src/integrations/video/service.ts",
+          "line": 2113,
+          "label": "measureStyledFilm"
         }
       ]
     },
@@ -168,12 +184,12 @@
       "lane": "web",
       "col": 3,
       "type": "security",
-      "label": "Xem khung hình",
-      "sublabel": "Hydrogen medium · chữ, phụ đề, hình khớp lời",
+      "label": "Gemini xem bản dựng",
+      "sublabel": "cả phim (Gemini web) hoặc khung hình",
       "sources": [
         {
           "path": "src/integrations/video/service.ts",
-          "line": 2006,
+          "line": 2169,
           "label": "reviewStyledFilm"
         }
       ]
@@ -184,11 +200,11 @@
       "col": 4,
       "type": "backend",
       "label": "Sửa và dựng lại",
-      "sublabel": "được bác ghi chú sai",
+      "sublabel": "lỗi máy đo + lỗi Gemini thấy",
       "sources": [
         {
           "path": "src/integrations/video/styledFilm.ts",
-          "line": 494,
+          "line": 934,
           "label": "fixStyledFilm"
         }
       ]
@@ -203,7 +219,7 @@
       "sources": [
         {
           "path": "src/integrations/video/service.ts",
-          "line": 2565,
+          "line": 2788,
           "label": "seoJob"
         }
       ]
@@ -214,11 +230,11 @@
       "col": 5,
       "type": "external",
       "label": "Xem video, đăng",
-      "sublabel": "đăng · sửa · bỏ",
+      "sublabel": "đăng · sửa bản dựng · sửa kịch bản · bỏ",
       "sources": [
         {
           "path": "src/integrations/video/service.ts",
-          "line": 1192,
+          "line": 1204,
           "label": "decideFinal"
         }
       ]
@@ -238,7 +254,13 @@
     },
     {
       "from": "build",
+      "to": "measure",
+      "variant": "emphasis"
+    },
+    {
+      "from": "measure",
       "to": "look",
+      "label": "ghi chú đo được",
       "variant": "emphasis"
     },
     {
@@ -273,8 +295,9 @@
       "title": "Bạn quyết định",
       "items": [
         "Phim tạo với \"Tự duyệt\" bỏ qua bước duyệt kịch bản và vào thẳng giọng đọc",
-        "Xem video rồi đăng, yêu cầu sửa hoặc bỏ",
-        "Yêu cầu sửa: quay về viết kịch bản (phần 1); ghi chú của bạn tới cả Claude dựng phim",
+        "Xem video rồi đăng, sửa hoặc bỏ",
+        "Sửa bản dựng: Claude sửa hình, chữ, âm thanh ngay trong bản đã dựng, giữ kịch bản và giọng; máy đo và Gemini xem lại một vòng; gói xuất bản giữ nguyên",
+        "Sửa kịch bản: quay về viết kịch bản (phần 1) rồi dựng lại cả phim; ghi chú của bạn tới cả Claude dựng phim",
         "Chạy lại sau lỗi: phim đã dựng xong và các vòng soát đã xong không làm lại"
       ]
     },
@@ -282,10 +305,11 @@
       "dot": "cyan",
       "title": "Soát bản dựng",
       "items": [
-        "Mỗi cảnh một khung ngay sau từ khớp hình và một khung gần cuối cảnh",
-        "Có lỗi: Claude sửa, dựng lại, Gemini xem lại; dừng khi một lần xem không còn lỗi, tối đa 4 vòng",
+        "Máy đo (vòng 1): đọc vị trí mọi khối chữ của trang phim suốt thời lượng, tìm chữ ngoài vùng an toàn, bị phụ đề đè, đè nhau; tìm quãng đen; đo độ ồn",
+        "Gemini xem cả phim có tiếng trên Gemini web khi bật; không được thì xem khung hình qua agy: mỗi cảnh một khung 0,85 giây sau từ khớp hình và một khung gần cuối cảnh",
+        "Có lỗi: Claude sửa cả ghi chú máy đo lẫn ghi chú Gemini, dựng lại, Gemini xem lại; dừng khi một lần xem không còn lỗi, tối đa 4 vòng",
         "Hết 4 vòng: lần sửa cuối chưa được xem lại, các giây có lỗi hiện ở màn xem video",
-        "Gemini không xem được: dùng phim như đã dựng; mất đăng nhập agy: video dừng ở Lỗi",
+        "Gemini không xem được: dùng phim như đã dựng (lỗi máy đo vẫn được sửa); mất đăng nhập agy: video dừng ở Lỗi",
         "Không chạy rea-video: phim vẽ bằng code, không có hình AI"
       ]
     },
@@ -293,16 +317,18 @@
       "dot": "emerald",
       "title": "Claude dựng phim nhận gì",
       "items": [
-        "Kịch bản đã duyệt, phong cách và hướng hình đã thống nhất",
-        "Giọng đọc đã thu, mốc giây từng chữ, đầu/cuối từng cảnh và giây đọc tới từ khớp hình",
-        "Hướng dẫn của Lemo-Opuscar và STYLE.md của phong cách (đọc từ bản clone trên máy)"
+        "Kịch bản đã duyệt, phong cách và hướng hình đã thống nhất, ghi chú và đối tượng người xem bạn đặt lúc tạo",
+        "Giọng đọc đã thu, mốc giây từng chữ, đầu/cuối từng cảnh, giây đọc tới từ khớp hình, phụ đề đã gom sẵn, quãng lặng trước cú ngoặt",
+        "Mô tả vật thật từ bản nghiên cứu (mục 6), font tiếng Việt có sẵn trên máy",
+        "Hướng dẫn của Lemo-Opuscar và STYLE.md của phong cách (đọc từ bản clone trên máy); brief của ta đứng trên: bản đồ theo Việt Nam, 24 khung/giây, mức âm thanh, vùng an toàn",
+        "Giao nộp: phim, phụ đề, danh sách nguồn nhạc cụ và font, ảnh bìa không phụ đề"
       ]
     },
     {
       "dot": "cyan",
       "title": "Token Claude",
       "items": [
-        "Mỗi lượt Claude của phim này được đếm token, cộng theo bước: nghiên cứu, phong cách + kịch bản, dựng phim, sửa theo Gemini",
+        "Mỗi lượt Claude của phim này được đếm token, cộng theo bước: nghiên cứu, phong cách + kịch bản, dựng phim, sửa theo Gemini và máy đo, sửa bản dựng theo bạn",
         "Hiện ở màn duyệt kịch bản và màn xem video; chỉ tính Claude, không tính Gemini và Muse"
       ]
     }

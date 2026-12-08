@@ -220,6 +220,8 @@ export function rightsChecks(
     voicesUsed: string[];
     music?: { source: "acestep" | "openverse" | "folder"; title?: string; creator?: string; license: string; url?: string };
     sfxCount?: number;
+    /** Styled films: the CREDITS file its builder wrote (sample libraries, fonts, their licences); "" when there is none. */
+    filmCredits?: string;
   },
 ): { ok: boolean; text: string }[] {
   const checks: { ok: boolean; text: string }[] = [];
@@ -237,7 +239,9 @@ export function rightsChecks(
   checks.push(
     job.engine === "lumreels"
       ? { ok: false, text: "Âm nhạc: LumReels có thể chèn nhạc nền và hiệu ứng âm thanh. Nghe lại và kiểm tra nguồn nhạc trước khi đăng." }
-      : ctx.music
+      : job.engine === "styled"
+        ? filmCreditsCheck(ctx.filmCredits)
+        : ctx.music
         ? musicCheck(ctx.music)
         : { ok: true, text: "Âm nhạc: không dùng nhạc nền; tiếng chuyển cảnh do hệ thống tự tạo (không có nguy cơ Content ID)." },
   );
@@ -248,6 +252,22 @@ export function rightsChecks(
 }
 
 type MusicCredit = NonNullable<Parameters<typeof rightsChecks>[1]["music"]>;
+
+/** A licence that asks for more than CC0 or OFL does: attribution (CC BY), and with -NC no commercial use at all. */
+const NEEDS_CREDIT = /\bCC[ -]BY\b|Creative Commons Attribution|\bGPL\b/i;
+
+/**
+ * A styled film's score is played from sample libraries and set in fonts its builder fetched: what
+ * its CREDITS file lists decides whether it can be published as is.
+ */
+function filmCreditsCheck(credits: string | undefined): { ok: boolean; text: string } {
+  const lines = (credits ?? "").split("\n").map((l) => l.trim()).filter(Boolean);
+  if (!lines.length) return { ok: false, text: "Âm nhạc và font (Lemo-Opuscar): phim không có file film/CREDITS nên chưa rõ nguồn bộ mẫu nhạc cụ và font. Kiểm tra trước khi đăng." };
+  const asking = lines.filter((l) => NEEDS_CREDIT.test(l));
+  if (asking.length) return { ok: false, text: `Âm nhạc và font (Lemo-Opuscar): có nguồn đòi ghi công hoặc hạn chế dùng — ${asking.slice(0, 3).map((l) => l.replace(/^[-·*]\s*/, "").slice(0, 140)).join(" | ")}. Ghi nguồn trong mô tả; nguồn có "NC" thì không dùng cho video kiếm tiền. Chi tiết ở film/CREDITS.` };
+  const named = lines.filter((l) => /CC0|Open Font License|\bOFL\b|public domain/i.test(l)).length;
+  return { ok: true, text: `Âm nhạc và font (Lemo-Opuscar): nhạc chơi từ bộ mẫu nhạc cụ mở, tiếng động tổng hợp bằng code, font mở — ${named} dòng ghi giấy phép CC0/OFL trong film/CREDITS, không nguồn nào đòi ghi công.` };
+}
 
 function formatLicense(license: string, lang: Language): string {
   const trimmed = license.trim();

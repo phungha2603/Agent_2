@@ -28,7 +28,7 @@ import type { ClipWatch } from "./clipWatch.js";
 import { drawerLogoBox, imageSize, type ImageFix } from "./imageFix.js";
 import { videoCapabilities } from "./capabilities.js";
 import { clearClipSlots, removeClipSlot } from "./clipSlots.js";
-import { safeVoiceName } from "./env.js";
+import { childEnv, safeVoiceName } from "./env.js";
 import { VideoStore } from "./store.js";
 import { BED_LUFS, BED_UNDER_VOICE_DB, SPOT_MEAN_DB, SPOT_UNDER_VOICE_DB, gainUnder, voiceDb, type SfxKind, type SfxLibrary } from "./sfx.js";
 import { parseBreakdown, referenceBrief, type ReaVideo } from "./aiLook.js";
@@ -37,7 +37,8 @@ import type { StrongGemini } from "../../agents/antigravity.js";
 import { cutFlags, FIX_KINDS, fixedScenes, parseProposal, parseReview, proposePrompt, reviewPrompt, shotFrames, type AiFixState, type FixItem, type ShotReview } from "./aiFix.js";
 import { renderHyperframesScene } from "./hyperframes.js";
 import { loadPromptLibrary, type PromptLibrary } from "./promptLibrary.js";
-import { FILM_REVIEW_ROUNDS, buildStyledFilm, mixProblem, countingClaude, filmReviewPrompt, filmWatchPrompt, fixStyledFilm, listStyles, parseFilmReview, parseFilmWatch, reviewTimes, styleDebate, type FilmFrame, type FilmIssue, type FilmStyle, type StyledState } from "./styledFilm.js";
+import { FILM_CHECK, FILM_REVIEW_ROUNDS, FRAME, STYLE_CHANGE, buildStyledFilm, checkIssues, cuesSrt, filmCues, isStyleChange, mixProblem, countingClaude, filmReviewPrompt, filmWatchPrompt, fixStyledFilm, listStyles, parseBlack, parseFilmCheck, parseFilmReview, parseFilmWatch, realitySection, reviewTimes, safeArg, styleDebate, type FilmBrief, type FilmCue, type FilmFrame, type FilmIssue, type FilmStyle, type FixMode, type StyledState } from "./styledFilm.js";
+import { fileURLToPath } from "node:url";
 import { langOf, type Language } from "./types.js";
 import type { Callout, Character, ClipFlag, RenderInput, SceneAsset, Script, Series, VideoDuration, VideoFormat, VideoJob, VideoStage } from "./types.js";
 
@@ -215,6 +216,12 @@ const BEAT_GAP_SEC = 0.55;
 /** A key line is read this much slower. */
 const KEY_LINE_SPEED = 0.95;
 const SCENE_TAIL_SEC = 0.45;
+/** Styled films: the silence put into the narration before a scene the script marks as its turn or its peak. */
+const BEAT_PAUSE_SEC = 0.8;
+/** A scene's stretch of a styled film's narration, with the silence put before it and the second its trigger words are said. */
+type FilmSpan = { scene: number; start: number; end: number; pauseBefore?: number; trigger?: { words: string; at: number } };
+/** The geometry check of a styled film's page, kept in the repo and copied into each film's project for its builder. */
+const FILM_CHECK_SRC = fileURLToPath(new URL("./filmCheck.mjs", import.meta.url));
 const FILE_RE = /^[\w.-]+\.(png|jpg|jpeg|webp|wav|mp4)$/;
 
 const now = () => new Date().toISOString();
@@ -1190,11 +1197,22 @@ export class VideoService extends EventEmitter {
     if (action !== "reject") this.enqueue(id);
   }
 
-  /** CEO's call on the rendered video: revise → back to the script with the note; reject → stop. Publishing is publish(). */
+  /**
+   * CEO's call on the rendered video: revise → back to the script with the note; revise_film (styled films) → Claude
+   * fixes the built film to the note, script and voice kept; reject → stop. Publishing is publish().
+   */
   async decideFinal(id: string, action: string, feedback?: string): Promise<void> {
     const job = this.needJob(id);
     if (job.stage !== "final_review") throw new UserError("Video này không ở bước duyệt video.");
-    if (action === "revise") {
+    if (action === "revise_film") {
+      if (job.engine !== "styled" || !job.styled?.builtKey) throw new UserError("Chỉ sửa được bản dựng của phim phong cách đã dựng xong.");
+      const note = (feedback ?? "").trim();
+      if (!note) throw new UserError("Ghi rõ cần sửa gì ở hình, chữ hoặc âm thanh.");
+      job.styled.ceoFix = note.slice(0, 4000);
+      this.setStage(job, "producing", `Yêu cầu sửa bản dựng (giữ kịch bản và giọng): ${note}`);
+      await this.save();
+      this.enqueue(id);
+    } else if (action === "revise") {
       const note = (feedback ?? "").trim();
       if (!note) throw new UserError("Ghi rõ cần sửa gì.");
       this.cancelBg(`ailook:${job.id}`);
@@ -1209,7 +1227,7 @@ export class VideoService extends EventEmitter {
       this.cancelBg(`aifix:${job.id}`);
       this.setStage(job, "stopped", "Bạn đã bỏ video này.");
       await this.save();
-    } else throw new UserError("action phải là revise hoặc reject");
+    } else throw new UserError("action phải là revise, revise_film hoặc reject");
   }
 
   async publish(id: string, opts: { youtube?: boolean; facebook?: boolean; privacy?: string; publishAt?: string }): Promise<void> {
@@ -1348,12 +1366,18 @@ export class VideoService extends EventEmitter {
     const job = this.needJob(id);
     if (!job.scenes?.length) throw new UserError(job.engine === "lumreels" ? "Video LumReels không tách riêng giọng đọc — tải MP4." : "Video này chưa có giọng đọc.");
     const dir = this.jobDir(job.id);
-    const file = path.join(dir, `narration-${hash(...job.scenes.map((a) => a.audio))}.wav`);
+    const pauses = this.beatPauses(job);
+    const file = path.join(dir, `narration-${hash(...job.scenes.map((a) => a.audio), ...(pauses.some(Boolean) ? pauses.map(String) : []))}.wav`);
     if (!(await exists(file))) {
       const clips = await Promise.all(job.scenes.map(async (a) => parseWav(await readFile(path.join(dir, a.audio)))));
-      await writeFile(file, encodeWav(concatPcm(clips, 0).pcm));
+      await writeFile(file, encodeWav(concatPcm(clips, pauses).pcm));
     }
     return { name: `${fileSlug(job.script?.title ?? job.topic)}-giong-doc.wav`, path: file };
+  }
+
+  /** Seconds of silence before each scene of the narration: a styled film pauses before its turn and its peak, every other video nowhere. */
+  private beatPauses(job: JobWithSource): number[] {
+    return (job.scenes ?? []).map((_, i) => (job.engine === "styled" && i > 0 && job.script?.scenes[i]?.beat ? BEAT_PAUSE_SEC : 0));
   }
 
   private recordViews(post: { views?: number; statsAt?: string; viewsLog?: { at: string; views: number }[] }, views: number | undefined): void {
@@ -1754,15 +1778,16 @@ export class VideoService extends EventEmitter {
   }
 
   /** With YouTube or Facebook connected, the AI writes the publishing pack before the CEO watches. */
-  private afterRender(job: JobWithSource, note: string): void {
-    job.seoMode = undefined;
+  private afterRender(job: JobWithSource, note: string, keepSeo = false): void {
+    // A cut fixed with the script unchanged keeps its publishing pack (and the owner's edits to it): only the thumbnail is drawn again.
+    job.seoMode = keepSeo && job.seo ? "thumb" : undefined;
     job.aiLook = undefined;
     if (job.aiFix?.status === "applying") {
       if (this.deps.reaVideo) job.aiFix.status = "rechecking";
       else Object.assign(job.aiFix, { status: "done", error: "Không kiểm tra lại được: rea-video đang tắt." });
     } else job.aiFix = undefined; // an analysis of an earlier render does not fit this one
     // When SEO will run, start rea-video AFTER seo finishes so rea-video's heavy lock never stalls SEO thumbnail rendering.
-    if (this.seoWanted(job)) return this.setStage(job, "seo", `${note} AI viết tiêu đề, mô tả, hashtag và ảnh bìa…`);
+    if (this.seoWanted(job)) return this.setStage(job, "seo", job.seoMode === "thumb" ? `${note} Vẽ lại ảnh bìa, gói xuất bản giữ nguyên…` : `${note} AI viết tiêu đề, mô tả, hashtag và ảnh bìa…`);
     // A styled film is drawn in code: there is no AI picture for rea-video to find.
     if (job.engine !== "styled") void this.aiLookCheck(job);
     this.setStage(job, "final_review", `${note} Chờ bạn xem và quyết định đăng.`);
@@ -1890,7 +1915,9 @@ export class VideoService extends EventEmitter {
     if (!style) throw new UserError("Chọn một phong cách phim.");
     if (style.slug === job.styled?.slug) throw new UserError("Phim đang dùng phong cách này.");
     job.styled = { slug: style.slug, name: style.name, by: "ceo", autoApprove: job.styled?.autoApprove, usage: job.styled?.usage };
-    job.feedback.push(`Đổi phong cách phim sang "${style.name}": giữ lời đọc, viết lại phần hình ("visual") của từng cảnh cho hợp phong cách và hướng hình mới.`);
+    // Only the last change of style stands: an earlier one would tell the writers to draw for a style the film no longer has.
+    job.feedback = job.feedback.filter((f) => !isStyleChange(f));
+    job.feedback.push(`${STYLE_CHANGE}"${style.name}": giữ lời đọc, viết lại phần hình ("visual") của từng cảnh cho hợp phong cách và hướng hình mới.`);
     this.setStage(job, "writing", `Bạn đổi phong cách sang "${style.name}".`);
     await this.save();
     this.enqueue(id);
@@ -1898,11 +1925,13 @@ export class VideoService extends EventEmitter {
 
   /**
    * A styled film: our voice for every scene, joined into one narration with
-   * line and word timings; then Claude builds the whole film in the style
-   * (styledFilm.ts) in the job's film/ folder, Gemini looks at frames of it
-   * and Claude fixes what it found, round after round until a look finds
-   * nothing (at most FILM_REVIEW_ROUNDS). A retry repeats neither a finished
-   * build nor a finished round.
+   * line and word timings and its subtitles already grouped; then Claude builds
+   * the whole film in the style (styledFilm.ts) in the job's film/ folder. Code
+   * measures what it can on the build (text against the safe zone, black frames,
+   * the mix), Gemini looks at it, and Claude fixes what both found, round after
+   * round until a look finds nothing (at most FILM_REVIEW_ROUNDS). A retry
+   * repeats neither a finished build nor a finished round. The owner's note at
+   * the final review (`ceoFix`) is fixed in the built film, script and voice kept.
    */
   private async produceStyled(job: JobWithSource, signal: AbortSignal): Promise<void> {
     const script = job.script!;
@@ -1929,99 +1958,227 @@ export class VideoService extends EventEmitter {
     const narration = await this.narrationFile(job.id);
     await copyFile(narration.path, path.join(project, "narration.wav"));
     // Line and word timings over the whole narration, so the film needs no speech recognition;
-    // per scene, its stretch and the second its trigger words are said.
+    // per scene, its stretch, the silence put before it and the second its trigger words are said.
+    const pauses = this.beatPauses(job);
     let at = 0;
     const lines: { scene: number; text: string; start: number; end: number }[] = [];
     const words: { text: string; start: number; end: number }[] = [];
-    const spans: { scene: number; start: number; end: number; trigger?: { words: string; at: number } }[] = [];
+    const spans: FilmSpan[] = [];
     for (const [i, a] of voiced.entries()) {
+      if (pauses[i]) {
+        // The silence closes the scene before it, so the stretches stay end to end.
+        at += pauses[i];
+        spans[i - 1].end = +at.toFixed(3);
+      }
       for (const c of a.captions) {
         lines.push({ scene: i + 1, text: c.text, start: +(at + c.start).toFixed(3), end: +(at + c.end).toFixed(3) });
         for (const w of c.words ?? []) words.push({ text: w.text, start: +(at + w.start).toFixed(3), end: +(at + w.end).toFixed(3) });
       }
       const word = script.scenes[i].triggerWord;
-      spans.push({ scene: i + 1, start: +at.toFixed(3), end: +(at + a.durationSec).toFixed(3), ...(word && a.triggerMs !== undefined ? { trigger: { words: word, at: +(at + a.triggerMs / 1000).toFixed(3) } } : {}) });
+      spans.push({ scene: i + 1, start: +at.toFixed(3), end: +(at + a.durationSec).toFixed(3), ...(pauses[i] ? { pauseBefore: pauses[i] } : {}), ...(word && a.triggerMs !== undefined ? { trigger: { words: word, at: +(at + a.triggerMs / 1000).toFixed(3) } } : {}) });
       at += a.durationSec;
     }
-    await writeFile(path.join(project, "narration.json"), JSON.stringify({ seconds: +at.toFixed(3), scenes: spans, lines, words }, null, 1));
+    const cues = filmCues(lines, at, job.format);
+    await writeFile(path.join(project, "narration.json"), JSON.stringify({ seconds: +at.toFixed(3), scenes: spans, cues, lines, words }, null, 1));
     const st = job.styled!;
     st.spans = spans.map(({ scene, start, end }) => ({ scene, start, end }));
     const style = (await this.filmStyles()).find((s) => s.slug === st.slug);
     if (!style) throw new Error(`Không còn phong cách "${st.name}" trong Lemo-Opuscar.`);
-    const brief = { language: job.language, lib: this.deps.styledFilm!.lib, style, project, script, format: job.format, seconds: at, idea: st.idea, notes: job.feedback, library: this.library, model: this.deps.styledFilm!.model };
     const film = path.join(project, "film.mp4");
-    const key = hash("film", style.slug, job.format, langOf(job), script.title, st.idea ?? "", at.toFixed(2), job.feedback.join("\n"), JSON.stringify(script.scenes.map((sc) => [sc.lines.map((l) => l.text), sc.visual, sc.onScreenText ?? "", sc.triggerWord ?? ""])));
-    if (st.builtKey !== key || !(await exists(film))) {
-      this.log(job, `Claude dựng phim phong cách "${style.name}" bằng code (vẽ, nhạc, phụ đề) — thường 30–90 phút, tốn nhiều hạn mức Claude…`);
-      await buildStyledFilm(this.claudeFor(job, "film"), brief, signal);
+    // A change of style is a request to the writers: the script that followed it is what the film is built from.
+    const requests = job.feedback.filter((f) => !isStyleChange(f));
+    const key = hash("film", style.slug, job.format, langOf(job), script.title, st.idea ?? "", at.toFixed(2), requests.join("\n"), JSON.stringify(script.scenes.map((sc) => [sc.lines.map((l) => l.text), sc.visual, sc.onScreenText ?? "", sc.triggerWord ?? ""])));
+    const built = st.builtKey === key && (await exists(film));
+    // The subtitles of a built film are the builder's: ours are only its starting point.
+    if (!built) await writeFile(path.join(project, langOf(job) === "en" ? "subtitles_en.srt" : "subtitles_vi.srt"), cuesSrt(cues));
+    // A note waiting to be fixed in place goes into a build from scratch as one more note.
+    if (!built && st.ceoFix) {
+      st.filmNotes = [...(st.filmNotes ?? []), st.ceoFix];
+      st.ceoFix = undefined;
+    }
+    const check = await copyFile(FILM_CHECK_SRC, path.join(project, FILM_CHECK)).then(() => true, () => false);
+    const brief: FilmBrief & { model?: string } = {
+      language: job.language,
+      lib: this.deps.styledFilm!.lib,
+      style,
+      project,
+      script,
+      format: job.format,
+      seconds: at,
+      idea: st.idea,
+      notes: [...requests, ...(st.filmNotes ?? [])],
+      ownerNotes: job.notes,
+      audience: job.audience,
+      referenceBrief: job.referenceBrief,
+      musicMood: job.musicMood || script.music,
+      reality: realitySection(job.research ?? "") || undefined,
+      fontsDir: await this.filmFonts(),
+      check,
+      library: this.library,
+      model: this.deps.styledFilm!.model,
+    };
+    if (!built) {
+      const resumed = st.buildingKey === key;
+      // What an earlier version of the film rendered is not this film: without these, an old cut would pass for the new build and an old poster for its thumbnail.
+      if (!resumed) await Promise.all(["film.mp4", "poster.jpg"].map((f) => rm(path.join(project, f), { force: true })));
+      st.buildingKey = key;
+      await this.save();
+      this.log(job, `Claude dựng phim phong cách "${style.name}" bằng code (vẽ, nhạc, phụ đề)${resumed ? ", làm tiếp từ phần lần chạy trước đã xong" : ""} — thường 30–90 phút, tốn nhiều hạn mức Claude…`);
+      await buildStyledFilm(this.claudeFor(job, "film"), { ...brief, resumed }, signal);
       if (signal.aborted) return;
       st.builtKey = key;
       await this.save();
+    } else if (st.ceoFix) {
+      const asked = st.ceoFix.split("\n").map((l) => l.trim()).filter(Boolean);
+      this.log(job, "Claude sửa bản dựng theo yêu cầu của bạn, giữ kịch bản và giọng — thường 5–10 phút…");
+      const answer = await fixStyledFilm(this.claudeFor(job, "ceofix"), { ...brief, mode: "ceo", issues: asked.map((problem) => ({ scene: 1, at: 0, problem, fix: "" })) }, signal);
+      if (signal.aborted) return;
+      if (answer) this.log(job, `Claude: ${answer.slice(-1200)}`);
+      st.filmNotes = [...(st.filmNotes ?? []), st.ceoFix];
+      st.ceoFix = undefined;
+      // The cut changed: one more look at it, and one more fix at most.
+      st.review = { key, at: now(), rounds: [], clean: false, done: false, maxRounds: 1 };
+      await this.save();
     }
-    if ((this.deps.collab?.reviewRounds ?? 0) > 0 && ((this.deps.strong && this.deps.aiFixModels) || this.deps.filmWatch)) {
+    if ((this.deps.collab?.reviewRounds ?? 0) > 0) {
       if (st.review?.key !== key) st.review = { key, at: now(), rounds: [], clean: false, done: false };
       const rv = st.review;
-      // Look, fix, look again: until a look finds nothing, at most FILM_REVIEW_ROUNDS rounds. Finished rounds survive a retry.
+      const cap = rv.maxRounds ?? FILM_REVIEW_ROUNDS;
+      // Measure and look, fix, look again: until a look finds nothing, at most `cap` rounds. Finished rounds survive a retry.
       while (!rv.done) {
         const round = rv.rounds.length + 1;
-        const issues = await this.reviewStyledFilm(job, film, style, spans, lines, rv.rounds, signal);
+        // What code can measure joins the first round: Gemini sees a frame or two a scene, code reads every text box of the page.
+        const measured = round === 1 ? await this.measureStyledFilm(job, film, brief, spans, signal) : [];
         if (signal.aborted) return;
-        if (!issues) {
-          // Transient Gemini failure: leave rv.done false if this build is retried later, while proceeding with the built film now.
+        const look = await this.reviewStyledFilm(job, film, style, spans, cues, rv.rounds, cap, signal);
+        if (signal.aborted) return;
+        if (!look && !measured.length) {
+          // Gemini could not look (or is not set up): leave rv.done false for a later retry, and go on with the film as built.
           rv.at = now();
           await this.save();
           break;
         }
+        const issues = [...measured, ...(look?.issues ?? [])].sort((a, b) => a.at - b.at);
         if (!issues.length) Object.assign(rv, { clean: true, done: true });
         else {
-          for (const x of issues) this.log(job, `Gemini · vòng ${round} · cảnh ${x.scene} (${x.at.toFixed(1)} giây): ${x.problem}${x.fix ? ` → ${x.fix}` : ""}`);
-          this.log(job, `Vòng ${round}/${FILM_REVIEW_ROUNDS}: Claude sửa ${issues.length} lỗi Gemini tìm thấy rồi dựng lại phim…`);
-          const answer = await fixStyledFilm(this.claudeFor(job, "fix"), { ...brief, issues, earlier: rv.rounds.map((r) => r.answer) }, signal);
+          for (const x of issues) this.log(job, `${x.source === "check" ? "Máy đo" : "Gemini"} · vòng ${round} · cảnh ${x.scene} (${x.at.toFixed(1)} giây): ${x.problem}${x.fix ? ` → ${x.fix}` : ""}`);
+          this.log(job, `Vòng ${round}/${cap}: Claude sửa ${issues.length} lỗi${measured.length ? ` (${measured.length} do máy đo, ${issues.length - measured.length} do Gemini thấy)` : " Gemini tìm thấy"} rồi dựng lại phim…`);
+          const answer = await fixStyledFilm(this.claudeFor(job, "fix"), { ...brief, issues, mode: look?.via ?? "frames", earlier: rv.rounds.map((r) => r.answer) }, signal);
           if (signal.aborted) return;
           if (answer) this.log(job, `Claude: ${answer.slice(-1200)}`);
           rv.rounds.push({ issues, answer });
-          if (rv.rounds.length >= FILM_REVIEW_ROUNDS) {
+          if (rv.rounds.length >= cap) {
             rv.done = true;
-            this.log(job, `⚠ Đã đủ ${FILM_REVIEW_ROUNDS} vòng xem và sửa — lần sửa cuối chưa được Gemini xem lại, bạn kiểm tra các giây được ghi ở màn xem video.`);
+            this.log(job, `⚠ Đã đủ ${cap} vòng xem và sửa — lần sửa cuối chưa được Gemini xem lại, bạn kiểm tra các giây được ghi ở màn xem video.`);
           }
         }
         rv.at = now();
         await this.save();
       }
     }
-    // Gemini judges the picture and cannot judge the mix: measure it here and report a miss, so the owner can leave a note for the next build.
+    // Gemini judges the picture and cannot judge the mix: the first round measured it for the fix; this is the film as it now stands.
     const mix = await measureMix(film, this.deps.ffmpeg).catch(() => undefined);
     const mixBad = mixProblem(mix);
-    if (mix) this.log(job, mixBad ? `⚠ Âm thanh phim lệch mục tiêu: ${mixBad}. Ghi chú lại để dựng lần sau chỉnh.` : `Âm thanh phim đạt: ${mix.lufs.toFixed(1)} LUFS, đỉnh ${mix.truePeak.toFixed(1)} dBTP.`);
+    st.mix = mix;
+    if (mix) this.log(job, mixBad ? `⚠ Âm thanh phim lệch mục tiêu: ${mixBad}. Bấm "Sửa bản dựng" ở màn xem video để Claude chỉnh mix.` : `Âm thanh phim đạt: ${mix.lufs.toFixed(1)} LUFS, đỉnh ${mix.truePeak.toFixed(1)} dBTP.`);
     const name = `film-${hash(String(Date.now()))}.mp4`; // a new name per build, so the browser never shows a cached old cut
     await copyFile(film, path.join(dir, name));
     job.output = name;
     const sec = (await this.clipTools().duration(path.join(dir, name))) ?? at;
-    job.thumbnail = (await this.frameAt(path.join(dir, name), path.join(dir, `thumb-${name}.png`), sec * 0.3, signal)) ? `thumb-${name}.png` : undefined;
+    // The builder's poster is a frame without subtitles; a frame cut from the film always carries the burned-in subtitle.
+    const poster = path.join(project, "poster.jpg");
+    if (((await stat(poster).catch(() => undefined))?.size ?? 0) > 5000) {
+      const thumb = `thumb-${name}.jpg`;
+      await copyFile(poster, path.join(dir, thumb));
+      job.thumbnail = thumb;
+    } else job.thumbnail = (await this.frameAt(path.join(dir, name), path.join(dir, `thumb-${name}.png`), sec * 0.3, signal)) ? `thumb-${name}.png` : undefined;
     if (signal.aborted) return;
     job.thumbFrame = job.thumbnail;
-    this.afterRender(job, `Phim phong cách "${style.name}" đã xong (${Math.round(sec)} giây).`);
+    // maxRounds marks a cut the owner had fixed in place: its script, and so its publishing pack, did not change.
+    this.afterRender(job, `Phim phong cách "${style.name}" đã xong (${Math.round(sec)} giây).`, st.review?.key === key && st.review.maxRounds !== undefined);
+  }
+
+  /** The shared fonts a styled film may copy from (data/video/fonts), or undefined when the folder holds none. */
+  private async filmFonts(): Promise<string | undefined> {
+    const dir = path.join(this.dataDir, "fonts");
+    return (await readdir(dir).catch(() => [] as string[])).some((f) => /\.(ttf|otf|woff2?)$/i.test(f)) ? dir : undefined;
   }
 
   /**
-   * Gemini looks at frames of the built film — per scene, just after its
-   * trigger words and near its end — for what its builder cannot see in its
+   * What code can tell about a built film without a model: text outside the safe zone, under the
+   * subtitle box or over other text (the page's own window.TEXTS, read by filmCheck.mjs in the
+   * library's headless browser), wholly black stretches, and a mix off its target. Each becomes a
+   * note for the builder. Anything that cannot be measured is skipped with a line in the log.
+   */
+  private async measureStyledFilm(job: JobWithSource, film: string, brief: FilmBrief, spans: FilmSpan[], signal: AbortSignal): Promise<FilmIssue[]> {
+    const issues: FilmIssue[] = [];
+    const sceneAt = (t: number) => Math.max(1, spans.findIndex((sp) => t >= sp.start && t < sp.end) + 1 || spans.length);
+    if ((await exists(path.join(brief.lib, "core", "render", "page.mjs"))) && (await exists(path.join(brief.project, "index.html")))) {
+      const { w, h } = FRAME[job.format];
+      const out = await this.outputOf(process.execPath, [FILM_CHECK_SRC, brief.project, "--lib", brief.lib, "--size", `${w}x${h}`, "--safe", safeArg(job.format), "--json"], signal, 900_000);
+      if (signal.aborted) return [];
+      const report = parseFilmCheck(out);
+      if (!report) this.log(job, "⚠ Máy chưa đo được vị trí chữ của phim (trang không khai báo window.TEXTS hoặc không mở được) — phần này chỉ còn Gemini xem.");
+      else {
+        if (!report.subtitleSeen) this.log(job, "⚠ Trang phim không khai báo hộp phụ đề trong window.TEXTS: máy không đo được phụ đề đè hình.");
+        const found = checkIssues(report.defects, spans);
+        this.log(job, found.length ? `Máy đo vị trí chữ suốt phim: ${report.defects.length} chỗ chữ ra ngoài vùng an toàn, bị phụ đề đè hoặc đè nhau.` : "Máy đo vị trí chữ suốt phim: không chỗ nào ra ngoài vùng an toàn hay đè nhau.");
+        issues.push(...found);
+      }
+    }
+    const seconds = spans[spans.length - 1]?.end ?? 0;
+    const black = await run(this.deps.ffmpeg ?? "ffmpeg", ["-hide_banner", "-nostats", "-i", film, "-vf", "blackdetect=d=1:pic_th=0.995:pix_th=0.06", "-an", "-f", "null", "-"], 20_000, { signal, timeoutMs: 600_000 }).catch(() => "");
+    if (signal.aborted) return [];
+    // A fade from black at the very start, or to black at the very end, is a choice; a black second in between is a break.
+    for (const b of parseBlack(black).filter((x) => x.start > 0.5 && x.end < seconds - 0.5).slice(0, 4)) {
+      issues.push({ scene: sceneAt(b.start), at: +b.start.toFixed(1), problem: `Khung hình đen hoàn toàn từ giây ${b.start.toFixed(1)} tới ${b.end.toFixed(1)}`, fix: "Nối liền hai cảnh; chỉ giữ nếu khung đen là chủ ý của phong cách", source: "check" });
+    }
+    const mixBad = mixProblem(await measureMix(film, this.deps.ffmpeg).catch(() => undefined));
+    if (mixBad) issues.push({ scene: 1, at: 0, problem: `Âm thanh cả phim lệch mục tiêu: ${mixBad}`, fix: "Hạ hoặc nâng bản mix, xử lý đỉnh âm, rồi mux lại bằng mux.sh", source: "check" });
+    return issues;
+  }
+
+  /** What a command printed on stdout, whatever its exit code ("" when it could not run): a check that finds defects exits non-zero. */
+  private outputOf(bin: string, args: string[], signal: AbortSignal, timeoutMs: number): Promise<string> {
+    if (signal.aborted) return Promise.resolve("");
+    return new Promise((resolve) => {
+      const p = spawn(bin, args, { stdio: ["ignore", "pipe", "ignore"], env: childEnv() });
+      let out = "";
+      const stop = () => p.kill("SIGKILL");
+      const timer = setTimeout(stop, timeoutMs);
+      signal.addEventListener("abort", stop, { once: true });
+      const done = (text: string) => {
+        clearTimeout(timer);
+        signal.removeEventListener("abort", stop);
+        resolve(text);
+      };
+      p.stdout!.on("data", (c) => (out = (out + c).slice(-2_000_000)));
+      p.on("error", () => done(""));
+      p.on("close", () => done(out));
+    });
+  }
+
+  /**
+   * Gemini looks at the built film for what its builder cannot see in its
    * own work: wrong Vietnamese on screen, text cut off, subtitles over the
-   * action, a picture that does not show what is said. undefined = it could
+   * action, a picture that does not show what is said. The whole film as a
+   * video when Gemini web is set up (`via: "video"`), else frames of it — per
+   * scene, just after its trigger words and near its end. undefined = it could
    * not look (the film is used as built); a lost sign-in stops the video.
    */
   private async reviewStyledFilm(
     job: JobWithSource,
     film: string,
     style: FilmStyle,
-    spans: { scene: number; start: number; end: number; trigger?: { words: string; at: number } }[],
-    lines: { text: string; start: number; end: number }[],
+    spans: FilmSpan[],
+    cues: FilmCue[],
     earlier: { issues: FilmIssue[]; answer: string }[],
+    cap: number,
     signal: AbortSignal,
-  ): Promise<FilmIssue[] | undefined> {
+  ): Promise<{ issues: FilmIssue[]; via: FixMode } | undefined> {
     if (this.deps.filmWatch) {
       try {
-        return await this.watchStyledFilm(job, film, style, spans, lines, earlier, signal);
+        return { issues: await this.watchStyledFilm(job, film, style, spans, cues, earlier, cap, signal), via: "video" };
       } catch (e) {
         if (signal.aborted) return undefined;
         const canFrames = Boolean(this.deps.strong && this.deps.aiFixModels);
@@ -2040,11 +2197,12 @@ export class VideoService extends EventEmitter {
         if (signal.aborted) return undefined;
         const file = path.join(out, `frame-${String(k + 1).padStart(2, "0")}.jpg`);
         if (!(await this.frameAt(film, file, t.at, signal))) continue;
-        const heard = lines.find((l) => t.at >= l.start && t.at <= l.end) ?? lines.filter((l) => l.start <= t.at).pop();
+        // The whole subtitle on screen then, not the three or four words being said.
+        const heard = cues.find((c) => t.at >= c.start && t.at <= c.end) ?? cues.filter((c) => c.start <= t.at).pop();
         frames.push({ file, scene: t.scene, at: t.at, said: heard?.text ?? "", trigger: t.trigger ? spans[t.scene - 1].trigger?.words : undefined, picture: job.script!.scenes[t.scene - 1].visual });
       }
       if (!frames.length) throw new Error("không lấy được khung hình nào từ film.mp4");
-      this.log(job, `Vòng ${earlier.length + 1}/${FILM_REVIEW_ROUNDS}: Gemini ${model} xem ${frames.length} khung hình của phim${earlier.length ? " sau khi Claude sửa" : ""}: chữ tiếng Việt, phụ đề, hình có khớp lời…`);
+      this.log(job, `Vòng ${earlier.length + 1}/${cap}: Gemini ${model} xem ${frames.length} khung hình của phim${earlier.length ? " sau khi Claude sửa" : ""}: chữ tiếng Việt, phụ đề, hình có khớp lời…`);
       // The groups go to agy together; its own queue (ANTIGRAVITY_CONCURRENCY) decides how many run at once.
       const groups: FilmFrame[][] = [];
       for (let k = 0; k < frames.length; k += 6) groups.push(frames.slice(k, k + 6));
@@ -2080,7 +2238,7 @@ export class VideoService extends EventEmitter {
       if (!found.length && failedGroups > 0) throw new Error("mọi nhóm khung hình đều không xem được");
       const issues = found.flat().sort((a, b) => a.at - b.at);
       if (!issues.length) this.log(job, "Gemini xem xong: không thấy lỗi nào trong các khung hình.");
-      return issues;
+      return { issues, via: "frames" };
     } catch (e) {
       if (signal.aborted) return undefined;
       if ((e as Error).name === "AntigravitySignedOut") throw e;
@@ -2090,7 +2248,7 @@ export class VideoService extends EventEmitter {
   }
 
   /**
-   * The same look as reviewStyledFilm, with the whole film handed over as a video (a 720-pixel copy
+   * The look of reviewStyledFilm with the whole film handed over as a video (a 720-pixel copy
    * with its sound) to Gemini on gemini.google.com, so it sees motion and hears the narration it reads
    * the subtitles against. Throws when it could not look; the caller then falls back to frames.
    */
@@ -2098,9 +2256,10 @@ export class VideoService extends EventEmitter {
     job: JobWithSource,
     film: string,
     style: FilmStyle,
-    spans: { scene: number; start: number; end: number; trigger?: { words: string; at: number } }[],
-    lines: { text: string; start: number; end: number }[],
+    spans: FilmSpan[],
+    cues: FilmCue[],
     earlier: { issues: FilmIssue[]; answer: string }[],
+    cap: number,
     signal: AbortSignal,
   ): Promise<FilmIssue[]> {
     const { model, watch } = this.deps.filmWatch!;
@@ -2115,12 +2274,12 @@ export class VideoService extends EventEmitter {
       scene: sp.scene,
       start: sp.start,
       end: sp.end,
-      said: lines.filter((l) => l.start >= sp.start - 0.01 && l.start < sp.end).map((l) => l.text).join(" "),
+      said: cues.filter((c) => c.scene === sp.scene).map((c) => c.text).join(" "),
       picture: job.script!.scenes[i].visual,
       trigger: sp.trigger,
     }));
     const prompt = filmWatchPrompt({ language: job.language, title: job.script!.title, style, format: job.format, idea: job.styled?.idea, seconds, scenes, earlier });
-    this.log(job, `Vòng ${earlier.length + 1}/${FILM_REVIEW_ROUNDS}: Gemini ${model} xem cả phim (${Math.round(seconds)} giây) trên gemini.google.com${earlier.length ? " sau khi Claude sửa" : ""}: chữ tiếng Việt, phụ đề, hình có khớp lời…`);
+    this.log(job, `Vòng ${earlier.length + 1}/${cap}: Gemini ${model} xem cả phim (${Math.round(seconds)} giây) trên gemini.google.com${earlier.length ? " sau khi Claude sửa" : ""}: chữ tiếng Việt, phụ đề, hình khớp lời, chuyển động và âm thanh…`);
     const text = await watch(prompt, [small], signal);
     let issues: FilmIssue[];
     try {
@@ -2660,7 +2819,8 @@ export class VideoService extends EventEmitter {
       const voicesUsed = series ? [...new Set(script.scenes.flatMap((sc) => sc.lines.map((l) => this.voiceFor(l.speaker, series))))] : [this.voiceOf(job)];
       const cloned = (await this.voices().catch(() => [] as Voice[])).filter((v) => v.label === "Giọng nhái").map((v) => v.name);
       const sfxCount = (job.scenes ?? []).reduce((n, s) => n + (s.ambience ? 1 : 0) + (s.sounds?.length ?? 0), 0);
-      const checks = [...rightsChecks(job, { music: job.musicUsed ? job.musicCredit : undefined, clonedVoices: cloned, voicesUsed, sfxCount }), ...seoChecks(merged, merged.thumbnailText || script.thumbnailText)];
+      const filmCredits = job.engine === "styled" ? await readFile(path.join(this.jobDir(job.id), "film", "CREDITS"), "utf8").catch(() => "") : undefined;
+      const checks = [...rightsChecks(job, { music: job.musicUsed ? job.musicCredit : undefined, clonedVoices: cloned, voicesUsed, sfxCount, filmCredits }), ...seoChecks(merged, merged.thumbnailText || script.thumbnailText)];
       job.seo = { ...merged, thumbnailText: merged.thumbnailText || script.thumbnailText, checks, by: mode === "all" ? by : (job.seo?.by ?? by), at: now() };
     }
     const seo = job.seo!;

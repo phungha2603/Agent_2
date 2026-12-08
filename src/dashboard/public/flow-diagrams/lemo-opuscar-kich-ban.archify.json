@@ -11,7 +11,7 @@
       "url": "https://github.com/phungha2603/Agent_2.git",
       "provider": "github",
       "link_mode": "local-only",
-      "revision": "68cc640d33b45b0dd93c95e24b9e8129892ba5c8"
+      "revision": "7cfda5d3ee7687f1c4e7ff9181914aa3781c4558"
     },
     "translations": {
       "page.title": "{title}",
@@ -130,7 +130,7 @@
       "sources": [
         {
           "path": "src/integrations/video/script.ts",
-          "line": 284,
+          "line": 316,
           "label": "fieldResearchPrompt"
         }
       ]
@@ -168,7 +168,7 @@
       "sources": [
         {
           "path": "src/integrations/video/styledFilm.ts",
-          "line": 257,
+          "line": 354,
           "label": "styleDebate"
         }
       ]
@@ -179,11 +179,11 @@
       "col": 3,
       "type": "backend",
       "label": "Trả lời nhau lần lượt",
-      "sublabel": "Gemini trước · mỗi bên tối đa 5 lượt",
+      "sublabel": "Gemini trước · 5 lượt, cùng phong cách: 2",
       "sources": [
         {
           "path": "src/integrations/video/service.ts",
-          "line": 1868,
+          "line": 1895,
           "label": "chooseStyle"
         }
       ]
@@ -198,7 +198,7 @@
       "sources": [
         {
           "path": "src/integrations/video/styledFilm.ts",
-          "line": 199,
+          "line": 296,
           "label": "styleRulingPrompt"
         }
       ]
@@ -209,11 +209,11 @@
       "col": 4,
       "type": "cloud",
       "label": "Viết kịch bản",
-      "sublabel": "theo phong cách + từ khớp hình",
+      "sublabel": "phong cách · từ khớp hình · chỗ ngừng",
       "sources": [
         {
           "path": "src/integrations/video/collab.ts",
-          "line": 453,
+          "line": 455,
           "label": "scriptDebate"
         }
       ]
@@ -243,7 +243,7 @@
       "sources": [
         {
           "path": "src/integrations/video/collab.ts",
-          "line": 387,
+          "line": 388,
           "label": "styledReviewPrompt"
         }
       ]
@@ -254,11 +254,11 @@
       "col": 5,
       "type": "backend",
       "label": "Đánh bóng kịch bản",
-      "sublabel": "đọc như người xem lướt",
+      "sublabel": "đọc như người xem lướt · sửa hình lặp",
       "sources": [
         {
           "path": "src/integrations/video/service.ts",
-          "line": 1633,
+          "line": 1659,
           "label": "polishScript"
         }
       ]
@@ -273,12 +273,12 @@
       "sources": [
         {
           "path": "src/integrations/video/service.ts",
-          "line": 1173,
+          "line": 1182,
           "label": "decideScript"
         },
         {
           "path": "src/integrations/video/service.ts",
-          "line": 1882,
+          "line": 1909,
           "label": "setFilmStyle"
         }
       ]
@@ -383,8 +383,9 @@
       "dot": "emerald",
       "title": "Chọn phong cách",
       "items": [
-        "Lượt 1: Claude và Gemini tự chọn từ danh mục Lemo-Opuscar, không xem lựa chọn của nhau",
+        "Lượt 1: Claude và Gemini tự chọn từ danh mục Lemo-Opuscar, không xem lựa chọn của nhau; nhóm cần tư liệu thật (Edit & Documentary) chỉ bạn chọn tay được",
         "Sau đó trả lời nhau, Gemini trước; xong khi một bên nhận nguyên văn phong cách và hướng hình của bên kia",
+        "Cả hai cùng chọn một phong cách ngay lượt đầu: chỉ còn 2 lượt, hướng hình gộp ở lượt cuối là bản chốt",
         "Hết 5 lượt mỗi bên mà chưa cùng ý: Gemini quyết định giữa hai đề xuất cuối, màn duyệt kịch bản báo rõ",
         "Bạn chọn sẵn phong cách: hai bên chỉ bàn hướng hình"
       ]
@@ -394,7 +395,9 @@
       "title": "Khác với AI phối hợp",
       "items": [
         "Kịch bản không mang luật ảnh chụp: hình được có chữ và số tiếng Việt, một cảnh được vẽ nhiều vật",
-        "Mỗi cảnh ghi từ khớp hình; không có cách làm clip/ảnh tĩnh, không có mục vật thật",
+        "Mỗi cảnh ghi từ khớp hình; chữ trên màn hình là con số hoặc từ khoá chính duy nhất của cảnh, vẽ liền vào hình",
+        "Nhiều nhất hai cảnh được đánh dấu chỗ ngừng (cú ngoặt, lời giải): giọng đọc lặng gần một giây trước cảnh đó",
+        "Không có cách làm clip/ảnh tĩnh, không có mục vật thật; bản nghiên cứu tả thêm mặt cắt và tỉ lệ thật để code vẽ",
         "Muse góp ý bằng tài khoản không làm được video, các tài khoản còn lại rảnh cho ảnh và clip của video khác"
       ]
     }

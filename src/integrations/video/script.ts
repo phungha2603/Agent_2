@@ -1,6 +1,6 @@
 import { briefControls } from "./brief.js";
 import { langOf, type Language } from "./types.js";
-import type { Callout, Character, Scene, SceneKind, Script, Series, ShotType, VideoDuration, VideoFormat, VideoJob } from "./types.js";
+import type { Callout, Character, Scene, SceneBeat, SceneKind, Script, Series, ShotType, VideoDuration, VideoFormat, VideoJob } from "./types.js";
 
 export const HOOK_WORDS = 14;
 
@@ -29,6 +29,11 @@ export const COMPARE_EXCEPTION = ` The exception is a scene of kind "compare" or
 /** Instead of the one-subject rule on a film drawn in code: its scenes are animated, so a scene can hold more than one thing. */
 /** Goals against a film that feels like slides, for films drawn in code (a judgement for the writer and reviewers; scriptLint checks the two countable signs). */
 export const DIRECTED_RULE = `- Directed, not slides: vary what the pictures do (a build-up, a comparison, a zoom to detail, a number counting, a transformation) instead of repeating one layout; each motion has a reason in the narration (it reveals, compares, or points); the picture shows the idea and the on-screen words only label it; the framing changes where the idea changes. Three scenes in a row that open the same way or lean on text alone are a warning.`;
+
+/** A film drawn in code draws its words itself: what "onScreenText" is there, and what stays in "visual". Shared by the writer, both reviewers and the retention editor. */
+export const FILM_TEXT_RULE = `- onScreenText: the scene's one hero number or key term, at most 5 words (~28 characters) — a number with its unit or a short key phrase (e.g. "3 nguyên lý chính", "Chênh lệch 40%"), never a repeat of the whole line. The builder draws it into the picture in the film's own type, not as a card over the top. Optional: "" on most scenes; give one only where seeing it written helps. Smaller labels on a diagram belong in "visual", and a scene with an onScreenText does not quote the same words again in "visual" — there, say only where it sits and what it does.`;
+/** The one or two places where a film drawn in code gets a real silence: the narration is joined with a pause before these scenes. */
+export const BEAT_RULE = `- beat: optional, on at most two scenes of the whole script and never on scene 1 — "beat": "turn" on the scene where the story turns (the misconception breaks, the surprise lands) or "beat": "peak" on the scene that gives the answer. The voice pauses for most of a second before such a scene, so the picture and the sound can change there. Leave the field out everywhere else.`;
 
 export const ONE_BEAT_RULE = `- One beat per scene: a scene is one animated beat of the film, and its "visual" draws what its lines say, as they say it. When the narration moves on to another idea, that starts a new scene.`;
 /** The Lemo-Opuscar style and agreed look of a styled film (styledFilm.ts); undefined on every other video. */
@@ -122,7 +127,7 @@ export function scriptLint(script: Script, target?: { format: VideoFormat; durat
     }
     // A film drawn in code (triggerWord, no photograph fields): three scenes in a row that begin the same way read as slides.
     if (!typed && script.scenes.some((x) => x.triggerWord) && i >= 2) {
-      const open = (x: Script["scenes"][number]) => x.visual.toLowerCase().split(/\s+/).slice(0, 3).join(" ");
+      const open = (x: Script["scenes"][number]) => x.visual.toLowerCase().replace(/^(an?|the)\s+/, "").split(/\s+/).slice(0, 3).join(" ");
       if (open(sc) && open(sc) === open(script.scenes[i - 1]) && open(sc) === open(script.scenes[i - 2])) issues.push({ scene: i + 1, text: `Ba cảnh liền nhau đều mở "visual" bằng "${open(sc)}": hình lặp một bố cục, dễ thành trình chiếu ảnh — đổi cách hiện (dựng dần, so sánh, phóng to chi tiết, số đếm lên).` });
     }
     for (const c of en ? CLICHES_EN : CLICHES) if (lower.includes(c)) issues.push({ scene: i + 1, text: `Cụm sáo rỗng: "${c}".` });
@@ -132,6 +137,16 @@ export function scriptLint(script: Script, target?: { format: VideoFormat; durat
       const run = sentence.split(/[,;:–—]/).find((part) => words(part) >= noPauseWords);
       if (run) issues.push({ scene: i + 1, text: `${words(run)} từ liền không có dấu câu, giọng đọc sẽ dồn: "${run.trim().slice(0, 60)}…" — thêm dấu phẩy ở chỗ lấy hơi hoặc tách câu.` });
       if ((sentence.match(/,/g) ?? []).length >= LIST_COMMAS) issues.push({ scene: i + 1, text: `Câu liệt kê nhiều vế, giọng máy dễ đọc dồn: "${sentence.slice(0, 60)}…" — giữ nếu mỗi vế ngắn; vế nào dài thì cho thành câu riêng.` });
+    }
+  }
+  // A film drawn in code: four scenes in a row whose pictures do the same thing ("concept" after "concept") is what slides are.
+  if (script.scenes.some((x) => x.triggerWord) && !script.scenes.some((x) => x.shotType)) {
+    let from = 0;
+    for (let i = 1; i <= script.scenes.length; i++) {
+      const kind = script.scenes[from].kind;
+      if (i < script.scenes.length && script.scenes[i].kind === kind) continue;
+      if (kind && i - from >= 4) issues.push({ scene: from + 1, text: `Cảnh ${from + 1}–${i} (${i - from} cảnh liền nhau) cùng loại "${kind}": hình dễ lặp một kiểu như trình chiếu — xen một cảnh so sánh, quy trình hoặc chuyển động.` });
+      from = i;
     }
   }
   if (script.scenes.length >= 5 && script.scenes.some((x) => x.triggerWord) && !script.scenes.some((x) => x.shotType)) {
@@ -155,10 +170,11 @@ export function sceneTiming(script: Script, lang: Language = "vi"): { scene: num
 
 /** Claude as a scrolling viewer: where would people leave, and the script fixed there (plus what the checker found). */
 export function polishPrompt(job: VideoJob, script: Script, brief: string, issues: ScriptIssue[], reviewerNotes?: string): string {
+  const film = styledOf(job);
   return withSetting(job, withLanguage(job, `SCRIPT POLISH: You are the retention editor of a Vietnamese explainer channel. Read the script below as a viewer scrolling Shorts, Reels or YouTube: at every moment they decide whether to stay.
 Topic: ${job.topic}
 Format: ${lengthOf(job)}
-${briefControls(job, "script")}${job.feedback.length ? `--- Owner's requests (they must stay done) ---\n${job.feedback.map((f) => `- ${f}`).join("\n")}\n` : ""}--- Research brief (the only source of facts) ---
+${briefControls(job, "script")}${film ? `--- The film (drawn entirely in code, no photographs) ---\nStyle: ${film.name}\n${film.idea ? `Visual direction agreed for it: ${film.idea}\n` : ""}` : ""}${job.feedback.length ? `--- Owner's requests (they must stay done) ---\n${job.feedback.map((f) => `- ${f}`).join("\n")}\n` : ""}--- Research brief (the only source of facts) ---
 ${brief}
 --- Script (JSON) ---
 ${JSON.stringify(script)}
@@ -168,13 +184,13 @@ ${issues.length ? `--- What a word-counting checker flagged (it cannot hear: fix
 Tasks:
 1. Read it through as that viewer and mark only the places where you would really leave: a slow setup, a line that only repeats, an idea explained before anything concrete, a long stretch with nothing new. The rules below are goals, not a checklist: a line that breaks a rule of thumb and still holds the viewer stays as it is.
 2. Fix those places in the script itself (tighten or cut lines, bring the most surprising fact earlier, add a concrete everyday example, break a sentence that is hard to follow aloud) and leave the rest word for word. A script that already holds needs no change: answer it unchanged and say so in NOTES.
-3. Keep every fact as the brief has it: no new claims, numbers or names. Keep the length within ±10 %, the scene order, the "music" line as it is, and each scene's "kind", "shotType", "realityAnchor", "callout" and "visual" unless you merge or remove that scene. "triggerWord" must stay words the scene's lines still say: when you reword them, copy the new wording.
+3. Keep every fact as the brief has it: no new claims, numbers or names. Keep the length within ±10 %, the scene order, the "music" line as it is, and each scene's ${film ? `"kind" and "beat" unless you merge or remove that scene. "visual" and "onScreenText" stay as they are too, except where the checker or a reviewer's note says the pictures repeat one layout or lean on text: there, rewrite that scene's "visual" (and drop or change its "onScreenText") so the picture does something else, in the film's style and visual direction` : `"kind", "shotType", "realityAnchor", "callout" and "visual" unless you merge or remove that scene`}. "triggerWord" must stay words the scene's lines still say: when you reword them, copy the new wording.
 Rules:
 ${HOOK_RULE}
 ${SPOKEN_RULES}
 ${BREATH_RULE}
-${styledOf(job) ? ONE_BEAT_RULE : `${ONE_SUBJECT_RULE}${script.scenes.some((s) => s.kind) ? COMPARE_EXCEPTION : ""}`} (Splitting a scene for this is allowed.)
-
+${film ? ONE_BEAT_RULE : `${ONE_SUBJECT_RULE}${script.scenes.some((s) => s.kind) ? COMPARE_EXCEPTION : ""}`} (Splitting a scene for this is allowed.)
+${film ? `${DIRECTED_RULE}\n${FILM_TEXT_RULE}\n${BEAT_RULE}\n` : ""}
 Answer in two parts:
 NOTES: up to 6 Vietnamese bullet points — where viewers would leave and what you changed${reviewerNotes ? ", and one line per reviewer change saying it is done" : ""}.
 Then exactly one \`\`\`json block: the full revised script in the same JSON shape.`));
@@ -293,10 +309,14 @@ export function bibleText(s: Series): string {
 /** The two parts of the field research, asked as two turns at once: each searches for its own half. */
 export const FIELD_PARTS = { facts: "ĐÃ TRA CỨU", looks: "NGOÀI ĐỜI TRÔNG RA SAO" } as const;
 
+/** A film drawn in code can cut a thing open and enlarge it, which a photograph cannot: section 6 then also needs the inside and the proportions. */
+const drawnInCode = (job: VideoJob) => (job as { engine?: string }).engine === "styled";
+const CUTAWAY = ` This video is drawn in code, which can cut a thing open and enlarge it: for a thing with a mechanism inside, or whose size is set against another, also give its cross-section — the layers or parts inside, in order — and its real proportions, where you found them.`;
+
 export function fieldResearchPrompt(job: VideoJob, part: keyof typeof FIELD_PARTS): string {
   const body = {
     facts: `The facts this video stands on — numbers, how the thing works, what it is made of, how it is sold and used in Vietnam — each on its own line with the site you found it on. Prefer a maker's manual, a standard, a textbook, a public agency or a trade publication to a blog. A fact you looked for and did not find: say so. Never invent a number or a source.`,
-    looks: `The 3–6 things this video will have to show. For each, what a person standing in front of it in Vietnam sees: its shape and its size next to something familiar, its parts and where each sits, what it is made of and its usual colours, the place it is normally found and how it is held or used — and the one thing pictures of it usually get wrong. Plain description from product pages, manuals and repair guides; no comparisons to other things; "không chắc" for a detail you could not confirm.`,
+    looks: `The 3–6 things this video will have to show. For each, what a person standing in front of it in Vietnam sees: its shape and its size next to something familiar, its parts and where each sits, what it is made of and its usual colours, the place it is normally found and how it is held or used — and the one thing pictures of it usually get wrong. Plain description from product pages, manuals and repair guides; no comparisons to other things; "không chắc" for a detail you could not confirm.${drawnInCode(job) ? CUTAWAY : ""}`,
   };
   return withSetting(job, `FIELD RESEARCH: You are the field researcher of a Vietnamese-language channel that explains knowledge. A colleague will write the research brief and an art director the pictures; neither can look anything up, so they work from what you bring back. Search the web before you answer.
 Topic: ${job.topic}
@@ -319,7 +339,7 @@ ${field ? `--- Field research: Gemini searched the web for this video ---\n${fie
 3. Common misconceptions worth correcting.
 4. One simple analogy or example that makes the core idea click.
 5. What NOT to say: claims that would be misleading or unsafe.
-6. What it looks like in real life: the 3–6 things this video will have to show. For each, what a person standing in front of it in Vietnam sees — its shape and size next to something familiar, its parts and where each sits, what it is made of and its usual colours, the place it is normally found and how it is held or used — and the one thing pictures of it usually get wrong. ${field ? 'Start from the field research\'s "NGOÀI ĐỜI TRÔNG RA SAO" and judge it: keep what holds, correct what you know to be wrong (mark each correction "Claude sửa: …" with the reason), and drop what does not fit this video. ' : ""}Plain description, no comparisons to other things; say "không chắc" for a detail you are not sure of. The pictures are drawn from this section, so a wrong detail here becomes a wrong picture.`));
+6. What it looks like in real life: the 3–6 things this video will have to show. For each, what a person standing in front of it in Vietnam sees — its shape and size next to something familiar, its parts and where each sits, what it is made of and its usual colours, the place it is normally found and how it is held or used — and the one thing pictures of it usually get wrong. ${field ? 'Start from the field research\'s "NGOÀI ĐỜI TRÔNG RA SAO" and judge it: keep what holds, correct what you know to be wrong (mark each correction "Claude sửa: …" with the reason), and drop what does not fit this video. ' : ""}Plain description, no comparisons to other things; say "không chắc" for a detail you are not sure of.${drawnInCode(job) ? CUTAWAY : ""} The pictures are drawn from this section, so a wrong detail here becomes a wrong picture.`));
 }
 
 export function outlinePrompt(job: VideoJob, series: Series, previous: { episode: number; summary: string }[]): string {
@@ -372,7 +392,8 @@ ${diagrams ? `  "diagram": drawn by code as motion graphics. For what a camera c
 - callout: only on a "still" scene, and on most of them — {"what": the one part to point at, 2–8 Vietnamese words naming something the picture visibly shows, "kind": "ring" (an outline around it) | "arrow" (an arrow to a small part, or to one of several alike) | "loupe" (a round magnifier showing a detail too small to see at full frame), "label": at most 3 Vietnamese words written next to it — its name, or a number with its unit the line says; "" for none}. null when the whole picture is the point and nothing in it needs finding.`
           : film
             ? `
-- triggerWord: the 1–4 words of this scene's lines, copied exactly, that name what the animation shows — the moment picture and voice have to meet: the builder times the drawing so that thing is on screen when they are said.`
+- triggerWord: the 1–4 words of this scene's lines, copied exactly, that name what the animation shows — the moment picture and voice have to meet: the builder times the drawing so that thing is on screen when they are said.
+${BEAT_RULE}`
             : ""
       }`;
   const revision = opts.previousScript
@@ -392,7 +413,7 @@ ${series ? '- The first scene opens on the concrete question or conflict within 
 ${BREATH_RULE}
 ${film ? `${ONE_BEAT_RULE}\n${DIRECTED_RULE}` : `${ONE_SUBJECT_RULE}${series ? "" : COMPARE_EXCEPTION}`}
 - Each scene: 1–4 lines and one picture. visual: ${visual}${kinds}
-- onScreenText: a small one-line card at the top of the frame, at most 5 words (~28 characters) — a number with its unit or a short key phrase (e.g. "3 nguyên lý chính", "Chênh lệch 40%"), never a repeat of the whole line. Optional: "" on most scenes. A card on every scene looks like a template; give one only where seeing it written helps — a number, a term to remember, the main takeaway.
+${film ? FILM_TEXT_RULE : `- onScreenText: a small one-line card at the top of the frame, at most 5 words (~28 characters) — a number with its unit or a short key phrase (e.g. "3 nguyên lý chính", "Chênh lệch 40%"), never a repeat of the whole line. Optional: "" on most scenes. A card on every scene looks like a template; give one only where seeing it written helps — a number, a term to remember, the main takeaway.`}
 - title: at most 70 characters, honest — it must not promise what the video does not deliver.
 - description: 2–4 sentences, then 3–5 hashtags on the last line.
 - tags: 5–12 short tags. thumbnailText: at most 5 words, different from the title.
@@ -539,6 +560,7 @@ export function parseScript(text: string, speakers?: string[]): Script {
     const truth = s(anchor?.truth ?? anchor?.physical_truth).slice(0, 300);
     const setting = s(anchor?.setting ?? anchor?.setting_locale).slice(0, 200);
     const callout = shotType === "still" ? calloutOf(sc?.callout) : undefined;
+    const beat = sc?.beat === "turn" || sc?.beat === "peak" ? (sc.beat as SceneBeat) : undefined;
     return {
       lines,
       visual,
@@ -549,8 +571,12 @@ export function parseScript(text: string, speakers?: string[]): Script {
       ...(trigger && matchesTriggerWord(spoken, trigger) ? { triggerWord: trigger } : {}),
       ...(truth ? { realityAnchor: { truth, ...(setting ? { setting } : {}) } } : {}),
       ...(callout ? { callout } : {}),
+      ...(beat ? { beat } : {}),
     };
   });
+  // Two silences at most, and none before the film has begun.
+  let beats = 0;
+  for (const [i, sc] of scenes.entries()) if (sc.beat && (i === 0 || ++beats > 2)) delete sc.beat;
   return {
     title: title.slice(0, 100), // YouTube's limit
     description: s(o.description).slice(0, 4900),

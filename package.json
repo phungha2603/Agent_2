@@ -15,7 +15,8 @@
     "test": "vitest run",
     "video:youtube-auth": "tsx src/scripts/youtubeAuth.ts",
     "telegram:setup": "tsx src/scripts/telegramSetup.ts",
-    "trends:report": "tsx src/scripts/trendReport.ts"
+    "trends:report": "tsx src/scripts/trendReport.ts",
+    "video:film-metrics": "tsx src/scripts/filmMetrics.ts"
   },
   "dependencies": {
     "@modelcontextprotocol/sdk": "^1.12.0",

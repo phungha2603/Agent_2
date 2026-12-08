@@ -41,6 +41,8 @@ export interface ScriptLine {
  * case, motion = something that has to move to be understood.
  */
 export type SceneKind = "concept" | "compare" | "process" | "example" | "motion";
+/** Styled films: the scene where the story turns, or the one that gives the answer. The narration pauses before it. */
+export type SceneBeat = "turn" | "peak";
 
 /** Who the explainer is for: sets the words and the depth. */
 export type Audience = "general" | "student" | "expert";
@@ -74,6 +76,8 @@ export interface Scene {
   realityAnchor?: { truth: string; setting?: string };
   /** still scenes: what to point at when the trigger word is said. */
   callout?: Callout;
+  /** Styled films, at most two scenes of a script: a short silence is put into the narration before this scene. */
+  beat?: SceneBeat;
 }
 
 export interface Script {
