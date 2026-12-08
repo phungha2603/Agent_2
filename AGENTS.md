@@ -87,6 +87,7 @@ docs/             tài liệu chi tiết (xem bên dưới)
 - Store lấy `data/` từ `process.cwd()` lúc import: test dùng `process.chdir(tmp)` + `vi.resetModules()` + `import()` động (xem `test/scheduler.test.ts`).
 - Không đếm token, chi phí hay đọc hạn mức của Claude/Gemini (đã gỡ 03/12/2026). Ngoại lệ duy nhất: token Claude của phim phong cách (xem [docs/architecture.md](docs/architecture.md)).
 - Giao diện: không emoji làm icon, không glow/gradient màu; chữ ≥ 12px; chi tiết ở [docs/dashboard-ui.md](docs/dashboard-ui.md).
+- Cài skill/plugin/repo từ ngoài: quét `skillevaluator tier1 <thư-mục> --no-llm` trước và báo kết quả cho người dùng (quy tắc toàn cục ở `~/.claude/CLAUDE.md`, hook `~/.claude/hooks/skill-scan-gate.sh` chặn `npx skills add`/`claude plugin install` tới khi quét xong). Không dùng `-y` để bỏ qua cảnh báo.
 - Chỉ commit/push khi được yêu cầu. Nhánh làm việc: `claude/eager-ramanujan-ek5fpm`, PR vào `main`. Commit viết tiếng Anh.
 
 ## Tài liệu chi tiết
