@@ -1,7 +1,7 @@
 import { AUDIENCE } from "./brief.js";
 import { sanitizeYoutubeTags } from "./publish.js";
 import { extractJson, lengthOf, withLanguage } from "./script.js";
-import type { Language, Script, SeoPack, VideoJob } from "./types.js";
+import type { Language, Script, SeoPack, VideoFormat, VideoJob } from "./types.js";
 
 /**
  * The publishing pack written after the render (automatically once YouTube
@@ -16,7 +16,7 @@ export type SeoDraft = Omit<SeoPack, "checks" | "by" | "at">;
 /** What a regeneration rewrites: everything, or one part kept apart from the CEO's edits to the rest. */
 export type SeoPart = "all" | "titles" | "points" | "followups";
 
-export function seoPrompt(job: VideoJob, script: Script, platforms: string[]): string {
+export function seoPrompt(job: VideoJob, script: Script, platforms: string[], chapters?: ChapterBrief[]): string {
   return withLanguage(job, `SEO: You write the publishing pack of a finished Vietnamese explainer video for ${platforms.join(" and ")}. The channel's credibility matters more than one click.
 Topic: ${job.topic || script.title}
 Video: ${lengthOf(job)}
@@ -26,16 +26,17 @@ Working description: ${script.description}
 ${script.scenes.map((s, i) => `${i + 1}. ${s.lines.map((l) => l.text).join(" ")}`).join("\n")}
 
 Write in natural Vietnamese (with diacritics), honest to what the video actually says:
-- titles: exactly 3 variants, each at most 70 characters, the main search phrase near the start: (1) a curiosity hook — a real question or surprising fact from the video, (2) a concrete number or result from the video, (3) plain and descriptive. Controlled hooks only: no ALL CAPS, at most one "?" or "!", no "SỐC", "kinh hoàng", "không thể tin nổi", "sự thật bị che giấu", no promise the video does not keep.
+- titles: exactly 3 variants, each at most 60 characters (a desktop search cuts there), the main search phrase and the subject inside the first 40 (a phone feed cuts there): (1) a curiosity hook — a real question or surprising fact from the video, (2) a concrete number or result from the video, (3) plain and descriptive. Controlled hooks only: no ALL CAPS, at most one "?" or "!", no "SỐC", "kinh hoàng", "không thể tin nổi", "sự thật bị che giấu", no promise the video does not keep.
 - description: 2 short paragraphs (the first 2 lines alone must make someone click: repeat the search phrase naturally). No links, no hashtags, no bullet list inside it, at most 1200 characters.
 - keyPoints: exactly 3 key takeaways of the video, each one sentence of at most 18 words, concrete (numbers and names from the script), in the order the video gives them.
 - followUps: 3–5 next video topics that follow from this one (a deeper "why", a related phenomenon, a common follow-up question), each phrased as a short video topic of at most 12 words; none may repeat this video.
 - hashtags: 3–6, each "#" + words joined without spaces (e.g. "#KhoaHoc"), the most specific first.
 - tags: 8–15 YouTube keywords, lowercase Vietnamese, from specific to broad.
-- thumbnailText: 2–5 words that make the picture intriguing; not a title again.
-- Never name a brand, a celebrity, a film or a song unless the script itself is about it; no claims the script does not make.
+- thumbnailText: 2–5 words that make the picture intriguing; none of its words may repeat a word of the title — different words, same promise.
+- queries: exactly 3 phrases of 2–6 words that a viewer would really type into YouTube search to find this video; the title and the first two lines of the description must hold their words.
+${chapters?.length ? `- chapters: exactly ${chapters.length} short chapter titles (at most 40 characters, no timestamps, no numbering), one per stretch below, in order, each naming what that stretch is about:\n${chapters.map((c, i) => `  ${i + 1}. (${stamp(c.at)}) ${c.said}`).join("\n")}\n` : ""}- Never name a brand, a celebrity, a film or a song unless the script itself is about it; no claims the script does not make.
 Answer with exactly one \`\`\`json block:
-{"titles": ["...", "...", "..."], "description": "...", "keyPoints": ["...", "...", "..."], "followUps": ["..."], "hashtags": ["#..."], "tags": ["..."], "thumbnailText": "..."}`);
+{"titles": ["...", "...", "..."], "description": "...", "keyPoints": ["...", "...", "..."], "followUps": ["..."], "hashtags": ["#..."], "tags": ["..."], "queries": ["...", "...", "..."],${chapters?.length ? ' "chapters": ["..."],' : ""} "thumbnailText": "..."}`);
 }
 
 const str = (v: unknown) => (typeof v === "string" ? v.trim() : "");
@@ -62,7 +63,7 @@ export function clickbaitIssues(title: string): string[] {
   if (longCaps.length > 1 || allCaps.length > 2) issues.push("viết hoa toàn bộ");
   if ((title.match(/[!?]/g) ?? []).length > 1) issues.push("nhiều dấu ! hoặc ?");
   if (/\p{Extended_Pictographic}/u.test(title)) issues.push("có emoji");
-  if (title.length > 70) issues.push(`dài ${title.length} ký tự (nên ≤ 70)`);
+  if (title.length > 60) issues.push(`dài ${title.length} ký tự (tìm kiếm trên máy tính cắt ở khoảng 60)`);
   return issues;
 }
 
@@ -89,6 +90,8 @@ export function parseSeo(text: string): SeoDraft {
     hashtags,
     tags,
     thumbnailText: str(o?.thumbnailText).slice(0, 60),
+    queries: list(o?.queries, 3, 80),
+    chapterTitles: list(o?.chapters, 8, 60).map(cleanYt),
   };
 }
 
@@ -103,6 +106,102 @@ export function mockSeo(script: Script, lang: Language = "vi"): SeoDraft {
     tags: sanitizeYoutubeTags(script.tags),
     thumbnailText: script.thumbnailText,
   };
+}
+
+const mmss = (n: number) => String(n).padStart(2, "0");
+/** A time in the form YouTube chapters use: 0:00, 12:05, 1:02:03. */
+export const stamp = (sec: number): string => {
+  const t = Math.max(0, Math.floor(sec));
+  const h = Math.floor(t / 3600);
+  const m = Math.floor((t % 3600) / 60);
+  return h ? `${h}:${mmss(m)}:${mmss(t % 60)}` : `${m}:${mmss(t % 60)}`;
+};
+
+export interface ChapterPlan {
+  at: number;
+  /** First and last scene (1-based) of the chapter. */
+  scenes: [number, number];
+}
+export interface ChapterBrief {
+  at: number;
+  said: string;
+}
+const MIN_CHAPTER = 10;
+
+/**
+ * Where the chapters of a long film fall, from the exact scene timings: 3–8 stretches of about
+ * equal length, each at least 10 s (YouTube drops the whole list otherwise). Under a minute or
+ * not a horizontal film there are none.
+ */
+export function planChapters(spans: { scene: number; start: number; end: number }[], format: VideoFormat): ChapterPlan[] | undefined {
+  if (format !== "long" || !spans.length) return undefined;
+  const total = spans[spans.length - 1].end;
+  if (total < 60) return undefined;
+  const want = Math.max(3, Math.min(8, Math.round(total / 75)));
+  const goal = total / want;
+  const out: ChapterPlan[] = [];
+  let from = 0;
+  for (let i = 0; i < spans.length; i++) {
+    const open = spans[from].start;
+    const lastScene = i === spans.length - 1;
+    if (lastScene || (spans[i].end - open >= goal && out.length < want - 1 && total - spans[i].end >= MIN_CHAPTER)) {
+      out.push({ at: out.length ? +open.toFixed(1) : 0, scenes: [spans[from].scene, spans[i].scene] });
+      from = i + 1;
+    }
+  }
+  // A short tail folds into the chapter before it.
+  while (out.length > 1 && total - out[out.length - 1].at < MIN_CHAPTER) {
+    const last = out.pop()!;
+    out[out.length - 1].scenes[1] = last.scenes[1];
+  }
+  return out.length >= 3 ? out : undefined;
+}
+
+/** What each planned chapter says, for the AI that names them. */
+export function chapterBriefs(plan: ChapterPlan[], script: Script): ChapterBrief[] {
+  return plan.map((p) => ({ at: p.at, said: script.scenes.slice(p.scenes[0] - 1, p.scenes[1]).map((s) => s.lines.map((l) => l.text).join(" ")).join(" ").slice(0, 220) }));
+}
+
+/** The plan with its titles; undefined when the titles do not fit it or the list would not render on YouTube. */
+export function buildChapters(plan: ChapterPlan[] | undefined, titles: string[] | undefined): { at: number; title: string }[] | undefined {
+  if (!plan || !titles || titles.length !== plan.length) return undefined;
+  const chapters = plan.map((p, i) => ({ at: p.at, title: cleanYt(titles[i]).replace(/^\d+[.)]\s*/, "").slice(0, 60) }));
+  const valid = chapters.length >= 3 && chapters[0].at === 0 && chapters.every((c, i) => c.title && (i === 0 || c.at - chapters[i - 1].at >= MIN_CHAPTER));
+  return valid ? chapters : undefined;
+}
+
+export const chaptersBlock = (chapters?: { at: number; title: string }[]) => (chapters?.length ? chapters.map((c) => `${stamp(c.at)} ${c.title}`).join("\n") : "");
+
+const STOP = new Set(["và", "của", "là", "có", "không", "sao", "vì", "tại", "gì", "thế", "nào", "một", "những", "các", "cho", "với", "này", "khi", "để", "the", "a", "an", "of", "to", "in", "and", "is", "why", "how", "what"]);
+const contentWords = (t: string) => (t.toLowerCase().match(/[\p{L}\p{N}]+/gu) ?? []).filter((w) => w.length >= 2 && !STOP.has(w));
+
+/** Title, thumbnail text and search phrases judged as one set; each result is tagged "seo" so an edit replaces them. */
+export function seoChecks(seo: { title: string; description: string; thumbnailText: string; queries?: string[] }, thumb = seo.thumbnailText): { ok: boolean; text: string; tag: "seo" }[] {
+  const out: { ok: boolean; text: string; tag: "seo" }[] = [];
+  const titleWords = new Set(contentWords(seo.title));
+  const thumbWords = contentWords(thumb);
+  if (thumbWords.length) {
+    const repeated = thumbWords.filter((w) => titleWords.has(w));
+    out.push(
+      repeated.length / thumbWords.length >= 0.5
+        ? { ok: false, text: `Chữ ảnh bìa lặp tiêu đề ("${[...new Set(repeated)].join(", ")}"): hai chỗ nói cùng một ý, nên đổi chữ ảnh bìa sang từ khác, cùng lời hứa.`, tag: "seo" }
+        : { ok: true, text: "Chữ ảnh bìa không lặp tiêu đề.", tag: "seo" },
+    );
+  }
+  const head = `${seo.title} ${seo.description.slice(0, 160)}`.toLowerCase();
+  const queries = (seo.queries ?? []).filter(Boolean);
+  if (queries.length) {
+    const missing = queries.filter((q) => {
+      const w = contentWords(q);
+      return w.length && w.filter((x) => head.includes(x)).length / w.length < 0.7;
+    });
+    out.push(
+      missing.length > queries.length / 3
+        ? { ok: false, text: `Tiêu đề và hai dòng đầu mô tả chưa chứa từ của cụm người xem sẽ gõ: ${missing.map((q) => `"${q}"`).join(", ")}. Sửa tiêu đề hoặc mô tả cho có từ đó.`, tag: "seo" }
+        : { ok: true, text: `Tiêu đề và hai dòng đầu mô tả chứa từ của các cụm tìm kiếm: ${queries.map((q) => `"${q}"`).join(", ")}.`, tag: "seo" },
+    );
+  }
+  return out;
 }
 
 /** A regenerated part merged into the pack; the parts not asked for keep the CEO's edits. */
@@ -181,7 +280,7 @@ export function publishText(script: Script, seo?: SeoPack, music?: MusicCredit, 
     const full = credit ? `${base}\n\n${credit}` : base;
     return { ...script, title: cleanYt(script.title).slice(0, 100), description: full.slice(0, 5000), tags: sanitizeYoutubeTags(script.tags) };
   }
-  const tail = [keyPointsBlock(seo.keyPoints, lang), credit, seo.hashtags.join(" ")].filter(Boolean).map(cleanYt);
+  const tail = [chaptersBlock(seo.chapters), keyPointsBlock(seo.keyPoints, lang), credit, seo.hashtags.join(" ")].filter(Boolean).map(cleanYt);
   const tailText = tail.join("\n\n");
   // Keep total description within YouTube's 5,000-char hard limit without clipping credits or hashtags.
   const room = Math.max(0, 5000 - (tailText ? tailText.length + 2 : 0));
