@@ -28,6 +28,7 @@ Trạng thái: `Chờ chốt` (cần mày quyết định) · `Chờ yêu cầu`
 ## Cách cập nhật
 
 - Có việc mới được nhắc tới mà chưa làm: thêm **một dòng** vào bảng, kèm "đang chờ gì". Việc phức tạp thì tạo `docs/plan-<tên>.md` và trỏ tới.
+- Mỗi việc được giao, **hỏi lại người dùng** (ví dụ bằng `AskUserQuestion`) xem có cần tạo file chi tiết riêng để `PLAN.md` trỏ tới không; không tự quyết thay. Nếu cần, file đó phải đủ chi tiết để model nhỏ hơn (Sonnet…) làm theo mà không phải hỏi lại: quyết định đã chốt và lý do; file và hàm cần sửa; các bước theo thứ tự, mỗi bước có tiêu chí xong (lệnh/test phải qua); việc không được làm; chỗ nào phải chờ người dùng chốt.
 - Việc đổi trạng thái: sửa dòng đó, rồi sửa ngày "Cập nhật lần cuối".
 - Việc xong: chuyển thành một dòng ở "Đã xong gần đây" (giữ tối đa 5 dòng), xoá khỏi bảng.
 - Việc bị bỏ: xoá khỏi bảng và ghi một dòng lý do vào file chi tiết (nếu có).
