@@ -353,6 +353,7 @@ function topicCard(t, pinnedIds) {
         <h3 class="tr-title">${esc(t.title)}</h3>
         <div class="tr-actions">
           <button class="tr-icon-btn" data-action="tr-copy" data-id="${esc(t.id)}" title="Sao chép ý tưởng" aria-label="Sao chép ý tưởng">${ico("copy")}</button>
+          <button class="tr-icon-btn" data-action="tr-video" data-id="${esc(t.id)}" title="Làm Auto Video từ chủ đề này (phim phong cách, có sẵn nguồn tin để trích dẫn)" aria-label="Làm Auto Video từ chủ đề này">${ico("play")}</button>
           <button class="tr-icon-btn" data-action="tr-pin" data-id="${esc(t.id)}" title="${pinned ? "Bỏ ghim" : "Ghim chủ đề"}" aria-label="${pinned ? "Bỏ ghim chủ đề" : "Ghim chủ đề"}" aria-pressed="${pinned}">${ico("star")}</button>
         </div>
       </div>
@@ -458,6 +459,11 @@ function ideaText(t) {
   const links = t.items.slice(0, 3).map((i) => i.url).join(", ");
   return [`Chủ đề: ${t.title}`, t.summary && `Tóm tắt: ${t.summary}`, t.angles.length && `Góc khai thác:\n${t.angles.map((a) => `- ${a}`).join("\n")}`, links && `Nguồn: ${links}`].filter(Boolean).join("\n");
 }
+/** The topic's own news as the "tài liệu tham khảo" of an Auto Video, so the script can cite them. */
+function videoSources(t) {
+  const lines = t.items.slice(0, 12).map((i) => `- [${i.source}] ${i.title} — ${i.url}`);
+  return [`Chủ đề đang nóng: ${t.title}`, t.summary && `Tóm tắt: ${t.summary}`, t.angles.length && `Góc khai thác:\n${t.angles.map((x) => `- ${x}`).join("\n")}`, `Tin gốc (khi dùng thông tin từ tin nào thì nêu nguồn của tin đó):\n${lines.join("\n")}`].filter(Boolean).join("\n\n").slice(0, 8000);
+}
 async function copyText(text, done) {
   try {
     await navigator.clipboard.writeText(text);
@@ -531,6 +537,15 @@ document.addEventListener("click", async (e) => {
     const t = findTopic(id);
     const angle = t?.angles[Number(btn.dataset.i)];
     if (angle) copyText(`${t.title}\n${angle}`, "Đã sao chép góc khai thác.");
+  } else if (action === "tr-video") {
+    const t = findTopic(id);
+    if (!t) return;
+    try {
+      localStorage.setItem("vid-from-trend", JSON.stringify({ topic: t.title, sources: videoSources(t), at: Date.now() }));
+    } catch {
+      return toast("Trình duyệt không cho lưu tạm: không chuyển được sang Auto Video.");
+    }
+    location.href = "/video";
   } else if (action === "tr-pin") {
     togglePin(id);
     renderControls();
