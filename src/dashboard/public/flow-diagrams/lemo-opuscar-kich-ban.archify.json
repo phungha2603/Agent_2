@@ -11,7 +11,7 @@
       "url": "https://github.com/phungha2603/Agent_2.git",
       "provider": "github",
       "link_mode": "local-only",
-      "revision": "68cc640d33b45b0dd93c95e24b9e8129892ba5c8"
+      "revision": "7cfda5d3ee7687f1c4e7ff9181914aa3781c4558"
     },
     "translations": {
       "page.title": "{title}",
@@ -130,7 +130,7 @@
       "sources": [
         {
           "path": "src/integrations/video/script.ts",
-          "line": 284,
+          "line": 316,
           "label": "fieldResearchPrompt"
         }
       ]
@@ -168,7 +168,7 @@
       "sources": [
         {
           "path": "src/integrations/video/styledFilm.ts",
-          "line": 257,
+          "line": 354,
           "label": "styleDebate"
         }
       ]
@@ -183,7 +183,7 @@
       "sources": [
         {
           "path": "src/integrations/video/service.ts",
-          "line": 1868,
+          "line": 1895,
           "label": "chooseStyle"
         }
       ]
@@ -198,7 +198,7 @@
       "sources": [
         {
           "path": "src/integrations/video/styledFilm.ts",
-          "line": 199,
+          "line": 296,
           "label": "styleRulingPrompt"
         }
       ]
@@ -213,7 +213,7 @@
       "sources": [
         {
           "path": "src/integrations/video/collab.ts",
-          "line": 453,
+          "line": 455,
           "label": "scriptDebate"
         }
       ]
@@ -243,7 +243,7 @@
       "sources": [
         {
           "path": "src/integrations/video/collab.ts",
-          "line": 387,
+          "line": 388,
           "label": "styledReviewPrompt"
         }
       ]
@@ -258,7 +258,7 @@
       "sources": [
         {
           "path": "src/integrations/video/service.ts",
-          "line": 1633,
+          "line": 1659,
           "label": "polishScript"
         }
       ]
@@ -273,12 +273,12 @@
       "sources": [
         {
           "path": "src/integrations/video/service.ts",
-          "line": 1173,
+          "line": 1182,
           "label": "decideScript"
         },
         {
           "path": "src/integrations/video/service.ts",
-          "line": 1882,
+          "line": 1909,
           "label": "setFilmStyle"
         }
       ]

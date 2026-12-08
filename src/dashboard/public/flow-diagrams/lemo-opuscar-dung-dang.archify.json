@@ -11,7 +11,7 @@
       "url": "https://github.com/phungha2603/Agent_2.git",
       "provider": "github",
       "link_mode": "local-only",
-      "revision": "68cc640d33b45b0dd93c95e24b9e8129892ba5c8"
+      "revision": "7cfda5d3ee7687f1c4e7ff9181914aa3781c4558"
     },
     "translations": {
       "page.title": "{title}",
@@ -124,12 +124,12 @@
       "sources": [
         {
           "path": "src/integrations/video/service.ts",
-          "line": 1173,
+          "line": 1182,
           "label": "decideScript"
         },
         {
           "path": "src/integrations/video/service.ts",
-          "line": 1882,
+          "line": 1909,
           "label": "setFilmStyle"
         }
       ]
@@ -144,7 +144,7 @@
       "sources": [
         {
           "path": "src/integrations/video/service.ts",
-          "line": 1905,
+          "line": 1936,
           "label": "produceStyled"
         }
       ]
@@ -159,7 +159,7 @@
       "sources": [
         {
           "path": "src/integrations/video/styledFilm.ts",
-          "line": 392,
+          "line": 660,
           "label": "buildStyledFilm"
         }
       ]
@@ -170,7 +170,14 @@
       "col": 3,
       "type": "security",
       "label": "Máy đo bản dựng",
-      "sublabel": "chữ, khung đen, âm thanh · 0 token"
+      "sublabel": "chữ, khung đen, âm thanh · 0 token",
+      "sources": [
+        {
+          "path": "src/integrations/video/service.ts",
+          "line": 2113,
+          "label": "measureStyledFilm"
+        }
+      ]
     },
     {
       "id": "look",
@@ -182,7 +189,7 @@
       "sources": [
         {
           "path": "src/integrations/video/service.ts",
-          "line": 2006,
+          "line": 2169,
           "label": "reviewStyledFilm"
         }
       ]
@@ -197,7 +204,7 @@
       "sources": [
         {
           "path": "src/integrations/video/styledFilm.ts",
-          "line": 494,
+          "line": 934,
           "label": "fixStyledFilm"
         }
       ]
@@ -212,7 +219,7 @@
       "sources": [
         {
           "path": "src/integrations/video/service.ts",
-          "line": 2565,
+          "line": 2788,
           "label": "seoJob"
         }
       ]
@@ -227,7 +234,7 @@
       "sources": [
         {
           "path": "src/integrations/video/service.ts",
-          "line": 1192,
+          "line": 1204,
           "label": "decideFinal"
         }
       ]
