@@ -368,6 +368,30 @@ const THREE_NOTES = `- 3D notes (three.js r170, the version in the library's nod
   · Contact shadow: there is no ContactShadows class; fake it with a plane carrying a radial-gradient texture.
 `;
 
+/** Where a finished film's mix must land: the target is −14 LUFS, and a true peak above this clips on some players. */
+export const MIX_TARGET = { lufs: -14, tolerance: 2.5, maxTruePeak: -1 };
+
+/** What is wrong with a finished film's measured mix, or undefined when it is within the target. */
+export function mixProblem(m: { lufs: number; truePeak: number } | undefined): string | undefined {
+  if (!m) return undefined;
+  const bits: string[] = [];
+  if (Math.abs(m.lufs - MIX_TARGET.lufs) > MIX_TARGET.tolerance) bits.push(`độ ồn tổng ${m.lufs.toFixed(1)} LUFS, mục tiêu ${MIX_TARGET.lufs} ±${MIX_TARGET.tolerance}`);
+  if (m.truePeak > MIX_TARGET.maxTruePeak) bits.push(`đỉnh âm ${m.truePeak.toFixed(1)} dBTP, vượt ${MIX_TARGET.maxTruePeak}`);
+  return bits.length ? bits.join("; ") : undefined;
+}
+
+/**
+ * Sound goals for the builder (music, foley, mix), as numbers it can aim at and check with ffmpeg.
+ * Gemini reviews the picture and cannot judge the mix, so the pipeline measures the finished film too.
+ */
+const SOUND_CRAFT = `- Sound craft (the voice is the foreground; everything else serves it):
+  · Levels: voice peaks about −12 dB and the whole film lands near −14 LUFS integrated. Music bed sits 18–20 dB under the voice while it speaks; effects 6–12 dB under it, above the music. True peak never above −1.5 dBTP.
+  · Ducking: bring the music down 6–12 dB (up to ~20 dB for a dense explanation) over the narration, easing in about 0.3 s before the first word and back out over about 0.6 s after the last. Cut 2–4 kHz on the music so the voice has room.
+  · Music: instrumental only, no lyrics, no drops or crescendos that compete with the voice; an even bed that fits the mood of the style. Let it open a little before the voice and tail off at the end.
+  · Effects: one short sound per visual event that matters (a whoosh, a pop, a tick as a number lands), placed 10–20 ms before the picture it belongs to, 0.4–0.5 s long at most. Not on every move: when everything makes a sound the sounds mean nothing.
+  · After rendering, measure the mix with ffmpeg (the ebur128 filter or loudnorm in print mode) and fix it if it is outside −14 ±2.5 LUFS.
+`;
+
 /** Quote paths containing spaces or shell metacharacters so shell commands stay safe. */
 const q = (p: string) => (/[\s"'$`\\]/.test(p) ? JSON.stringify(p) : p);
 
@@ -395,8 +419,8 @@ ${o.idea ? `- Visual direction, settled with the art director before the script 
   · Three layers: the hero move the eye follows; supporting motion that reacts to it (a shadow, a label settling 2–3 frames late); quiet ambient drift that never asks for attention.
 - Subtitles: burned in, ${en ? "English" : "Vietnamese"}, timed from narration.json, styled as STYLE.md says, never covering the key action; also write ${srt}.
 - Frame: ${SIZE[o.format]} — pass --size to every render tool and lay the page out from innerWidth × innerHeight. 24 fps.
-- Music and sound: score and foley in the style's sound palette, the voice on top (duck under it); loudness about −14 LUFS as TECHNIQUE.md says. Only samples the library fetches (record them in CREDITS).
-${o.style.category === STYLE_3D_CATEGORY ? THREE_NOTES : ""}- Deliver: ${q(`${o.project}/film.mp4`)}. Before rendering the whole film, look at stills from every scene and fix what does not match STYLE.md or this brief.
+- Music and sound: score and foley in the style's sound palette, the voice on top; loudness about −14 LUFS as TECHNIQUE.md says. Only samples the library fetches (record them in CREDITS).
+${SOUND_CRAFT}${o.style.category === STYLE_3D_CATEGORY ? THREE_NOTES : ""}- Deliver: ${q(`${o.project}/film.mp4`)}. Before rendering the whole film, look at stills from every scene and fix what does not match STYLE.md or this brief.
 ${o.library ? `- Ideas: a library of ${o.library.count} prompts for videos Claude wrote as code is at ${q(o.library.file)}; Grep it for motion or explainer ideas when useful (adapt, never copy).\n` : ""}
 Script (JSON): ${JSON.stringify({ title: o.script.title, scenes: filmScenes(o.script) })}
 

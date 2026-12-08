@@ -27,6 +27,9 @@ export const ONE_SUBJECT_RULE = `- One subject per scene: a scene has one pictur
 /** Explainers only (a series has no scene kinds): the one scene that may hold two things. */
 export const COMPARE_EXCEPTION = ` The exception is a scene of kind "compare" or "process": its lines may set two things against each other, because its picture is a diagram or one real frame that holds both (two scooters parked side by side).`;
 /** Instead of the one-subject rule on a film drawn in code: its scenes are animated, so a scene can hold more than one thing. */
+/** Goals against a film that feels like slides, for films drawn in code (a judgement for the writer and reviewers; scriptLint checks the two countable signs). */
+export const DIRECTED_RULE = `- Directed, not slides: vary what the pictures do (a build-up, a comparison, a zoom to detail, a number counting, a transformation) instead of repeating one layout; each motion has a reason in the narration (it reveals, compares, or points); the picture shows the idea and the on-screen words only label it; the framing changes where the idea changes. Three scenes in a row that open the same way or lean on text alone are a warning.`;
+
 export const ONE_BEAT_RULE = `- One beat per scene: a scene is one animated beat of the film, and its "visual" draws what its lines say, as they say it. When the narration moves on to another idea, that starts a new scene.`;
 /** The Lemo-Opuscar style and agreed look of a styled film (styledFilm.ts); undefined on every other video. */
 export const styledOf = (job: object): { name: string; idea?: string } | undefined => {
@@ -117,6 +120,11 @@ export function scriptLint(script: Script, target?: { format: VideoFormat; durat
       if (typed && !sc.realityAnchor && sc.shotType !== "diagram") issues.push({ scene: i + 1, text: 'Thiếu "realityAnchor": ảnh không có mô tả vật thật để vẽ theo.' });
       if (sc.shotType === "video_ai" && HAND_WORK.test(sc.visual)) issues.push({ scene: i + 1, text: `Cảnh clip AI có bàn tay thao tác ("${sc.visual.match(HAND_WORK)![0]}"): clip sinh ra dễ méo tay và vật — cân nhắc "still" với trạng thái trước hoặc sau.` });
     }
+    // A film drawn in code (triggerWord, no photograph fields): three scenes in a row that begin the same way read as slides.
+    if (!typed && script.scenes.some((x) => x.triggerWord) && i >= 2) {
+      const open = (x: Script["scenes"][number]) => x.visual.toLowerCase().split(/\s+/).slice(0, 3).join(" ");
+      if (open(sc) && open(sc) === open(script.scenes[i - 1]) && open(sc) === open(script.scenes[i - 2])) issues.push({ scene: i + 1, text: `Ba cảnh liền nhau đều mở "visual" bằng "${open(sc)}": hình lặp một bố cục, dễ thành trình chiếu ảnh — đổi cách hiện (dựng dần, so sánh, phóng to chi tiết, số đếm lên).` });
+    }
     for (const c of en ? CLICHES_EN : CLICHES) if (lower.includes(c)) issues.push({ scene: i + 1, text: `Cụm sáo rỗng: "${c}".` });
     for (const sentence of text.split(/(?<=[.!?…])\s+/)) {
       if (words(sentence) > longSentence) issues.push({ scene: i + 1, text: `Câu dài ${words(sentence)} từ, khó nghe: "${sentence.slice(0, 60)}…"` });
@@ -125,6 +133,10 @@ export function scriptLint(script: Script, target?: { format: VideoFormat; durat
       if (run) issues.push({ scene: i + 1, text: `${words(run)} từ liền không có dấu câu, giọng đọc sẽ dồn: "${run.trim().slice(0, 60)}…" — thêm dấu phẩy ở chỗ lấy hơi hoặc tách câu.` });
       if ((sentence.match(/,/g) ?? []).length >= LIST_COMMAS) issues.push({ scene: i + 1, text: `Câu liệt kê nhiều vế, giọng máy dễ đọc dồn: "${sentence.slice(0, 60)}…" — giữ nếu mỗi vế ngắn; vế nào dài thì cho thành câu riêng.` });
     }
+  }
+  if (script.scenes.length >= 5 && script.scenes.some((x) => x.triggerWord) && !script.scenes.some((x) => x.shotType)) {
+    const withText = script.scenes.filter((x) => x.onScreenText?.trim()).length;
+    if (withText / script.scenes.length > 0.6) issues.push({ scene: 0, text: `${withText}/${script.scenes.length} cảnh có chữ trên màn hình: phim thiên về chữ, hình chỉ để trang trí. Giữ chữ cho con số hoặc ý cần nhớ.` });
   }
   return issues;
 }
@@ -378,7 +390,7 @@ ${langOf(job) === "en" ? `- Every spoken line, title, description, tags, thumbna
 ${series ? '- The first scene opens on the concrete question or conflict within 3 seconds — no greeting, no "xin chào các bạn".' : `${HOOK_RULE}\n${SPOKEN_RULES}`}
 - speaker: ${speakers}.${series ? "" : " Every claim must come from the research brief; say plainly when something is uncertain."}
 ${BREATH_RULE}
-${film ? ONE_BEAT_RULE : `${ONE_SUBJECT_RULE}${series ? "" : COMPARE_EXCEPTION}`}
+${film ? `${ONE_BEAT_RULE}\n${DIRECTED_RULE}` : `${ONE_SUBJECT_RULE}${series ? "" : COMPARE_EXCEPTION}`}
 - Each scene: 1–4 lines and one picture. visual: ${visual}${kinds}
 - onScreenText: a small one-line card at the top of the frame, at most 5 words (~28 characters) — a number with its unit or a short key phrase (e.g. "3 nguyên lý chính", "Chênh lệch 40%"), never a repeat of the whole line. Optional: "" on most scenes. A card on every scene looks like a template; give one only where seeing it written helps — a number, a term to remember, the main takeaway.
 - title: at most 70 characters, honest — it must not promise what the video does not deliver.
