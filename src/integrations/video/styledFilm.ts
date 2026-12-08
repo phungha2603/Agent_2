@@ -1,11 +1,12 @@
-import { access, readFile, readdir } from "node:fs/promises";
+import { access, readFile, readdir, stat } from "node:fs/promises";
 import path from "node:path";
 import type { Agent, TokenUsage } from "../../types.js";
+import { AUDIENCE, referenceBlock } from "./brief.js";
 import type { CollabCtx, CollabWho } from "./collab.js";
 import type { PromptLibrary } from "./promptLibrary.js";
 import { extractJson, lengthOf, withLanguage, withSetting } from "./script.js";
 import { claudeWorkSandboxProfile } from "./sandbox.js";
-import { langOf, type Language, type Script, type VideoFormat, type VideoJob } from "./types.js";
+import { langOf, type Audience, type Language, type Script, type VideoFormat, type VideoJob } from "./types.js";
 
 /**
  * Films in one of the code-made styles of Lemo-Opuscar
@@ -33,9 +34,51 @@ export interface FilmStyle {
   category: string;
   line: string;
   uses: string[];
+  /** What the style's own demo is drawn with; a three.js film costs more to build and to render. */
+  engine?: StyleEngine;
 }
 
+export type StyleEngine = "3d" | "webgl" | "2d";
+
 const SAFE_SLUG = /^[a-z0-9-]+$/;
+
+/** Category in the library's style.json whose films are rendered with three.js. */
+const STYLE_3D_CATEGORY = "3D & Miniature";
+/**
+ * Category whose styles are cut from real footage, photographs or archive material: the AIs never
+ * choose one by themselves (the owner still can, and then has to bring the material).
+ */
+export const FOOTAGE_CATEGORY = "Edit & Documentary";
+export const autoStyles = (styles: FilmStyle[]): FilmStyle[] => styles.filter((s) => s.category !== FOOTAGE_CATEGORY);
+
+const engines = new Map<string, StyleEngine | undefined>();
+
+/**
+ * The engine is read off the code of the style's demo (the library's style.json does not say):
+ * 26 demos use three.js although only 8 styles sit in the 3D category. Kept per folder for the
+ * life of the process; a style without its demo installed falls back to its category.
+ */
+async function engineOf(dir: string, category: string): Promise<StyleEngine | undefined> {
+  if (engines.has(dir)) return engines.get(dir);
+  let src = "";
+  for (const f of await readdir(path.join(dir, "demo")).catch(() => [] as string[])) {
+    if (!/\.(html|m?js)$/.test(f)) continue;
+    const file = path.join(dir, "demo", f);
+    if (((await stat(file).catch(() => undefined))?.size ?? Infinity) > 2_000_000) continue;
+    src += await readFile(file, "utf8").catch(() => "");
+  }
+  const kind: StyleEngine | undefined = !src
+    ? category === STYLE_3D_CATEGORY
+      ? "3d"
+      : undefined
+    : /from\s+['"]three['"]|three\.module|\/three\/|THREE\./.test(src)
+      ? "3d"
+      : /getContext\(\s*['"]webgl2?['"]|gl_FragColor|gl_Position/.test(src)
+        ? "webgl"
+        : "2d";
+  engines.set(dir, kind);
+  return kind;
+}
 
 /** The styles of the library, minus those that need an outside image generator (✦). */
 export async function listStyles(lib: string): Promise<FilmStyle[]> {
@@ -48,7 +91,9 @@ export async function listStyles(lib: string): Promise<FilmStyle[]> {
       if (Array.isArray(j.needs) && j.needs.includes("image-generation")) continue;
       const slug = String(j.slug ?? d);
       if (!SAFE_SLUG.test(slug)) continue;
-      out.push({ slug, name: String(j.en ?? d), category: String(j.category_en ?? ""), line: String(j.line ?? ""), uses: Array.isArray(j.uses) ? j.uses.map(String) : [] });
+      const category = String(j.category_en ?? "");
+      const engine = await engineOf(path.join(lib, "styles", d), category);
+      out.push({ slug, name: String(j.en ?? d), category, line: String(j.line ?? ""), uses: Array.isArray(j.uses) ? j.uses.map(String) : [], ...(engine ? { engine } : {}) });
     } catch {
       // a folder without style.json is not a style
     }
@@ -126,11 +171,21 @@ export interface StyledState {
   spans?: { scene: number; start: number; end: number }[];
   /** Hash of what film.mp4 was built from: a retry does not build it again. */
   builtKey?: string;
+  /** The brief a build was last started for: the same one again is a retry that goes on from its files. */
+  buildingKey?: string;
   /**
-   * Gemini's looks at the build of `key`: per round, what it found and what Claude answered after fixing.
-   * `clean` = its last look found nothing; `done` = no further look is due (clean, the round cap, or it could not look).
+   * The looks at the build of `key` (Gemini, plus what code measured in round 1): per round, what was found and what
+   * Claude answered after fixing. `clean` = the last look found nothing; `done` = no further look is due (clean, the
+   * round cap, or it could not look). `maxRounds` = the cap of this cut when it is not FILM_REVIEW_ROUNDS (one round
+   * after the owner's own fix).
    */
-  review?: { key: string; at: string; rounds: { issues: FilmIssue[]; answer: string }[]; clean: boolean; done: boolean };
+  review?: { key: string; at: string; rounds: { issues: FilmIssue[]; answer: string }[]; clean: boolean; done: boolean; maxRounds?: number };
+  /** The owner's note at the final review that Claude is to fix in the built film, script and voice kept; cleared once done. */
+  ceoFix?: string;
+  /** The owner's notes fixed in the built film so far: a later rebuild is told them again. */
+  filmNotes?: string[];
+  /** The measured mix of the film as it stands. */
+  mix?: { lufs: number; truePeak: number };
 }
 
 // ---------------- the style and the look: Claude ↔ Gemini ----------------
@@ -139,7 +194,40 @@ export interface StyledState {
 export const STYLE_TURNS = 5;
 /** Rounds of Gemini looking at the built film and Claude fixing what it found. */
 export const FILM_REVIEW_ROUNDS = 4;
-const GUIDE_CHARS = 6000;
+/** Turns each side gets once both chose the same style blind: only the look is left to merge. */
+export const SAME_STYLE_TURNS = 2;
+const GUIDE_CHARS = 11000;
+/** The sections of a STYLE.md a choice of style turns on: what it is, its type, its motion, its native moves, its pitfalls. */
+const GUIDE_SECTIONS = [1, 4, 5, 8, 9];
+
+/**
+ * What the two sides read of a style's guide. The guides run to about 13,000 characters in eleven
+ * numbered sections, so a cut at a fixed length lost the native moves and the pitfalls.
+ */
+export function guideExcerpt(text: string, max = GUIDE_CHARS): string {
+  const parts = text.split(/^(?=## \d+\.)/m);
+  const picked = parts.filter((part) => GUIDE_SECTIONS.includes(Number(/^## (\d+)\./.exec(part)?.[1])));
+  if (picked.length < 2) return text.slice(0, max);
+  return ((parts[0].startsWith("## ") ? "" : parts[0]) + picked.join("")).slice(0, max);
+}
+
+/**
+ * Section 6 of the research brief ("what it looks like in real life"): the physical reference the
+ * drawings are made from. "" when the brief has no such section.
+ */
+export function realitySection(brief: string, max = 6000): string {
+  const heads = [...brief.matchAll(/^[ \t]*(?:#+[ \t]*)?(?:\*\*)?6[.)][ \t].*$/gm)];
+  const m = heads.find((h) => /ngoài đời|trông|real life|looks? like/i.test(h[0])) ?? heads[heads.length - 1];
+  return m ? brief.slice(m.index).trim().slice(0, max) : "";
+}
+
+const BRIEF_CHARS = 12000;
+/** The brief as the style talk reads it: cut to length, but never without its section 6, which the look is built on. */
+function briefForStyle(brief: string): string {
+  if (brief.length <= BRIEF_CHARS) return brief;
+  const looks = realitySection(brief, 5000);
+  return looks && brief.indexOf(looks.slice(0, 200)) + looks.length > BRIEF_CHARS ? `${brief.slice(0, BRIEF_CHARS - looks.length)}\n[…]\n${looks}` : brief.slice(0, BRIEF_CHARS);
+}
 
 interface Proposal {
   style: string;
@@ -149,7 +237,14 @@ interface Proposal {
   agree: boolean;
 }
 
-const catalog = (styles: FilmStyle[]) => styles.map((s) => `- ${s.slug} · ${s.name} [${s.category}] — ${s.line}${s.uses.length ? ` Suited to: ${s.uses.join(", ")}.` : ""}`).join("\n");
+const ENGINE_TAG: Record<StyleEngine, string> = { "3d": " [3D, three.js: heavier to build and render]", webgl: " [WebGL]", "2d": " [2D canvas]" };
+const catalog = (styles: FilmStyle[]) => styles.map((s) => `- ${s.slug} · ${s.name} [${s.category}]${s.engine ? ENGINE_TAG[s.engine] : ""} — ${s.line}${s.uses.length ? ` Suited to: ${s.uses.join(", ")}.` : ""}`).join("\n");
+/** From the second turn on: the styles in question in full, every other one by name (both sides read the full list on their first turn). */
+function shortCatalog(styles: FilmStyle[], full: string[]): string {
+  const rest = styles.filter((s) => !full.includes(s.slug));
+  const cats = [...new Set(rest.map((s) => s.category))];
+  return [catalog(styles.filter((s) => full.includes(s.slug))), ...(rest.length ? ["Every other style, by name:", ...cats.map((c) => `[${c}] ${rest.filter((s) => s.category === c).map((s) => `${s.slug} · ${s.name}`).join("; ")}`)] : [])].join("\n");
+}
 
 const IDEA_FIELD = `the visual direction in Vietnamese, 4–7 sentences: the world everything is drawn in; how the 3–6 things of the brief's section 6 look in this style; the one recurring element that carries the viewer from scene to scene; how numbers and key terms are shown; the opening image`;
 
@@ -157,8 +252,8 @@ const head = (job: VideoJob, brief: string, role: string) =>
   `You are ${role} of a Vietnamese explainer channel. The film is drawn entirely in code (canvas / WebGL animation rendered frame by frame — no photographs, no generated pictures) in ONE style of the Lemo-Opuscar library, over a narration recorded from a script that will be written after this choice.
 Topic: ${job.topic}
 Format: ${lengthOf(job)}
-${job.notes ? `Notes from the channel owner: ${job.notes}\n` : ""}--- Research brief ---
-${brief.slice(0, 12000)}
+${job.audience ? `Audience: ${AUDIENCE[job.audience].rule}\n` : ""}${job.notes ? `Notes from the channel owner: ${job.notes}\n` : ""}--- Research brief ---
+${briefForStyle(brief)}
 `;
 
 const ROLE: Record<"claude" | "gemini", string> = { claude: "the director who will build the film", gemini: "the art director" };
@@ -180,10 +275,10 @@ Answer with exactly one \`\`\`json block:
 const proposalText = (p: Proposal, styles: FilmStyle[]) => `Style: ${p.style} (${styles.find((s) => s.slug === p.style)?.name ?? p.style})\nWhy: ${p.why}\nVisual direction: ${p.idea}`;
 
 /** A later turn: accept the other side's proposal as written, or answer with one of your own. */
-export function styleAnswerPrompt(o: { job: VideoJob; brief: string; styles: FilmStyle[]; who: "claude" | "gemini"; mine: Proposal; theirs: Proposal; guides: string; turnsLeft: number; fixed?: FilmStyle }): string {
+export function styleAnswerPrompt(o: { job: VideoJob; brief: string; styles: FilmStyle[]; who: "claude" | "gemini"; mine: Proposal; theirs: Proposal; guides: string; turnsLeft: number; fixed?: FilmStyle; /** The last turn of a talk about one style: an answer that is not a yes is the final look. */ closes?: boolean }): string {
   const other = o.who === "claude" ? "Gemini, the art director" : "Claude, the director who will build the film";
   return withSetting(o.job, withLanguage(o.job, `STYLE DEBATE: ${head(o.job, o.brief, ROLE[o.who])}--- ${o.fixed ? "The style, chosen by the owner (not open)" : "Styles (slug · name [category] — its demo film. Suited to)"} ---
-${catalog(o.fixed ? [o.fixed] : o.styles)}
+${o.fixed ? catalog([o.fixed]) : shortCatalog(o.styles, [o.mine.style, o.theirs.style, ...o.mine.alternates, ...o.theirs.alternates])}
 --- Your proposal so far ---
 ${proposalText(o.mine, o.styles)}
 --- The proposal of ${other} ---
@@ -192,19 +287,19 @@ ${o.guides ? `--- The library's guide of the style${o.fixed ? "" : "s in questio
 The film is made only once both of you hold the same ${o.fixed ? "visual direction" : "style and the same visual direction"}. You have ${o.turnsLeft} turn${o.turnsLeft === 1 ? "" : "s"} left, this one included.
 Compare the two proposals on what the viewer will understand, not on whose it is: where theirs explains the topic better, take it — holding on to your own for its own sake wastes a turn. Where yours is better, say what theirs would get wrong for this topic.
 - "agree": true — the film is made ${o.fixed ? "with" : "in their style with"} their visual direction exactly as written above. Repeat their style; "idea" may be "".
-- "agree": false — your new proposal: ${o.fixed ? "" : "their style, yours or a third from the list, with "}the full visual direction (their idea with your changes worked in counts as a new proposal, and is the quickest way to meet).
+- "agree": false — your new proposal: ${o.fixed ? "" : "their style, yours or a third from the list, with "}the full visual direction (their idea with your changes worked in counts as a new proposal, and is the quickest way to meet).${o.closes ? `\nBoth of you already hold the same style and this is the last turn: with "agree": false, write the one visual direction that takes the best of both proposals — the film is made with it exactly as you write it, with no further turn.` : ""}
 Answer with exactly one \`\`\`json block:
 {"agree": false, "style": "${o.fixed?.slug ?? "<slug>"}", "why": "2–3 Vietnamese sentences", "idea": "${IDEA_FIELD}"}`));
 }
 
 /** No agreement within the turns: Gemini rules between the two proposals as they last stood. */
-export function styleRulingPrompt(o: { job: VideoJob; brief: string; styles: FilmStyle[]; claude: Proposal; gemini: Proposal; guides: string; fixed?: FilmStyle }): string {
+export function styleRulingPrompt(o: { job: VideoJob; brief: string; styles: FilmStyle[]; claude: Proposal; gemini: Proposal; guides: string; fixed?: FilmStyle; turns?: number }): string {
   return withSetting(o.job, withLanguage(o.job, `STYLE RULING: ${head(o.job, o.brief, "the art director")}--- Proposal A: Claude, the director who will build the film ---
 ${proposalText(o.claude, o.styles)}
 --- Proposal B: yours ---
 ${proposalText(o.gemini, o.styles)}
 ${o.guides ? `--- The library's guide of the style${o.fixed ? "" : "s in question"} (excerpt${o.fixed ? "" : "s"}) ---\n${o.guides}\n` : ""}
-After ${STYLE_TURNS} turns each the two of you did not meet, and the decision is now yours alone. Rule as a judge would, not as the author of B: the film is made with exactly one of the two proposals as written — the one with which a viewer on a phone understands this topic best, and that code can really draw.
+After ${o.turns ?? STYLE_TURNS} turns each the two of you did not meet, and the decision is now yours alone. Rule as a judge would, not as the author of B: the film is made with exactly one of the two proposals as written — the one with which a viewer on a phone understands this topic best, and that code can really draw.
 Answer with exactly one \`\`\`json block:
 {"choice": "A" or "B", "why": "2–3 Vietnamese sentences: what decided it"}`));
 }
@@ -267,10 +362,10 @@ export async function styleDebate(o: {
   ctx: CollabCtx;
 }): Promise<Pick<StyledState, "slug" | "name" | "idea" | "agreed" | "ruledBy" | "rounds" | "runnerUp">> {
   const { ctx, job, styles } = o;
-  const pool = o.fixed ? [o.fixed] : styles;
+  // Left to themselves the AIs choose among the styles code can draw whole: one cut from real footage is the owner's to pick.
+  const pool = o.fixed ? [o.fixed] : autoStyles(styles).length ? autoStyles(styles) : styles;
   if (!pool.length) throw new Error("Lemo-Opuscar không còn phong cách nào dùng được.");
-  const guideOf = async (slug: string) =>
-    SAFE_SLUG.test(slug) ? (await readFile(path.join(o.lib, "styles", slug, "STYLE.md"), "utf8").catch(() => "")).slice(0, GUIDE_CHARS) : "";
+  const guideOf = async (slug: string) => (SAFE_SLUG.test(slug) ? guideExcerpt(await readFile(path.join(o.lib, "styles", slug, "STYLE.md"), "utf8").catch(() => "")) : "");
   const send = async (who: "claude" | "gemini", prompt: string): Promise<string> => {
     const text =
       who === "claude"
@@ -311,13 +406,17 @@ export async function styleDebate(o: {
   if (!o.fixed) ctx.log(c.style === g.style ? `Cả hai cùng chọn "${nameOf(c.style)}" — bàn tiếp để thống nhất hướng hình.` : `Claude chọn "${nameOf(c.style)}", Gemini chọn "${nameOf(g.style)}" — bàn tiếp.`);
   const standing = { claude: c, gemini: g };
   const used = { claude: 1, gemini: 1 };
+  // The same style from both blind turns leaves only the look to merge: two turns each, and the last answer may close it.
+  const same = c.style === g.style;
+  const turns = same ? SAME_STYLE_TURNS : STYLE_TURNS;
   let next: "claude" | "gemini" = "gemini";
-  while (used[next] < STYLE_TURNS) {
+  while (used[next] < turns) {
     const other: "claude" | "gemini" = next === "gemini" ? "claude" : "gemini";
     const n = ++used[next];
-    ctx.log(`Lượt ${n}/${STYLE_TURNS} của ${NAME[next]}: xét đề xuất của ${NAME[other]}…`);
+    const closes = same && n === turns && used[other] === turns;
+    ctx.log(`Lượt ${n}/${turns} của ${NAME[next]}: xét đề xuất của ${NAME[other]}…`);
     const guides = (await Promise.all([...new Set([standing[next].style, standing[other].style])].map(async (slug) => ({ slug, text: await guideOf(slug) })))).filter((x) => x.text).map((x) => `[${x.slug}]\n${x.text}`).join("\n\n");
-    const reply = await turn(next, styleAnswerPrompt({ job, brief: o.brief, styles: pool, who: next, mine: standing[next], theirs: standing[other], guides, turnsLeft: STYLE_TURNS - n + 1, fixed: o.fixed }), standing[other]);
+    const reply = await turn(next, styleAnswerPrompt({ job, brief: o.brief, styles: pool, who: next, mine: standing[next], theirs: standing[other], guides, turnsLeft: turns - n + 1, fixed: o.fixed, closes }), standing[other]);
     if (reply.agree) {
       const final = standing[other];
       ctx.log(`${NAME[next]} đồng ý với ${NAME[other]} ở lượt ${n}: ${o.fixed ? "hướng hình đã thống nhất" : `phong cách "${nameOf(final.style)}"`}.`);
@@ -325,11 +424,15 @@ export async function styleDebate(o: {
     }
     // Later turns name no second choices: the ones of the blind turn stand.
     standing[next] = { ...reply, alternates: reply.alternates.length ? reply.alternates : standing[next].alternates };
+    if (closes && reply.style === standing[other].style) {
+      ctx.log(`${NAME[next]} gộp hai hướng hình thành bản chốt ở lượt ${n} (cả hai đã cùng chọn phong cách "${nameOf(reply.style)}").`);
+      return done(standing[next], standing[other], true, n);
+    }
     next = other;
   }
-  ctx.log(`⚠ Sau ${STYLE_TURNS} lượt mỗi bên, Claude và Gemini vẫn chưa cùng ý — Gemini quyết định giữa hai đề xuất cuối…`);
+  ctx.log(`⚠ Sau ${turns} lượt mỗi bên, Claude và Gemini vẫn chưa cùng ý — Gemini quyết định giữa hai đề xuất cuối…`);
   const guides = (await Promise.all([...new Set([standing.claude.style, standing.gemini.style])].map(async (slug) => ({ slug, text: await guideOf(slug) })))).filter((x) => x.text).map((x) => `[${x.slug}]\n${x.text}`).join("\n\n");
-  const prompt = styleRulingPrompt({ job, brief: o.brief, styles: pool, claude: standing.claude, gemini: standing.gemini, guides, fixed: o.fixed });
+  const prompt = styleRulingPrompt({ job, brief: o.brief, styles: pool, claude: standing.claude, gemini: standing.gemini, guides, fixed: o.fixed, turns });
   let ruling: { choice: "claude" | "gemini"; why: string };
   try {
     ruling = parseRuling(await send("gemini", prompt));
@@ -341,23 +444,86 @@ export async function styleDebate(o: {
   const lost = won === "claude" ? "gemini" : "claude";
   ctx.record({ stage: "style", who: "gemini", text: `QUYẾT ĐỊNH: dùng đề xuất của ${NAME[won]}${o.fixed ? "" : ` (${nameOf(standing[won].style)})`}.${ruling.why ? ` ${ruling.why}` : ""}` });
   ctx.log(`Gemini quyết định: dùng đề xuất của ${NAME[won]}${o.fixed ? "" : ` — phong cách "${nameOf(standing[won].style)}"`}. Bạn xem và đổi được ở bước duyệt kịch bản.`);
-  return { ...done(standing[won], standing[lost], false, STYLE_TURNS), ruledBy: "gemini" };
+  return { ...done(standing[won], standing[lost], false, turns), ruledBy: "gemini" };
 }
 
 const NAME: Record<CollabWho, string> = { claude: "Claude", gemini: "Gemini", muse: "Muse" };
 
-const SIZE: Record<VideoFormat, string> = { short: "1080x1920 (vertical)", square: "1080x1080 (square)", long: "1920x1080 (horizontal)" };
-
-/** The scene as the builder gets it: what is said, what is drawn, and the words the drawing has to meet. */
-const filmScenes = (script: Script) => script.scenes.map((s, i) => ({ scene: i + 1, narration: s.lines.map((l) => l.text).join(" "), onScreenText: s.onScreenText || undefined, picture: s.visual, showsWhenSaid: s.triggerWord }));
-
-type FilmBrief = { language?: Language; lib: string; style: FilmStyle; project: string; script: Script; format: VideoFormat; seconds: number; idea?: string; /** The owner's notes on earlier versions of this video. */ notes?: string[]; library?: PromptLibrary };
-
-/** Category in the library's style.json whose films are rendered with three.js. */
-const STYLE_3D_CATEGORY = "3D & Miniature";
+/** The frame of each format, in pixels. */
+export const FRAME: Record<VideoFormat, { w: number; h: number }> = { short: { w: 1080, h: 1920 }, square: { w: 1080, h: 1080 }, long: { w: 1920, h: 1080 } };
+const SHAPE: Record<VideoFormat, string> = { short: "vertical", square: "square", long: "horizontal" };
+const sizeOf = (f: VideoFormat) => `${FRAME[f].w}x${FRAME[f].h}`;
+const SIZE: Record<VideoFormat, string> = { short: `${sizeOf("short")} (${SHAPE.short})`, square: `${sizeOf("square")} (${SHAPE.square})`, long: `${sizeOf("long")} (${SHAPE.long})` };
 
 /**
- * Notes for the 3D styles, written against the library's own three.js (r170, not the newer API
+ * Where text may sit, in pixels from each edge. On a vertical film the apps that play it (Shorts,
+ * Reels) lay their own title, caption and buttons over the edges; `lowerRight` is the column of
+ * buttons. `subtitle` and `drawing` are shares of the height: the band of the subtitle box, and
+ * where the main drawing ends above it.
+ */
+export interface SafeZone {
+  left: number;
+  right: number;
+  top: number;
+  bottom: number;
+  lowerRight?: { from: number; right: number };
+  subtitle: [number, number];
+  drawing: number;
+}
+
+export function safeZone(format: VideoFormat): SafeZone {
+  const { w, h } = FRAME[format];
+  if (format === "short") return { left: 56, right: 56, top: 150, bottom: 280, lowerRight: { from: 0.55, right: 130 }, subtitle: [0.74, 0.84], drawing: 0.72 };
+  return { left: Math.round(w * 0.05), right: Math.round(w * 0.05), top: Math.round(h * 0.05), bottom: Math.round(h * 0.05), subtitle: [0.88, 0.95], drawing: 0.86 };
+}
+
+/** The safe zone as the geometry check takes it on its command line. */
+export const safeArg = (format: VideoFormat): string => {
+  const z = safeZone(format);
+  return [z.left, z.top, z.right, z.bottom, ...(z.lowerRight ? [z.lowerRight.from, z.lowerRight.right] : [])].join(",");
+};
+
+/** The id the page gives the subtitle box in window.TEXTS, and the name of the geometry check copied into each project. */
+export const SUBTITLE_ID = "__subtitle__";
+export const FILM_CHECK = "film-check.mjs";
+
+/** The note a change of style leaves for the script writers; the builder gets the style itself, not the request to change it. */
+export const STYLE_CHANGE = "Đổi phong cách phim sang ";
+export const isStyleChange = (note: string): boolean => note.startsWith(STYLE_CHANGE);
+
+/** The scene as the builder gets it: what is said, what is drawn, and the words the drawing has to meet. */
+const filmScenes = (script: Script) =>
+  script.scenes.map((s, i) => ({ scene: i + 1, kind: s.kind, beat: s.beat, narration: s.lines.map((l) => l.text).join(" "), onScreenText: s.onScreenText || undefined, picture: s.visual, showsWhenSaid: s.triggerWord }));
+
+export type FilmBrief = {
+  language?: Language;
+  lib: string;
+  style: FilmStyle;
+  project: string;
+  script: Script;
+  format: VideoFormat;
+  seconds: number;
+  idea?: string;
+  /** The owner's requests on earlier versions of this video: on the script (it already follows them) and on the build itself. */
+  notes?: string[];
+  /** What the owner wrote when ordering the video. */
+  ownerNotes?: string;
+  audience?: Audience;
+  /** rea-video's breakdown of a video the owner wants this one to feel like. */
+  referenceBrief?: string;
+  /** The mood the owner or the script asks of the score. */
+  musicMood?: string;
+  /** Section 6 of the research brief: what the things really look like. */
+  reality?: string;
+  /** A folder of fonts with Vietnamese diacritics, ready to copy (read-only for the builder). */
+  fontsDir?: string;
+  /** Whether the geometry check (FILM_CHECK) lies in the project folder. */
+  check?: boolean;
+  library?: PromptLibrary;
+};
+
+/**
+ * Notes for the styles built with three.js, written against the library's own three.js (r170, not the newer API
  * that general-purpose three.js guides assume): the page is seeked frame by frame, so anything
  * driven by a real-time clock would break the film.
  */
@@ -383,47 +549,97 @@ export function mixProblem(m: { lufs: number; truePeak: number } | undefined): s
 }
 
 /**
- * Sound goals for the builder (music, foley, mix), as numbers it can aim at and check with ffmpeg.
+ * Sound goals for the builder, in one voice with the library's own master (mux.sh normalises to
+ * −14 LUFS and limits the true peak itself, and prints what it measured) and with the style's
+ * foley. The one number that departs from the library on purpose is the music bed: its guides put
+ * the voice 10 dB over the music, which is loud under an explainer that speaks almost throughout.
  * Gemini reviews the picture and cannot judge the mix, so the pipeline measures the finished film too.
  */
-const SOUND_CRAFT = `- Sound craft (the voice is the foreground; everything else serves it):
-  · Levels: voice peaks about −12 dB and the whole film lands near −14 LUFS integrated. Music bed sits 18–20 dB under the voice while it speaks; effects 6–12 dB under it, above the music. True peak never above −1.5 dBTP.
-  · Ducking: bring the music down 6–12 dB (up to ~20 dB for a dense explanation) over the narration, easing in about 0.3 s before the first word and back out over about 0.6 s after the last. Cut 2–4 kHz on the music so the voice has room.
-  · Music: instrumental only, no lyrics, no drops or crescendos that compete with the voice; an even bed that fits the mood of the style. Let it open a little before the voice and tail off at the end.
-  · Effects: one short sound per visual event that matters (a whoosh, a pop, a tick as a number lands), placed 10–20 ms before the picture it belongs to, 0.4–0.5 s long at most. Not on every move: when everything makes a sound the sounds mean nothing.
-  · After rendering, measure the mix with ffmpeg (the ebur128 filter or loudnorm in print mode) and fix it if it is outside −14 ±2.5 LUFS.
+const soundCraft = (mood?: string) => `- Sound craft (the voice is the foreground; everything else serves it):
+  · Score: in the instruments of STYLE.md's sound palette, never a generic piano and strings; instrumental, no lyrics, no drop or crescendo that competes with the voice. ${mood ? `The mood asked for: "${mood.slice(0, 200)}" — keep the style's instruments. ` : ""}Let it open a little before the voice and tail off at the end.
+  · Levels while the voice speaks (RMS against the voice): the music bed 14–18 dB under it. This replaces the 10 dB of TECHNIQUE.md and STYLE.md: an explainer speaks almost throughout. The style's material foley 12–16 dB under; accents 8–12 dB under.
+  · Ducking: ease the music down about 0.3 s before the first word and back up over about 0.6 s after the last; cut 2–4 kHz on the music so the voice has room.
+  · Two kinds of effects. Material foley is the style itself (pencil on paper, chalk, bricks, water, wind — the sounds STYLE.md ties to what is drawn, driven from window.EV): keep it as STYLE.md describes, running under the voice. Accents (a whoosh, a pop, a tick as a number lands) mark what carries information — a trigger, a key number, a change of scene: at most 0.5 s long, 10–20 ms ahead of the picture, and not on every small move.
+  · Silence: let music and foley fall to near-silence over each "pauseBefore" of narration.json, or, without one, in one or two short dips before the turn of the story. The narration itself is never cut.
+  · Master: the film leaves through \`sh core/render/mux.sh\`, which normalises to −14 LUFS in two passes, limits the true peak and prints what it measured. Read those numbers: outside −14 ±${MIX_TARGET.tolerance} LUFS or above ${MIX_TARGET.maxTruePeak.toFixed(1)} dBTP means the mix itself is too hot or clipping — fix the mix and mux again. No loudness pass of your own.
 `;
 
 /** Quote paths containing spaces or shell metacharacters so shell commands stay safe. */
 const q = (p: string) => (/[\s"'$`\\]/.test(p) ? JSON.stringify(p) : p);
 
-export function styledFilmPrompt(o: FilmBrief): string {
+function safeZoneLine(format: VideoFormat): string {
+  const z = safeZone(format);
+  const band = `${Math.round(z.subtitle[0] * 100)} % and ${Math.round(z.subtitle[1] * 100)} % of the height`;
+  return format === "short"
+    ? `- Safe zone (every label and number, the subtitle box and the point each scene is about stay inside it): the apps that play a vertical film lay their own title, caption and buttons over its edges. Keep at least ${z.left} px from the left and right edges, ${z.top} px from the top, ${z.bottom} px from the bottom, and ${z.lowerRight!.right} px from the right edge below ${Math.round(z.lowerRight!.from * 100)} % of the height. The subtitle box sits between ${band}; the main drawing ends above ${Math.round(z.drawing * 100)} %, so the two never meet.`
+    : `- Safe zone (every label and number, the subtitle box and the point each scene is about stay inside it): at least 5 % of the frame from every edge (${z.left} px left and right, ${z.top} px top and bottom). The subtitle box sits between ${band}; the main drawing ends above ${Math.round(z.drawing * 100)} %, so the two never meet.`;
+}
+
+/** The command that checks the page's text boxes against the safe zone, as the builder runs it. */
+const checkCommand = (o: Pick<FilmBrief, "project" | "lib" | "format">) => `node ${q(`${o.project}/${FILM_CHECK}`)} ${q(o.project)} --lib ${q(o.lib)} --size ${sizeOf(o.format)} --safe ${safeArg(o.format)}`;
+
+export function styledFilmPrompt(
+  o: FilmBrief & {
+    /** Files already in the project folder. */
+    existing?: string[];
+    /** They are of an unfinished run of this same brief (a retry); otherwise of an earlier version of the film. */
+    resumed?: boolean;
+  },
+): string {
   if (!SAFE_SLUG.test(o.style.slug)) throw new Error(`Invalid style slug: "${o.style.slug}"`);
   const en = langOf(o) === "en";
   const srt = en ? "subtitles_en.srt" : "subtitles_vi.srt";
+  const fonts = o.fontsDir ? ` Fonts ${en ? "" : "with Vietnamese diacritics "}lie ready in ${q(o.fontsDir)}, their licence texts beside them: copy the files you use into ${q(`${o.project}/fonts`)} instead of downloading, and fetch another face only when STYLE.md calls for a kind that is not there.` : "";
   const langLine = en
-    ? `- Language: English. Every word on screen is natural English in a clean, readable font matching STYLE.md; no Vietnamese or Chinese lines even where STYLE.md shows two languages.`
-    : `- Language: Vietnamese. Every word on screen is Vietnamese with full diacritics, in a font that has them (e.g. Be Vietnam Pro, Noto Sans, Noto Serif); no Chinese or English lines even where STYLE.md shows two languages.`;
+    ? `- Language: English. Every word on screen is natural English in a clean, readable font matching STYLE.md; no Vietnamese or Chinese lines even where STYLE.md shows two languages.${fonts}`
+    : `- Language: Vietnamese. Every word on screen is Vietnamese with full diacritics, in a font that has them (e.g. Be Vietnam Pro, Noto Sans, Noto Serif); no Chinese or English lines even where STYLE.md shows two languages.${fonts}`;
+  const notes = (o.notes ?? []).filter((n) => !isStyleChange(n));
+  const ideas = o.library?.pick(`${o.script.title} ${o.style.name} ${o.script.scenes.map((s) => s.visual).join(" ")}`, 3) ?? [];
+  const three = o.style.engine === "3d" || o.style.category === STYLE_3D_CATEGORY;
   return withLanguage(o, `STYLED FILM: Make a finished short film in the "${o.style.name}" style of the Lemo-Opuscar library (${q(o.lib)}) for ${en ? "an English" : "a Vietnamese"} explainer channel. You work alone: the brief below is complete, nobody answers questions — never ask, never wait for a storyboard approval.
 
-Read first: ${q(`${o.lib}/AGENTS.md`)}, ${q(`${o.lib}/DIRECTOR.md`)}, ${q(`${o.lib}/TECHNIQUE.md`)}, ${q(`${o.lib}/core/README.md`)} and ${q(`${o.lib}/styles/${o.style.slug}/STYLE.md`)}. Follow them (treatment, look frames, produce, self-check), except where this brief already answers their questions. Never edit anything inside ${q(o.lib)}; work only in ${q(o.project)} (LIB=${JSON.stringify(o.lib)}).
-
+Guides, in this order of authority: this brief, then the style's STYLE.md, then DIRECTOR.md and TECHNIQUE.md.
+Read first: ${q(`${o.lib}/AGENTS.md`)}, ${q(`${o.lib}/DIRECTOR.md`)}, ${q(`${o.lib}/TECHNIQUE.md`)}, ${q(`${o.lib}/core/README.md`)} and ${q(`${o.lib}/styles/${o.style.slug}/STYLE.md`)}. Follow them (treatment, look frames, produce, self-check) wherever this brief is silent. Never edit anything inside ${q(o.lib)}; work only in ${q(o.project)} (LIB=${JSON.stringify(o.lib)}).
+Where this brief overrules the guides:
+- Their questions to the user and their voice, speech-recognition and subtitle-grouping steps: all answered below (the voice is recorded, timed and cut into subtitle cues).
+- Maps: nothing of DIRECTOR.md section 13 applies. This channel is ${en ? "published from Vietnam" : "Vietnamese"}. Use no "China view" boundary data and no map service of China; draw no dashed line in the sea, no disputed border and no territorial claim of any country. A world or regional view is coastlines and terrain only, without national borders. If Vietnam's own territory has to be shown, follow Vietnam's official map: the mainland together with the Hoàng Sa and Trường Sa archipelagos, the sea named Biển Đông.
+- Frame rate: 24 fps for every style, whatever STYLE.md or DIRECTOR.md set (pass 24 to --fps and to mux.sh).
+- Sound levels: the numbers under "Sound craft" below, not the voice-to-music ratio of TECHNIQUE.md or STYLE.md.
+- Subtitle position and margins: the safe zone below, not the placement STYLE.md gives for a horizontal frame (its type, colours and the way text arrives stay).
+${
+  o.existing?.length
+    ? `${
+        o.resumed
+          ? `This project folder already holds files of an earlier run of this same brief that did not finish (${o.existing.slice(0, 30).join(", ")}): look at them first and go on from the step that is not done, instead of writing finished work again.`
+          : `This project folder already holds the work of an earlier version of this film (${o.existing.slice(0, 30).join(", ")}), made for a script, notes or a style that have changed since: this brief is the one that counts. Keep what still fits — fonts and samples already fetched, your tools, and, where the style is the same, the parts of the page the new script does not touch — and build the rest again.`
+      } narration.wav, narration.json and ${srt} were written again just now and are the ones to use.\n`
+    : ""
+}
 Brief:
 - Story: the approved script below. Keep its scenes and the order of the narration; the picture follows what is said. Facts, numbers and names only from the script; no logos, brands or real people.
-${o.idea ? `- Visual direction, settled with the art director before the script was written (the script's pictures were written to it — your treatment starts from it): ${o.idea}\n` : ""}${o.notes?.length ? `- The owner's notes on earlier versions of this video (the script already follows them; do every one that concerns the picture, the sound or the subtitles):\n${o.notes.map((n) => `  · ${n.slice(0, 600)}`).join("\n")}\n` : ""}${langLine}
-- Voice: already recorded — ${q(`${o.project}/narration.wav`)} (${o.seconds.toFixed(1)} s). Do not synthesize another voice and do not transcribe it: line and word timings are in ${q(`${o.project}/narration.json`)} (seconds from the start). The film lasts the narration plus about one second.
-- Timing: narration.json also lists "scenes" — when each scene's narration starts and ends, and for most a "trigger": the words that name what the scene shows ("showsWhenSaid" below) and the second they are said. Each scene's picture runs over its own stretch, and the thing those words name is on screen — drawn, or arriving — at that second: never before its scene starts, never more than half a second late.
+${o.audience ? `- Audience: ${AUDIENCE[o.audience].rule} It decides how many labels a drawing carries and how technical they are.\n` : ""}${o.idea ? `- Visual direction, settled with the art director before the script was written (the script's pictures were written to it — your treatment starts from it): ${o.idea}\n` : ""}${o.reality ? `- What the things really look like — section 6 of the research brief, the reference for shapes, parts, cross-sections and proportions (what is said and written on screen still comes from the script alone):\n${o.reality.split("\n").map((l) => `  ${l}`).join("\n")}\n` : ""}${o.ownerNotes ? `- The owner's notes when ordering this video (do what concerns the picture, the sound or the subtitles): ${o.ownerNotes.slice(0, 1500)}\n` : ""}${notes.length ? `- The owner's notes on earlier versions of this video (the script already follows them; do every one that concerns the picture, the sound or the subtitles):\n${notes.map((n) => `  · ${n.slice(0, 600)}`).join("\n")}\n` : ""}${o.referenceBrief ? `- ${referenceBlock(o.referenceBrief.slice(0, 6000), "edit")}\n` : ""}${langLine}
+- Voice: already recorded — ${q(`${o.project}/narration.wav`)} (${o.seconds.toFixed(1)} s). Do not synthesize another voice, do not transcribe it, do not cut or stretch it. The film lasts the narration plus about one second.
+- Timings: ${q(`${o.project}/narration.json`)}, in seconds from the start. "scenes": when each scene's narration starts and ends, for most a "trigger" — the words that name what the scene shows ("showsWhenSaid" below) and the second they are said — and, on a scene the script marks as a turn or a peak, "pauseBefore": the seconds of silence put in before it. "cues": the subtitles, already grouped (each holds at least 1.8 s and its spoken time plus 0.6 s). "lines" and "words": the same narration in short phrases and single words.
+- Trigger contract: each scene's picture runs over its own stretch, never before its scene starts. What the trigger words name — the thing itself and any word or number drawn on it — begins to appear 0.25–0.45 s BEFORE the trigger second and stands complete and readable 0.4 s after it at the latest. Nothing that belongs to a trigger is half-drawn or half-written 0.6 s after it.
+- "onScreenText" in the script is the scene's one hero number or key term: draw it once, as part of the picture and in the style's own type — not as a card or dark bar laid over the top, and not a second time beside the same words in the picture. Smaller labels on a diagram come from "picture".
+- "kind" says what a scene's picture does (concept, compare, process, example, motion); "beat" marks the turn of the story or its peak, where the silence before it is yours to use.
 - Motion craft (every scene; the narration is the clock, so none of this moves a trigger):
   · Easing by role: things that appear decelerate into place (ease-out); things that leave accelerate away (ease-in); things that move within the frame ease in and out. Linear only for loops and continuous drift.
   · Duration follows size and distance: a small mark moving a short way takes a fraction of a second; a full-frame move or a heavy object takes more (add about a third when distance or area doubles). Heavy things start slowly and overshoot little; light ones snap and may bounce.
-  · A group never appears all at once: start its members 0.05–0.1 s apart, nearest the focus first, and finish the group within about 0.8 s. Anchor it on its trigger: the thing the words name arrives exactly at the trigger second, the rest follow or lead by a few frames, never later than half a second.
+  · A group never appears all at once: start its members 0.05–0.1 s apart, nearest the focus first, and finish the group within about 0.8 s. Anchor it on its trigger: the thing the words name leads, as the trigger contract says, and the rest follow within half a second.
   · No element travels more than a third of the frame without an intermediate beat; with three or more elements, at most about a third is in motion at once and the rest hold.
   · Three layers: the hero move the eye follows; supporting motion that reacts to it (a shadow, a label settling 2–3 frames late); quiet ambient drift that never asks for attention.
-- Subtitles: burned in, ${en ? "English" : "Vietnamese"}, timed from narration.json, styled as STYLE.md says, never covering the key action; also write ${srt}.
-- Frame: ${SIZE[o.format]} — pass --size to every render tool and lay the page out from innerWidth × innerHeight. 24 fps.
-- Music and sound: score and foley in the style's sound palette, the voice on top; loudness about −14 LUFS as TECHNIQUE.md says. Only samples the library fetches (record them in CREDITS).
-${SOUND_CRAFT}${o.style.category === STYLE_3D_CATEGORY ? THREE_NOTES : ""}- Deliver: ${q(`${o.project}/film.mp4`)}. Before rendering the whole film, look at stills from every scene and fix what does not match STYLE.md or this brief.
-${o.library ? `- Ideas: a library of ${o.library.count} prompts for videos Claude wrote as code is at ${q(o.library.file)}; Grep it for motion or explainer ideas when useful (adapt, never copy).\n` : ""}
+- Subtitles: burned in, ${en ? "English" : "Vietnamese"}, one of narration.json's "cues" at a time, from its "start" to its "end" (its "lines" are a two-line wrap for this frame — wrap again if the style's subtitle type runs wider or narrower, or splits a compound word, but keep the timing), styled as STYLE.md says, never covering the key action. ${srt} is already written from the same cues: keep it in step if you change one.
+- Frame: ${SIZE[o.format]} at 24 fps — pass --size ${sizeOf(o.format)} to every render tool and lay the page out from innerWidth × innerHeight.
+${safeZoneLine(o.format)}
+- File size: grain and texture are fixed to the surface they belong to (the paper, the wall, the film stock) — no noise over the whole frame that changes on every frame of the page, which makes a one-minute film weigh a hundred megabytes. Film grain, where the style wants it, is the grain argument of mux.sh (0 for flat vector looks). A one-minute film should come out near 25–35 MB.
+- Music and sound: score and foley in the style's sound palette, the voice on top. Only samples the library fetches; record every sample library and every font with its licence in CREDITS.
+${soundCraft(o.musicMood)}${three ? THREE_NOTES : ""}- Before the full render — video.mjs runs over the whole film only once all of this holds:
+  1. The page defines window.TEXTS(t): for every text on screen at second t, {id, text, x0, y0, x1, y1} in frame pixels, as core/README.md describes, and the subtitle box as {id: "${SUBTITLE_ID}", text, x0, y0, x1, y1, pass: true} whenever a subtitle shows (pass: true keeps readcheck from timing it — its hold is set by the cues).
+  2. \`node core/render/readcheck.mjs\` on the project with --size ${sizeOf(o.format)} passes.
+${o.check ? `  3. \`${checkCommand(o)}\` reports nothing: no text outside the safe zone, under the subtitle box or over other text for longer than 0.75 s. Fix the layout, never the check — the pipeline runs its own copy on the finished film.\n  4.` : "  3."} You have looked at stills from every scene and fixed what does not match STYLE.md or this brief.
+- Deliver: ${q(`${o.project}/film.mp4`)}; ${srt}; CREDITS; and ${q(`${o.project}/poster.jpg`)} — the film's strongest single frame WITHOUT subtitles (the page's clean view), with calm room for a title: it becomes the thumbnail.
+${ideas.length ? `- Ideas: the three prompts nearest this film from a library of ${o.library!.count} prompts for videos Claude wrote as code (adapt a layout or a move, never copy names, brands or people):\n${ideas.map((p) => `  · [${p.category}] ${p.prompt.replace(/\s+/g, " ").slice(0, 220)}`).join("\n")}\n  The whole library is at ${q(o.library!.file)}: Grep it only if these do not help.\n` : o.library ? `- Ideas: a library of ${o.library.count} prompts for videos Claude wrote as code is at ${q(o.library.file)}; Grep it for motion or explainer ideas when useful (adapt, never copy).\n` : ""}
 Script (JSON): ${JSON.stringify({ title: o.script.title, scenes: filmScenes(o.script) })}
 
 Finish with one line: FILM: ${q(`${o.project}/film.mp4`)}`);
@@ -434,16 +650,109 @@ const missing = (film: string) => access(film).then(() => false, () => true);
 const filmSandbox = (o: FilmBrief) =>
   claudeWorkSandboxProfile({
     workDir: o.project,
-    readDirs: [o.lib, ...(o.library ? [path.dirname(o.library.file)] : [])],
+    readDirs: [o.lib, ...(o.library ? [path.dirname(o.library.file)] : []), ...(o.fontsDir ? [o.fontsDir] : [])],
   });
 
+/** What the pipeline itself puts into a project folder: anything else there is the work of an earlier run. */
+const OURS = new Set(["narration.wav", "narration.json", "subtitles_vi.srt", "subtitles_en.srt", FILM_CHECK]);
+
 /** Builds the film; returns its path. The project folder stays, so a retry continues from what was built. */
-export async function buildStyledFilm(claude: Agent, o: FilmBrief & { model?: string }, signal?: AbortSignal): Promise<string> {
-  await claude.send(styledFilmPrompt(o), { title: `${o.script.title} · ${o.style.name}` }, { cwd: o.project, ...BUILD, sandboxProfile: filmSandbox(o), maxTurns: 400, timeoutSec: 3 * 3600, model: o.model, signal });
+export async function buildStyledFilm(claude: Agent, o: FilmBrief & { model?: string; resumed?: boolean }, signal?: AbortSignal): Promise<string> {
+  const existing = (await readdir(o.project).catch(() => [] as string[])).filter((f) => !OURS.has(f) && !f.startsWith(".")).sort();
+  await claude.send(styledFilmPrompt({ ...o, existing }), { title: `${o.script.title} · ${o.style.name}` }, { cwd: o.project, ...BUILD, sandboxProfile: filmSandbox(o), maxTurns: 400, timeoutSec: 3 * 3600, model: o.model, signal });
   const film = path.join(o.project, "film.mp4");
   if (await missing(film)) throw new Error("Claude chưa dựng ra film.mp4 — xem nhật ký, chạy lại để làm tiếp từ thư mục dự án.");
   return film;
 }
+
+// ---------------- the subtitles, grouped before the build ----------------
+
+export interface FilmCue {
+  scene: number;
+  start: number;
+  end: number;
+  text: string;
+  /** The text wrapped to at most two lines for the frame. */
+  lines: string[];
+}
+
+/** Characters a subtitle line holds on each frame, at a size still readable on a phone. */
+const CUE_LINE: Record<VideoFormat, number> = { short: 34, square: 38, long: 52 };
+const CUE_MIN_SEC = 1.8;
+const CUE_AFTER_SEC = 0.6;
+const BREAK = /[,.;:!?…]$/;
+
+/**
+ * The narration's short caption phrases grouped into subtitle cues, so the builder does not write
+ * that grouping again for every film: phrases join up to a pause, a sentence end or the end of
+ * their scene, a group too long for two lines splits at the comma nearest its middle, and each
+ * cue holds at least 1.8 s and its spoken time + 0.6 s (the library's reading rule) without
+ * running into the next.
+ */
+export function filmCues(lines: { scene: number; text: string; start: number; end: number }[], seconds: number, format: VideoFormat): FilmCue[] {
+  const max = CUE_LINE[format];
+  type Line = (typeof lines)[number];
+  const textOf = (g: Line[]) => g.map((l) => l.text.trim()).join(" ");
+  const wrap = (g: Line[]): string[] => {
+    const text = textOf(g);
+    if (text.length <= max) return [text];
+    // Break after punctuation first, then where two caption phrases meet, then at any word.
+    const ends = new Set<number>();
+    let n = 0;
+    for (const l of g.slice(0, -1)) ends.add((n += l.text.trim().split(/\s+/).length));
+    const w = text.split(" ");
+    let best: { score: number; a: string; b: string } | undefined;
+    for (let k = 1; k < w.length; k++) {
+      const a = w.slice(0, k).join(" ");
+      const b = w.slice(k).join(" ");
+      const score = Math.max(a.length, b.length) + (BREAK.test(a) ? 0 : ends.has(k) ? 5 : 14) + (Math.max(a.length, b.length) > max ? 100 : 0);
+      if (!best || score < best.score) best = { score, a, b };
+    }
+    return best ? [best.a, best.b] : [text];
+  };
+  const fits = (g: Line[]) => wrap(g).every((l) => l.length <= max);
+  const split = (g: Line[]): Line[][] => {
+    if (g.length < 2 || fits(g)) return [g];
+    const total = textOf(g).length;
+    let best = { score: Infinity, k: 1 };
+    for (let k = 1; k < g.length; k++) {
+      const a = textOf(g.slice(0, k));
+      const score = Math.abs(a.length - total / 2) + (BREAK.test(a) ? 0 : 25);
+      if (score < best.score) best = { score, k };
+    }
+    return [...split(g.slice(0, best.k)), ...split(g.slice(best.k))];
+  };
+  const groups: Line[][] = [];
+  let cur: Line[] = [];
+  for (const [i, l] of lines.entries()) {
+    const next = lines[i + 1];
+    cur.push(l);
+    if (!next || next.scene !== l.scene || next.start - l.end >= 0.4 || /[.!?…]$/.test(l.text.trim())) {
+      groups.push(...split(cur));
+      cur = [];
+    }
+  }
+  const cues = groups.map((g) => ({ scene: g[0].scene, said: g[0].start, saidEnd: g[g.length - 1].end, start: Math.max(0, g[0].start - 0.15), end: 0, text: textOf(g), lines: wrap(g) }));
+  // Backwards: a cue may start a little before its words (never before the cue before it has been said) to hold long enough without overlapping the next.
+  let nextStart = seconds + 1;
+  for (let i = cues.length - 1; i >= 0; i--) {
+    const c = cues[i];
+    const need = Math.max(CUE_MIN_SEC, c.saidEnd - c.said + CUE_AFTER_SEC);
+    const lo = i ? cues[i - 1].saidEnd + 0.05 : 0;
+    c.start = Math.max(lo, Math.min(c.start, nextStart - 0.04 - need));
+    c.end = Math.max(c.start + 0.3, Math.min(nextStart - 0.04, Math.max(c.start + need, c.saidEnd + 0.9)));
+    nextStart = c.start;
+  }
+  return cues.map((c) => ({ scene: c.scene, start: +c.start.toFixed(3), end: +c.end.toFixed(3), text: c.text, lines: c.lines }));
+}
+
+const srtTime = (sec: number) => {
+  const ms = Math.round(sec * 1000);
+  const p = (n: number, w = 2) => String(n).padStart(w, "0");
+  return `${p(Math.floor(ms / 3_600_000))}:${p(Math.floor(ms / 60_000) % 60)}:${p(Math.floor(ms / 1000) % 60)},${p(ms % 1000, 3)}`;
+};
+
+export const cuesSrt = (cues: FilmCue[]): string => cues.map((c, i) => `${i + 1}\n${srtTime(c.start)} --> ${srtTime(c.end)}\n${c.lines.join("\n")}\n`).join("\n");
 
 // ---------------- a second pair of eyes on the build ----------------
 
@@ -452,7 +761,7 @@ export interface FilmFrame {
   file: string;
   scene: number; // 1-based
   at: number;
-  /** The caption on screen at that second. */
+  /** The subtitle on screen at that second. */
   said: string;
   /** Set on the frame taken just after the scene's trigger words: what they name must be visible. */
   trigger?: string;
@@ -464,7 +773,12 @@ export interface FilmIssue {
   at: number;
   problem: string;
   fix: string;
+  /** "check" = measured by code over the whole film (text boxes, black frames, the mix), not seen by the reviewer. */
+  source?: "check";
 }
+
+/** Seconds after a scene's trigger words at which its frame is taken: past the 0.4 s the builder has to finish what they name. */
+export const TRIGGER_LOOK_SEC = 0.85;
 
 /**
  * The seconds a film is looked at: per scene, just after its trigger words
@@ -477,9 +791,9 @@ export function reviewTimes(scenes: { start: number; end: number; triggerAt?: nu
     let first: number;
     let trigger = false;
     if (sc.triggerAt !== undefined) {
-      const hi = Math.max(sc.start, sc.end - 0.1);
+      const hi = Math.max(sc.start, sc.end - 0.15);
       const lo = Math.max(sc.start, sc.triggerAt);
-      first = Math.min(hi, Math.max(lo, sc.triggerAt + 0.6));
+      first = Math.min(hi, Math.max(lo, sc.triggerAt + TRIGGER_LOOK_SEC));
       const at = +first.toFixed(2);
       trigger = first >= sc.triggerAt && at >= sc.triggerAt;
       out.push({ scene: i + 1, at, trigger });
@@ -493,20 +807,27 @@ export function reviewTimes(scenes: { start: number; end: number; triggerAt?: nu
   return out;
 }
 
+/** The mistakes both kinds of review look for, as one list: what a viewer on a phone would see. */
+const reviewList = (en: boolean, format: VideoFormat, when: "frame" | "moment") => {
+  const z = safeZone(format);
+  return `${en ? "- English on screen that is wrong: a misspelt word, boxes or question marks in place of letters, a line in another language, a subtitle that says something else than what is heard." : "- Vietnamese on screen that is wrong: a missing or misplaced diacritic, a misspelt word, boxes or question marks in place of letters, a line in another language, a subtitle that says something else than what is heard."}
+- Text cut off by the frame, running over other text or over the drawing, or too small to read on a phone.
+${format === "short" ? `- Text or the subtitle where the app's own interface covers it on a vertical video: in the bottom ${Math.round((z.bottom / FRAME.short.h) * 100)} % of the frame, in the top ${Math.round((z.top / FRAME.short.h) * 100)} %, or against the right edge in the lower half.\n` : ""}- A subtitle that covers the thing the scene is about, or no subtitle at all while the narration runs.
+- A picture that does not show what the narration says — and, ${when === "frame" ? "on a frame marked with trigger words" : "at a trigger second"}, the thing they name not on screen yet.
+- A map or globe that draws a dashed line in the sea, a disputed border or one country's territorial claim: report it always, it must not be published.
+- A ${when} that is empty, broken or plainly unfinished, or drawn in another look than the rest.`;
+};
+
 export function filmReviewPrompt(o: { language?: Language; title: string; style: FilmStyle; format: VideoFormat; idea?: string; frames: FilmFrame[]; /** Earlier rounds: what was reported and what the builder answered. */ earlier?: { issues: FilmIssue[]; answer: string }[] }): string {
   const en = langOf(o) === "en";
   return withLanguage(o, `FILM REVIEW: You are the second pair of eyes on a finished ${en ? "English" : "Vietnamese"} explainer film (${SIZE[o.format]}, title "${o.title}"). It was drawn entirely in code, in the "${o.style.name}" style (${o.style.line || o.style.category}), by one builder who has only checked its own work. Open every image file listed below (they are in your current folder) and look at each before you answer.
 ${o.idea ? `Agreed visual direction: ${o.idea}\n` : ""}
 ${o.frames
-  .map((f) => `${path.basename(f.file)} — scene ${f.scene}, ${f.at.toFixed(1)} s\n  heard and subtitled now: "${f.said}"\n  the scene should show: ${f.picture}${f.trigger ? `\n  the words "${f.trigger}" have just been said: what they name must be visible in this frame` : ""}`)
+  .map((f) => `${path.basename(f.file)} — scene ${f.scene}, ${f.at.toFixed(1)} s\n  heard and subtitled now: "${f.said}"\n  the scene should show: ${f.picture}${f.trigger ? `\n  the words "${f.trigger}" were said ${TRIGGER_LOOK_SEC} s before this frame: what they name must be complete in it` : ""}`)
   .join("\n")}
 
 Report only what a viewer on a phone would see as a mistake:
-${en ? "- English on screen that is wrong: a misspelt word, boxes or question marks in place of letters, a line in another language, a subtitle that says something else than what is heard." : "- Vietnamese on screen that is wrong: a missing or misplaced diacritic, a misspelt word, boxes or question marks in place of letters, a line in another language, a subtitle that says something else than what is heard."}
-- Text cut off by the frame, running over other text or over the drawing, or too small to read on a phone.
-- A subtitle that covers the thing the scene is about, or no subtitle at all while the narration runs.
-- A picture that does not show what the narration says — and, on a frame marked with trigger words, the thing they name not on screen yet.
-- A frame that is empty, broken or plainly unfinished, or drawn in another look than the rest.
+${reviewList(en, o.format, "frame")}
 The style is deliberate: its palette, texture, simplification and sparse frames are not mistakes. When a frame is fine, leave it out.
 ${o.earlier?.length ? `--- Earlier rounds: your notes and what the builder answered after fixing ---\n${o.earlier.map((r, k) => `Round ${k + 1}:\n${r.issues.map((x, n) => `${n + 1}. Scene ${x.scene}, ${x.at.toFixed(1)} s — ${x.problem}`).join("\n")}\nBuilder: ${r.answer.slice(-1500) || "(no answer)"}`).join("\n")}\nThese frames are of the film as it is now. Report what is still wrong or newly wrong; a note the builder declined with a sound reason is closed — do not raise it again.\n` : ""}
 Answer in Vietnamese with exactly one \`\`\`json block ("issues": [] when nothing is wrong):
@@ -537,8 +858,9 @@ export interface WatchScene {
 }
 
 /**
- * The same review as filmReviewPrompt, for a reviewer who watches the whole film as a video
- * (with its sound) instead of looking at single frames: same mistakes, same "the style is deliberate".
+ * The review of a reviewer who watches the whole film as a video with its sound, instead of
+ * looking at single frames: the same mistakes, plus the ones only a video shows — motion, the
+ * meeting of picture and voice, the sound itself.
  */
 export function filmWatchPrompt(o: { language?: Language; title: string; style: FilmStyle; format: VideoFormat; idea?: string; seconds: number; scenes: WatchScene[]; earlier?: { issues: FilmIssue[]; answer: string }[] }): string {
   const en = langOf(o) === "en";
@@ -549,13 +871,12 @@ ${o.scenes
   .map((sc) => `scene ${sc.scene} (${sc.start.toFixed(1)}–${sc.end.toFixed(1)} s)\n  heard and subtitled: "${sc.said}"\n  should show: ${sc.picture}${sc.trigger ? `\n  the words "${sc.trigger.words}" are said at ${sc.trigger.at.toFixed(1)} s: what they name must be on screen by then` : ""}`)
   .join("\n")}
 
-Report only what a viewer on a phone would see as a mistake:
-${en ? "- English on screen that is wrong: a misspelt word, boxes or question marks in place of letters, a line in another language, a subtitle that says something else than what is heard." : "- Vietnamese on screen that is wrong: a missing or misplaced diacritic, a misspelt word, boxes or question marks in place of letters, a line in another language, a subtitle that says something else than what is heard."}
-- Text cut off by the frame, running over other text or over the drawing, or too small to read on a phone.
-- A subtitle that covers the thing the scene is about, or no subtitle at all while the narration runs.
-- A picture that does not show what the narration says — and, at a trigger second, the thing the words name not on screen yet.
-- A moment that is empty, broken or plainly unfinished, or drawn in another look than the rest.
-The style is deliberate: its palette, texture, simplification and sparse frames are not mistakes. When a moment is fine, leave it out.
+Report only what a viewer on a phone would see or hear as a mistake:
+${reviewList(en, o.format, "moment")}
+- Motion: the picture standing completely still for more than about 2.5 s while the narration goes on, a move that stutters or jumps, a flash or a black frame between scenes.
+- Picture against voice: a label or drawing that arrives clearly after the words that name it, or is gone before it can be read.
+- Sound: a voice that is cut off or distorted, music or effects that cover the narration, an effect plainly out of step with what happens on screen.
+The style is deliberate: its palette, texture, simplification, sparse frames and movement held on purpose (stop-motion steps, a hold on a finished drawing) are not mistakes. When a moment is fine, leave it out.
 ${o.earlier?.length ? `--- Earlier rounds: your notes and what the builder answered after fixing ---\n${o.earlier.map((r, k) => `Round ${k + 1}:\n${r.issues.map((x, n) => `${n + 1}. Scene ${x.scene}, ${x.at.toFixed(1)} s — ${x.problem}`).join("\n")}\nBuilder: ${r.answer.slice(-1500) || "(no answer)"}`).join("\n")}\nThis video is the film as it is now. Report what is still wrong or newly wrong; a note the builder declined with a sound reason is closed — do not raise it again.\n` : ""}
 Answer in Vietnamese with exactly one \`\`\`json block ("issues": [] when nothing is wrong), "at" being the second of the video where the mistake shows:
 {"issues": [{"at": 12.5, "problem": "what is wrong, precisely — quote the wrong text", "fix": "what it should be"}]}`);
@@ -575,23 +896,101 @@ export function parseFilmWatch(text: string, scenes: { start: number; end: numbe
   });
 }
 
-export function filmFixPrompt(o: FilmBrief & { issues: FilmIssue[]; /** Your closing notes of the earlier fix rounds. */ earlier?: string[] }): string {
+/**
+ * Who found what the builder is to fix: a reviewer who saw single frames, one who watched the
+ * whole film with its sound, or the channel owner after watching it.
+ */
+export type FixMode = "frames" | "video" | "ceo";
+
+export function filmFixPrompt(o: FilmBrief & { issues: FilmIssue[]; mode?: FixMode; /** Your closing notes of the earlier fix rounds. */ earlier?: string[] }): string {
   const en = langOf(o) === "en";
   const srt = en ? "subtitles_en.srt" : "subtitles_vi.srt";
-  return withLanguage(o, `STYLED FILM FIX: You built the film ${q(`${o.project}/film.mp4`)} in the "${o.style.name}" style of the Lemo-Opuscar library (${q(o.lib)}); its sources are in ${q(o.project)}, where you are. A second reviewer looked at frames of it and found the problems below. You work alone: never ask.
+  const mode = o.mode ?? "frames";
+  const measured = o.issues.some((x) => x.source === "check");
+  const who = {
+    frames: "A second reviewer looked at frames of it and found the problems below.",
+    video: "A second reviewer watched the entire rendered video, with its sound, from start to finish and found the problems below.",
+    ceo: "The channel owner has watched it and asks for the changes below. The script and the voice are approved and stay as they are: this is a fix of the build, not a new film.",
+  }[mode];
+  const how = {
+    frames: `For each: grab that frame of film.mp4 and look at it yourself first. The reviewer saw single frames, so a note can be wrong (a drawing caught mid-animation, a subtitle between two lines): fix what is really there, leave what is not`,
+    video: `For each: look at film.mp4 around that second yourself first — several frames from about a second before it to a second after, since the reviewer saw the film move and heard it. "Caught mid-animation" is no answer to a note about timing: a label that arrives late, text still being written after its words were said, a still stretch, a sound that covers the voice are real when the frames around the second show them. Fix what is really there, leave what is not`,
+    ceo: `Do every one of them: the owner's word decides, also where it departs from STYLE.md. Where a request is unclear, take the reading that changes least. Look at the frames concerned before and after your change`,
+  }[mode];
+  const list = o.issues.map((x, k) => (mode === "ceo" ? `${k + 1}. ${x.problem}` : `${k + 1}. Scene ${x.scene}, at ${x.at.toFixed(1)} s${x.source === "check" ? " [measured by code]" : ""} — ${x.problem}${x.fix ? ` → ${x.fix}` : ""}`)).join("\n");
+  return withLanguage(o, `STYLED FILM FIX: You built the film ${q(`${o.project}/film.mp4`)} in the "${o.style.name}" style of the Lemo-Opuscar library (${q(o.lib)}); its sources are in ${q(o.project)}, where you are. ${who} You work alone: never ask.
 
-${o.issues.map((x, k) => `${k + 1}. Scene ${x.scene}, at ${x.at.toFixed(1)} s — ${x.problem}${x.fix ? ` → ${x.fix}` : ""}`).join("\n")}
+${list}
 
-For each: grab that frame of film.mp4 and look at it yourself first. The reviewer saw single frames, so a note can be wrong (a drawing caught mid-animation, a subtitle between two lines): fix what is really there, leave what is not, and where one note points at a cause that affects other scenes (a font ${en ? "with missing glyphs" : "without Vietnamese diacritics"}, a subtitle band over the action), fix it everywhere.
-${o.earlier?.length ? `What you answered in the earlier round${o.earlier.length > 1 ? "s" : ""} (a fix made then stays made; a note you declined then and that is back needs a second look):\n${o.earlier.map((a, k) => `Round ${k + 1}: ${a.slice(-1200)}`).join("\n")}\n` : ""}Keep everything else as it is: the narration (${q(`${o.project}/narration.wav`)} and narration.json are not yours to change), the style, the scenes that have no note, ${SIZE[o.format]}, 24 fps, the loudness. Never edit anything inside ${q(o.lib)}.
-Render the film again to ${q(`${o.project}/film.mp4`)}, look at the frames you fixed, and update ${srt} if a subtitle changed.
+${how}, and where one note points at a cause that affects other scenes (a font ${en ? "with missing glyphs" : "without Vietnamese diacritics"}, a subtitle band over the action), fix it everywhere.
+${measured ? `A note marked [measured by code] was not seen by an eye: a script read every text box the page reports (window.TEXTS) against the safe zone, or ffmpeg measured the film (black frames, loudness). The numbers are exact — move or resize the text, or correct what the page reports if the box is wrong; text the viewer is not meant to read in full may carry pass: true.\n` : ""}${o.earlier?.length ? `What you answered in the earlier round${o.earlier.length > 1 ? "s" : ""} (a fix made then stays made; a note you declined then and that is back needs a second look):\n${o.earlier.map((a, k) => `Round ${k + 1}: ${a.slice(-1200)}`).join("\n")}\n` : ""}Keep everything else as it is: the narration (${q(`${o.project}/narration.wav`)} and narration.json are not yours to change), the style, the scenes that have no note, ${SIZE[o.format]}, 24 fps, the loudness${mode === "ceo" ? " unless a request is about it" : ""}. Never edit anything inside ${q(o.lib)}.
+${safeZoneLine(o.format)}
+Render the film again to ${q(`${o.project}/film.mp4`)} through mux.sh, look at the frames you fixed, and update ${srt} if a subtitle changed${mode === "ceo" ? ` and ${q(`${o.project}/poster.jpg`)} (a frame without subtitles) if the look of the film changed` : ""}.${o.check ? ` Before that render, \`${checkCommand(o)}\` must report nothing (when the page defines window.TEXTS).` : ""}
 
 Finish with one line per note — "1. Đã sửa — …" or "1. Không sửa — …" (why) — then: FILM: ${q(`${o.project}/film.mp4`)}`);
 }
 
-/** Claude continues in the project folder and fixes what the reviewer found; returns its closing notes. */
-export async function fixStyledFilm(claude: Agent, o: FilmBrief & { issues: FilmIssue[]; earlier?: string[]; model?: string }, signal?: AbortSignal): Promise<string> {
-  const res = await claude.send(filmFixPrompt(o), { title: `${o.script.title} · sửa theo góp ý` }, { cwd: o.project, ...BUILD, sandboxProfile: filmSandbox(o), maxTurns: 150, timeoutSec: 3600, model: o.model, signal });
+/** Claude continues in the project folder and fixes what was found; returns its closing notes. */
+export async function fixStyledFilm(claude: Agent, o: FilmBrief & { issues: FilmIssue[]; mode?: FixMode; earlier?: string[]; model?: string }, signal?: AbortSignal): Promise<string> {
+  const res = await claude.send(filmFixPrompt(o), { title: `${o.script.title} · ${o.mode === "ceo" ? "sửa theo yêu cầu" : "sửa theo góp ý"}` }, { cwd: o.project, ...BUILD, sandboxProfile: filmSandbox(o), maxTurns: 150, timeoutSec: 3600, model: o.model, signal });
   if (await missing(path.join(o.project, "film.mp4"))) throw new Error("Sau khi sửa không còn film.mp4 — xem nhật ký, chạy lại để làm tiếp từ thư mục dự án.");
   return res.content.trim();
+}
+
+// ---------------- what code can measure on a built film ----------------
+
+/** A defect the geometry check (film-check.mjs) found in the page's text boxes. */
+export interface CheckDefect {
+  kind: "outside" | "subtitle" | "overlap";
+  at: number;
+  seconds: number;
+  text: string;
+  other?: string;
+  edge?: string;
+}
+
+/** What film-check.mjs --json printed: undefined when it could not check, or when the output is not its report. */
+export function parseFilmCheck(out: string): { defects: CheckDefect[]; subtitleSeen: boolean } | undefined {
+  try {
+    const o = JSON.parse(out.slice(out.indexOf("{")));
+    if (o?.checked !== true || !Array.isArray(o.defects)) return undefined;
+    const defects = o.defects.flatMap((d: any): CheckDefect[] =>
+      ["outside", "subtitle", "overlap"].includes(d?.kind) && Number.isFinite(Number(d?.at)) ? [{ kind: d.kind, at: Number(d.at), seconds: Number(d.seconds) || 0, text: str(d.text).slice(0, 80), other: str(d.other).slice(0, 80) || undefined, edge: str(d.edge) || undefined }] : [],
+    );
+    return { defects, subtitleSeen: o.subtitleSeen === true };
+  } catch {
+    return undefined;
+  }
+}
+
+const EDGE_VI: Record<string, string> = { left: "mép trái", right: "mép phải", top: "mép trên", bottom: "mép dưới" };
+
+/** The measured defects as notes for the builder, the longest-lasting first; a film has at most `max` of them in one round. */
+export function checkIssues(defects: CheckDefect[], scenes: { start: number; end: number }[], max = 12): FilmIssue[] {
+  const sceneAt = (t: number) => {
+    const k = scenes.findIndex((sc) => t >= sc.start && t < sc.end);
+    return (k < 0 ? scenes.length : k + 1) || 1;
+  };
+  return [...defects]
+    .sort((a, b) => b.seconds - a.seconds)
+    .slice(0, max)
+    .sort((a, b) => a.at - b.at)
+    .map((d) => {
+      const span = `trong ${d.seconds.toFixed(1)} giây`;
+      const edge = EDGE_VI[d.edge ?? ""] ?? "mép khung";
+      const text =
+        d.kind === "subtitle"
+          ? { problem: `Chữ "${d.text}" bị hộp phụ đề đè lên ${span}`, fix: "Dời chữ và hình lên trên dải phụ đề" }
+          : d.kind === "overlap"
+            ? { problem: `Chữ "${d.text}" đè lên chữ "${d.other ?? ""}" ${span}`, fix: "Tách hai khối chữ ra, hoặc cho hiện lệch thời điểm" }
+            : d.text === SUBTITLE_ID
+              ? { problem: `Hộp phụ đề nằm ngoài vùng an toàn (${edge}) ${span}`, fix: "Dời hộp phụ đề vào dải dành cho nó" }
+              : { problem: `Chữ "${d.text}" nằm ngoài vùng an toàn (${edge}) ${span}`, fix: "Dời hoặc thu nhỏ để cả khối chữ nằm trong vùng an toàn" };
+      return { scene: sceneAt(d.at), at: +d.at.toFixed(1), ...text, source: "check" as const };
+    });
+}
+
+/** The stretches ffmpeg's blackdetect printed, in seconds. */
+export function parseBlack(log: string): { start: number; end: number }[] {
+  return [...log.matchAll(/black_start:([\d.]+)\s+black_end:([\d.]+)/g)].map((m) => ({ start: Number(m[1]), end: Number(m[2]) }));
 }

@@ -599,7 +599,7 @@ async function loadFilmStyles() {
     if (!Array.isArray(list)) return;
     state.filmStyles = list;
     const cats = [...new Set(list.map((s) => s.category))];
-    $("#vid-style").innerHTML = `<option value="auto">Để AI chọn (Claude và Gemini thống nhất)</option>` + cats.map((c) => `<optgroup label="${esc(c)}">${list.filter((s) => s.category === c).map((s) => `<option value="${esc(s.slug)}">${esc(s.name)}</option>`).join("")}</optgroup>`).join("");
+    $("#vid-style").innerHTML = `<option value="auto">Để AI chọn (Claude và Gemini thống nhất)</option>` + cats.map((c) => `<optgroup label="${esc(filmCatLabel(c))}">${list.filter((s) => s.category === c).map((s) => `<option value="${esc(s.slug)}">${esc(s.name)}</option>`).join("")}</optgroup>`).join("");
     const saved = readJsonStore(localStorage, "vid-form")["vid-style"];
     if (saved && list.some((s) => s.slug === saved)) $("#vid-style").value = saved;
     showFilmStyle();
@@ -613,11 +613,15 @@ async function loadFilmStyles() {
     filmStylesLoading = false;
   }
 }
+/** Styles cut from real footage or photographs: the AIs never pick one by themselves, the owner can. */
+const FILM_FOOTAGE_CAT = "Edit & Documentary";
+const FILM_ENGINE = { "3d": "Dựng 3D (three.js), lâu và tốn hạn mức hơn.", webgl: "Dựng bằng WebGL.", "2d": "Dựng 2D." };
+const filmCatLabel = (c) => (c === FILM_FOOTAGE_CAT ? `${c} — cần tư liệu thật, AI không tự chọn` : c);
 function showFilmStyle() {
   const st = (state.filmStyles ?? []).find((x) => x.slug === $("#vid-style").value);
   $("#vid-style-blurb").textContent = st
-    ? `${st.line}${st.uses.length ? ` Hợp với: ${st.uses.join(", ")}.` : ""}`
-    : "Sau bước nghiên cứu, Claude và Gemini mỗi bên tự chọn rồi bàn tối đa 5 lượt tới khi cùng một phong cách và hướng hình; hết lượt mà chưa cùng ý thì Gemini quyết định. Bạn xem và đổi được ở bước duyệt kịch bản.";
+    ? `${st.line}${st.uses.length ? ` Hợp với: ${st.uses.join(", ")}.` : ""}${st.engine ? ` ${FILM_ENGINE[st.engine]}` : ""}${st.category === FILM_FOOTAGE_CAT ? " Phong cách này dựng từ ảnh hoặc video tư liệu thật: ghi ở ô ghi chú bạn có tư liệu gì." : ""}`
+    : "Sau bước nghiên cứu, Claude và Gemini mỗi bên tự chọn rồi bàn tối đa 5 lượt tới khi cùng một phong cách và hướng hình (cùng chọn một phong cách ngay từ đầu thì chỉ còn 2 lượt để gộp hướng hình); hết lượt mà chưa cùng ý thì Gemini quyết định. AI không tự chọn nhóm Edit & Documentary vì nhóm này cần tư liệu thật. Bạn xem và đổi được ở bước duyệt kịch bản.";
 }
 
 let lrTemplatesLoading = false;
@@ -753,7 +757,7 @@ function renderScript(sc) {
     <ol class="vid-scenes">${sc.scenes
       .map(
         (s) => `<li>${s.lines.map((l) => `<div>${l.speaker !== "narrator" ? `<b>${esc(l.speaker)}:</b> ` : ""}${esc(l.text)}</div>`).join("")}
-          <div class="small vid-scene-meta">${s.kind ? `<span class="vid-kind k-${esc(s.kind)}">${esc(VID_KIND[s.kind] ?? s.kind)}</span>` : ""}${s.onScreenText ? `<span class="vid-takeaway">${esc(s.onScreenText)}</span>` : ""}</div>
+          <div class="small vid-scene-meta">${s.kind ? `<span class="vid-kind k-${esc(s.kind)}">${esc(VID_KIND[s.kind] ?? s.kind)}</span>` : ""}${s.onScreenText ? `<span class="vid-takeaway">${esc(s.onScreenText)}</span>` : ""}${s.beat ? `<span class="vid-kind" title="Giọng đọc ngừng gần một giây trước cảnh này">${s.beat === "peak" ? "Ngừng trước lời giải" : "Ngừng trước cú ngoặt"}</span>` : ""}</div>
           ${sceneCue(s) ? `<div class="small">${sceneCue(s)}</div>` : ""}
           <div class="muted small">Hình: ${esc(s.visual)}</div>${sceneAnchor(s)}</li>`,
       )
@@ -778,16 +782,16 @@ function filmStyleBlock(job) {
   if (!state.filmStyles) loadFilmStyles();
   const list = state.filmStyles ?? [];
   const cats = [...new Set(list.map((s) => s.category))];
-  const options = cats.map((c) => `<optgroup label="${esc(c)}">${list.filter((s) => s.category === c && s.slug !== st.slug).map((s) => `<option value="${esc(s.slug)}">${esc(s.name)}</option>`).join("")}</optgroup>`).join("");
+  const options = cats.map((c) => `<optgroup label="${esc(filmCatLabel(c))}">${list.filter((s) => s.category === c && s.slug !== st.slug).map((s) => `<option value="${esc(s.slug)}">${esc(s.name)}</option>`).join("")}</optgroup>`).join("");
   return `<div class="vid-ailook small">
-    <div><b>Phong cách phim: ${esc(st.name)}</b> · ${st.by === "ceo" ? "bạn chọn" : "AI chọn"} <span class="qstate ${st.agreed ? "q-done" : "q-error"}">${st.agreed ? `Claude + Gemini cùng ý (${st.rounds} lượt)` : "Claude và Gemini chưa cùng ý sau 5 lượt — Gemini quyết định"}</span></div>
+    <div><b>Phong cách phim: ${esc(st.name)}</b> · ${st.by === "ceo" ? "bạn chọn" : "AI chọn"} <span class="qstate ${st.agreed ? "q-done" : "q-error"}">${st.agreed ? `Claude + Gemini cùng ý (${st.rounds} lượt)` : `Claude và Gemini chưa cùng ý sau ${st.rounds ?? 5} lượt — Gemini quyết định`}</span></div>
     ${st.idea ? `<div><span class="muted">Hướng hình:</span> ${esc(st.idea)}</div>` : ""}
     ${st.runnerUp ? `<div class="muted">Lựa chọn thứ hai: ${esc(st.runnerUp.name)}${st.runnerUp.why ? ` — ${esc(st.runnerUp.why)}` : ""}</div>` : ""}
     ${list.length ? `<label class="panel-sub">Đổi phong cách (AI bàn lại hướng hình và viết lại phần hình của kịch bản)<span class="vid-inline-row"><select data-k="film-style"><option value="">— chọn phong cách —</option>${options}</select><button class="btn btn-small" data-action="vid-film-style" data-job="${esc(job.id)}">Đổi phong cách</button></span></label>` : ""}
   </div>`;
 }
 
-const VID_USAGE_STEP = { researching: "Nghiên cứu", writing: "Phong cách + kịch bản", producing: "Giọng + dựng (khác)", film: "Dựng phim", fix: "Sửa theo Gemini", seo: "SEO" };
+const VID_USAGE_STEP = { researching: "Nghiên cứu", writing: "Phong cách + kịch bản", producing: "Giọng + dựng (khác)", film: "Dựng phim", fix: "Sửa theo Gemini và máy đo", ceofix: "Sửa bản dựng theo bạn", seo: "SEO" };
 
 /** What Claude spent on a styled film, by step. Claude only: Gemini and Muse are not counted. */
 function usageBlock(job) {
@@ -806,12 +810,13 @@ function filmReviewBlock(job) {
   if (!r || (!r.rounds.length && !r.clean)) return "";
   const n = r.rounds.length;
   const state = !n ? "không thấy lỗi nào" : r.clean ? `${n} vòng sửa, lần xem cuối không còn lỗi` : r.done ? `${n} vòng sửa — lần sửa cuối chưa được xem lại, bạn kiểm tra các giây dưới đây` : `đang ở vòng ${n + 1}`;
+  const mix = job.styled.mix;
   return `<div class="vid-ailook small">
-    <div><b>Gemini xem khung hình của phim, Claude sửa</b> · ${state}</div>
+    <div><b>Gemini xem phim, máy đo chữ và âm thanh, Claude sửa</b> · ${state}${mix ? ` · âm thanh ${Number(mix.lufs).toFixed(1)} LUFS, đỉnh ${Number(mix.truePeak).toFixed(1)} dBTP` : ""}</div>
     ${r.rounds
       .map(
         (round, k) => `<div class="vid-ailook-list"><div class="muted">Vòng ${k + 1}: ${round.issues.length} lỗi, Claude đã sửa rồi dựng lại</div>${round.issues
-          .map((x) => `<div><button class="btn btn-small-inline" data-action="vid-seek" data-t="${Number(x.at).toFixed(2)}">${mmss(x.at)}</button> Cảnh ${x.scene}: ${esc(x.problem)}${x.fix ? ` <span class="muted">→ ${esc(x.fix)}</span>` : ""}</div>`)
+          .map((x) => `<div><button class="btn btn-small-inline" data-action="vid-seek" data-t="${Number(x.at).toFixed(2)}">${mmss(x.at)}</button> Cảnh ${x.scene}: ${x.source === "check" ? `<span class="muted">Máy đo ·</span> ` : ""}${esc(x.problem)}${x.fix ? ` <span class="muted">→ ${esc(x.fix)}</span>` : ""}</div>`)
           .join("")}</div>`,
       )
       .join("")}
@@ -1015,9 +1020,9 @@ function jobBody(job, d) {
       ${publishBlock(job, d)}
       ${
         job.stage === "final_review"
-          ? `<textarea class="feedback-input" rows="2" data-k="fb" placeholder="Muốn sửa gì? Video sẽ viết lại kịch bản theo ghi chú này"></textarea>
+          ? `<textarea class="feedback-input" rows="2" data-k="fb" placeholder="${job.styled?.builtKey ? "Muốn sửa gì? Sửa bản dựng: Claude chỉnh hình, chữ, âm thanh và giữ kịch bản, giọng. Sửa kịch bản: viết lại rồi dựng lại cả phim" : "Muốn sửa gì? Video sẽ viết lại kịch bản theo ghi chú này"}"></textarea>
         <div class="decision-row">
-          <button class="btn btn-small" data-action="vid-final" data-act="revise" data-job="${id}">Yêu cầu sửa</button>
+          ${filmFixButton(job)}<button class="btn btn-small" data-action="vid-final" data-act="revise" data-job="${id}">${job.styled?.builtKey ? "Sửa kịch bản (dựng lại)" : "Yêu cầu sửa"}</button>
           <button class="btn btn-ghost" data-action="vid-final" data-act="reject" data-job="${id}">Bỏ video</button>
         </div>`
           : ""
@@ -1360,7 +1365,8 @@ function reviewFinalView(job, d) {
   let at = 0;
   const rows = (job.scenes ?? [])
     .map((a, i) => {
-      const from = at;
+      // A styled film pauses before some scenes: its own timings say where each one starts.
+      const from = job.styled?.spans?.[i]?.start ?? at;
       at += a.durationSec ?? 0;
       const sc = job.script?.scenes[i];
       return `<div class="vid-rv-scene compact">
@@ -1371,8 +1377,8 @@ function reviewFinalView(job, d) {
       </div>`;
     })
     .join("");
-  const fps = job.engine === "collab" ? 24 : 30;
-  const total = (job.scenes ?? []).reduce((n, a) => n + (a.durationSec ?? 0), 0);
+  const fps = job.engine === "collab" || job.engine === "styled" ? 24 : 30;
+  const total = job.styled?.spans?.length ? job.styled.spans[job.styled.spans.length - 1].end : (job.scenes ?? []).reduce((n, a) => n + (a.durationSec ?? 0), 0);
   const player = job.output
     ? `<video id="vid-rv-player" data-fps="${fps}" controls preload="metadata" src="${vidFile("job", job.id, job.output)}" poster="${job.thumbnail ? vidFile("job", job.id, job.thumbnail) : ""}"></video>
       <div class="vid-monitor-bar"><span class="vid-tc" id="vid-rv-tc">${timecode(0, fps)}</span><span class="vid-tc small">${timecode(total, fps)} · ${fps} fps</span></div>`
@@ -1392,7 +1398,7 @@ function reviewFinalView(job, d) {
       ${renderVidSeo(job, d)}
       ${publishBlock(job, d)}
       <label class="panel-sub">Góp ý chung</label>
-      <textarea class="feedback-input" rows="3" data-k="fb" placeholder="Muốn sửa gì? Video sẽ viết lại kịch bản theo ghi chú này (kèm góp ý từng cảnh)."></textarea>
+      <textarea class="feedback-input" rows="3" data-k="fb" placeholder="${job.styled?.builtKey ? "Muốn sửa gì? Sửa bản dựng: Claude chỉnh hình, chữ, âm thanh và giữ kịch bản, giọng. Sửa kịch bản: viết lại rồi dựng lại cả phim. Góp ý từng cảnh được gửi kèm." : "Muốn sửa gì? Video sẽ viết lại kịch bản theo ghi chú này (kèm góp ý từng cảnh)."}"></textarea>
       ${job.collab?.reviewLog?.length ? `<details class="small"><summary>Toàn bộ ghi chú Claude xem bản dựng</summary><div class="vid-md">${mdLite(job.collab.reviewLog.join("\n\n"))}</div></details>` : ""}
     </aside>
   </div>`;
@@ -1412,8 +1418,13 @@ function reviewFooter(job) {
   if (job.stage === "image_review")
     return `<button class="btn btn-primary" data-action="vid-images" data-act="approve" data-job="${id}">Duyệt ảnh, dựng clip ${kbd(`${MOD}↵`)}</button>
       <button class="btn btn-small" data-action="vid-images" data-act="redo" data-job="${id}">Vẽ lại các cảnh đã đánh dấu</button>${discard("vid-images")}`;
-  return `<button class="btn btn-small" data-action="vid-final" data-act="revise" data-job="${id}">Yêu cầu sửa</button>
+  return `${filmFixButton(job)}<button class="btn btn-small" data-action="vid-final" data-act="revise" data-job="${id}">${job.styled?.builtKey ? "Sửa kịch bản (dựng lại)" : "Yêu cầu sửa"}</button>
     <span class="muted small vid-rv-keys">Đăng ở cột phải · ${kbd("Space")} phát/dừng · ${kbd("J")} ${kbd("K")} cảnh trước/sau</span>${discard("vid-final")}`;
+}
+
+/** A built styled film: the owner's note goes to Claude as a fix of the build — picture, type, sound — with script and voice kept. */
+function filmFixButton(job) {
+  return job.styled?.builtKey ? `<button class="btn btn-small" data-action="vid-final" data-act="revise_film" data-job="${esc(job.id)}" title="Claude sửa hình, chữ, âm thanh ngay trong bản dựng; kịch bản và giọng đọc giữ nguyên (thường 5–10 phút)">Sửa bản dựng (giữ kịch bản và giọng)</button>` : "";
 }
 
 let reviewOpener = null;
@@ -1827,7 +1838,7 @@ async function videoAction(action, ds) {
     if (await post(jobUrl(action === "vid-script" ? "script" : "final"), { action: ds.act, feedback })) {
       if (val("fb")) val("fb").value = "";
       for (const el of card?.querySelectorAll('[data-k^="sfb-"]') ?? []) el.value = "";
-      const done = ds.act === "approve" ? "Đã duyệt, video chạy tiếp" : ds.act === "revise" ? "Đã gửi yêu cầu sửa" : "Đã bỏ video";
+      const done = ds.act === "approve" ? "Đã duyệt, video chạy tiếp" : ds.act === "revise" ? "Đã gửi yêu cầu sửa" : ds.act === "revise_film" ? "Claude đang sửa bản dựng, kịch bản và giọng giữ nguyên" : "Đã bỏ video";
       toast(card === rv && reviewNext(ds.job) ? `${done}. Mở việc tiếp theo` : done);
     }
     return;

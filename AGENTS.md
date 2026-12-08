@@ -62,6 +62,7 @@ docs/             tài liệu chi tiết (xem bên dưới)
 | Chữ trạng thái hiển thị trên giao diện | `dashboard/slots.ts` (`deriveStatus`) |
 | Trang công ty AI | `dashboard/public/company/*.js` (state, org, inbox, edges, views, drawer, events, roles, main), `company.css`, `index.html` |
 | Auto Video: luồng, kịch bản, hình, âm thanh | `integrations/video/` — xem [docs/auto-video.md](docs/auto-video.md) |
+| Auto Video, phim phong cách (Lemo-Opuscar): chọn phong cách, prompt dựng/xem/sửa, vùng an toàn, phụ đề `cues`, máy đo | `integrations/video/styledFilm.ts` (prompt, `styleDebate`, `safeZone`, `filmCues`, `checkIssues`), `filmCheck.mjs` (đo vị trí chữ), `script.ts` (`styledOf`, `FILM_TEXT_RULE`, `BEAT_RULE`), `collab.ts` (`styledCritiquePrompt`, `styledReviewPrompt`), `service.ts` (`chooseStyle`, `produceStyled`, `measureStyledFilm`, `reviewStyledFilm`, `watchStyledFilm`, `decideFinal` với `revise_film`), `filmMetrics.ts` (`npm run video:film-metrics`) — [docs/auto-video.md](docs/auto-video.md) (mục Phim phong cách), báo cáo gốc ở [PLAN2.md](PLAN2.md) |
 | Auto Video: vẽ ảnh bằng iPhone, lỗi thiết bị (`DrawerUnavailable`) | `integrations/video/iphoneGemini.ts`, gọi từ `service.ts`; video dừng ở "Lỗi", bấm Chạy lại thì chỉ vẽ ảnh còn thiếu — [docs/auto-video.md](docs/auto-video.md), [docs/operations.md](docs/operations.md) |
 | Sơ đồ luồng ở trang /flows | [docs/flow-diagrams.md](docs/flow-diagrams.md) |
 | Tab Xu hướng (`/trends`): hẹn giờ, gọi công cụ, Gemini phân loại, Telegram | `integrations/trendRadar.ts`, `integrations/trendReport.ts` (số đo theo ngày), `dashboard/public/trends.html`/`trends.js`, `buildTrendRadarDeps` ở `config.ts`; luật về nguồn, chủ đề, điểm thuộc công cụ ở `TRENDRADAR_DIR` (`SPEC.md` của nó) — [docs/plan-trend-radar-workflow.md](docs/plan-trend-radar-workflow.md) |
@@ -86,6 +87,9 @@ docs/             tài liệu chi tiết (xem bên dưới)
 - Đừng đổi mã vị trí cũ: hàng đợi, task, cổng duyệt lưu theo mã.
 - Store lấy `data/` từ `process.cwd()` lúc import: test dùng `process.chdir(tmp)` + `vi.resetModules()` + `import()` động (xem `test/scheduler.test.ts`).
 - Không đếm token, chi phí hay đọc hạn mức của Claude/Gemini (đã gỡ 03/12/2026). Ngoại lệ duy nhất: token Claude của phim phong cách (xem [docs/architecture.md](docs/architecture.md)).
+- Lemo-Opuscar (CC BY-NC 4.0): không chép nguyên văn `STYLE.md`/`DIRECTOR.md`/`TECHNIQUE.md` vào repo (prompt chỉ trỏ đường dẫn cho Claude tự đọc). Mọi prompt dựng phải giữ khối ghi đè mục 13 (Maps) của `DIRECTOR.md` trong `styledFilmPrompt`, và lượt dựng giữ `userSettingsOnly: true` để `CLAUDE.md` của repo không lọt vào phiên dựng.
+- Luật kịch bản mới cho phim phong cách phải có mặt ở đủ 4 chỗ: `scriptPrompt`, `styledCritiquePrompt`, `styledReviewPrompt`, `polishPrompt`.
+- Giữ `~/.claude/CLAUDE.md` ngắn: Claude CLI dựng phim chạy `--setting-sources user` nên file này được nạp vào mọi lượt của phiên dựng 55–400 lượt.
 - Giao diện: không emoji làm icon, không glow/gradient màu; chữ ≥ 12px; chi tiết ở [docs/dashboard-ui.md](docs/dashboard-ui.md).
 - Cài skill/plugin/repo từ ngoài: quét `skillevaluator tier1 <thư-mục> --no-llm` trước và báo kết quả cho người dùng (quy tắc toàn cục ở `~/.claude/CLAUDE.md`, hook `~/.claude/hooks/skill-scan-gate.sh` chặn `npx skills add`/`claude plugin install` tới khi quét xong). Không dùng `-y` để bỏ qua cảnh báo.
 - Chỉ commit/push khi được yêu cầu. Nhánh làm việc: `claude/eager-ramanujan-ek5fpm`, PR vào `main`. Commit viết tiếng Anh.
