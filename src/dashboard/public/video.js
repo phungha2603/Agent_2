@@ -345,6 +345,7 @@ function renderVideo() {
 
   renderVideoQueue(d);
   restoreFormChoices();
+  applyTrendHandoff();
   renderReview();
 
   const seriesBox = $("#vid-series");
@@ -1002,7 +1003,7 @@ function jobBody(job, d) {
         <button class="btn btn-small" data-action="vid-images" data-act="redo" data-job="${id}">Vẽ lại các cảnh đã đánh dấu</button>
         <button class="btn btn-ghost" data-action="vid-images" data-act="reject" data-job="${id}">Bỏ</button>
       </div>`;
-  } else if (job.stage === "final_review" || job.stage === "published" || (job.stage === "failed" && job.output)) {
+  } else if (job.stage === "final_review" || job.stage === "published" || ((job.stage === "failed" || job.stage === "stopped") && job.output)) {
     const yt = job.publish.youtube;
     const fb = job.publish.facebook;
     const post = (name, p) => (p ? `<div class="small">${name}: <a href="${esc(p.url)}" target="_blank" rel="noopener">${esc(p.url)}</a>${p.scheduledAt ? ` · hẹn công khai ${esc(new Date(p.scheduledAt).toLocaleString("vi-VN"))}` : ""}${p.views != null ? ` · <b>${Number(p.views).toLocaleString("vi-VN")}</b> lượt xem` : ""}${p.error ? ` <span class="muted">(${esc(p.error)})</span>` : ""}</div>` : "");
@@ -1561,6 +1562,35 @@ function restoreDrafts() {
     const el = $(`#${k}`);
     if (el && typeof saved[k] === "string" && !el.value) el.value = saved[k];
   }
+}
+/** "Làm video" on the Trends tab: opens the explainer form on the styled-film engine with the topic and its news as references. Nothing is created until you press the button. */
+function applyTrendHandoff() {
+  if (state.trendHandoffDone || !state.videoVoices) return;
+  state.trendHandoffDone = true;
+  const raw = localStorage.getItem("vid-from-trend");
+  if (!raw) return;
+  localStorage.removeItem("vid-from-trend");
+  let h;
+  try {
+    h = JSON.parse(raw);
+  } catch {
+    return;
+  }
+  if (!h || typeof h.topic !== "string" || Date.now() - Number(h.at) > 10 * 60_000) return;
+  const engine = $("#vid-engine");
+  const styled = engine.querySelector('[value="styled"]');
+  if (styled.disabled) return toast("Phim phong cách chưa sẵn sàng nên chưa nhận được chủ đề từ tab Xu hướng.");
+  engine.value = "styled";
+  syncVideoEngine();
+  const box = $("#vid-create");
+  box.hidden = false;
+  box.dataset.what = "explainer";
+  for (const p of box.querySelectorAll("[data-create]")) p.hidden = p.dataset.create !== "explainer";
+  $("#vid-topic").value = h.topic;
+  $("#vid-sources").value = String(h.sources ?? "");
+  saveDrafts();
+  box.scrollIntoView({ block: "start" });
+  toast("Đã điền chủ đề và tin gốc từ tab Xu hướng. Chọn khung, độ dài rồi bấm tạo.");
 }
 function saveFormChoices() {
   const entries = FORM_KEYS.map((k) => {
