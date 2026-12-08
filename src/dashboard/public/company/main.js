@@ -249,18 +249,53 @@ loadStatus().finally(() => {
   }
 });
 
-// ---------- "Model đang dùng": which model each step runs on, shown in a modal opened from the engines row ----------
+// ---------- "Model đang dùng": which model each step and each role runs on, shown in a modal opened from the engines row ----------
+const MODEL_VIA_CLASS = { agy: "via-agy", Muse: "via-muse", mock: "via-mock", API: "via-claude", "Claude CLI": "via-claude" };
+const MODEL_TIER_LABEL = { light: "Nhẹ", standard: "Chuẩn", strong: "Mạnh" };
+
+function modelPill(model) {
+  const mock = model === "agent giả";
+  return `<code class="mdl-pill${mock ? " is-mock" : ""}">${esc(model)}</code>`;
+}
+
+function modelsStepsHtml(steps) {
+  return `<div class="mdl-steps">${steps
+    .map(
+      (r) =>
+        `<div class="mdl-step"><div class="mdl-step-name">${esc(r.step)}</div>${modelPill(r.model)}<span class="mdl-via ${MODEL_VIA_CLASS[r.via] ?? ""}">${esc(r.via)}</span></div>`,
+    )
+    .join("")}</div>`;
+}
+
+function modelsRolesHtml(roles) {
+  const groups = [];
+  for (const r of roles) {
+    let g = groups.find((x) => x.team === r.team);
+    if (!g) groups.push((g = { team: r.team, name: r.teamName, rows: [] }));
+    g.rows.push(r);
+  }
+  return groups
+    .map(
+      (g) =>
+        `<div class="mdl-group"><div class="mdl-group-name">${esc(g.name)}</div>${g.rows
+          .map(
+            (r) =>
+              `<div class="mdl-role"><span class="mdl-role-id">${esc(r.id)}</span><span class="mdl-role-name">${esc(r.name)}</span><span class="mdl-tier tier-${r.tier}">${MODEL_TIER_LABEL[r.tier]}</span><span class="mdl-role-model"><small>Thiết kế</small>${modelPill(r.architecture)}</span><span class="mdl-role-model"><small>Review</small>${modelPill(r.review)}</span></div>`,
+          )
+          .join("")}</div>`,
+    )
+    .join("");
+}
+
 async function openModelsModal() {
-  openModal(`<div class="modal-title">${ico("settings")}Model đang dùng</div><div id="models-body" class="models-body muted small">Đang tải…</div><div class="decision-row"><button class="btn btn-ghost" data-action="modal-close">Đóng</button></div>`);
+  openModal(`<div class="modal-title mdl-wrap">${ico("settings")}Model đang dùng</div><div id="models-body" class="models-body muted small">Đang tải…</div><div class="decision-row"><button class="btn btn-ghost" data-action="modal-close">Đóng</button></div>`);
   const res = await fetchJsonOrError("/api/models");
   const body = $("#models-body");
   if (!body) return;
-  if (!Array.isArray(res)) {
-    body.innerHTML = `<div class="feedback-box is-error">${esc(res.error ?? "Không tải được.")}</div>`;
+  if (!res || !Array.isArray(res.steps)) {
+    body.innerHTML = `<div class="feedback-box is-error">${esc(res?.error ?? "Không tải được.")}</div>`;
     return;
   }
   body.className = "models-body";
-  body.innerHTML = `<table class="models-table"><thead><tr><th>Bước</th><th>Model</th><th>Chạy qua</th></tr></thead><tbody>${res
-    .map((r) => `<tr><td>${esc(r.step)}</td><td><code>${esc(r.model)}</code></td><td>${esc(r.via)}</td></tr>`)
-    .join("")}</tbody></table>`;
+  body.innerHTML = `<div class="mdl-section">Theo bước của pipeline</div>${modelsStepsHtml(res.steps)}<div class="mdl-section">Theo vị trí (Claude)</div><div class="mdl-note">Viết code luôn chạy qua Muse. Vị trí Mạnh dùng model mạnh cho cả thiết kế và review; vị trí Nhẹ chỉ nhẹ ở bước thiết kế; vị trí Chuẩn dùng model mặc định.</div>${modelsRolesHtml(res.roles ?? [])}`;
 }

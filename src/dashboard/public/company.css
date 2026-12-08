@@ -24,7 +24,32 @@
 /* ---------- Model button sits in the engines row ---------- */
 .engine[data-action="models-open"] { display: inline-flex; align-items: center; gap: 5px; cursor: pointer; }
 .engine[data-action="models-open"]:hover { border-color: var(--accent); }
-.models-body { max-height: 60vh; overflow: auto; }
+.models-body { max-height: 62vh; overflow: auto; padding-right: 4px; }
+.modal:has(.mdl-wrap) { width: min(860px, calc(100vw - 32px)); top: 8vh; max-height: 84vh; gap: 12px; }
+.mdl-section { font-size: 12px; font-weight: 600; color: var(--accent-ink); margin: 4px 0 8px; }
+.mdl-note { font-size: 12px; color: var(--text-dim); margin-bottom: 10px; line-height: 1.5; }
+.mdl-steps { display: grid; grid-template-columns: repeat(auto-fill, minmax(250px, 1fr)); gap: 8px; margin-bottom: 18px; }
+.mdl-step { display: flex; flex-direction: column; align-items: flex-start; gap: 6px; padding: 10px 12px; background: var(--card-bg-2); border: 1px solid var(--card-border); border-radius: 10px; }
+.mdl-step-name { font-size: 13px; color: var(--text-soft); }
+.mdl-pill { font-family: var(--mono); font-size: 12px; padding: 2px 8px; border-radius: 6px; background: var(--panel); border: 1px solid var(--card-border); color: var(--text); word-break: break-all; }
+.mdl-pill.is-mock { color: var(--text-muted); border-style: dashed; }
+.mdl-via { font-size: 12px; color: var(--text-dim); }
+.mdl-via::before { content: ""; display: inline-block; width: 7px; height: 7px; border-radius: 50%; margin-right: 6px; background: var(--text-muted); }
+.mdl-via.via-claude::before { background: var(--orange); }
+.mdl-via.via-agy::before { background: var(--blue); }
+.mdl-via.via-muse::before { background: var(--purple); }
+.mdl-group { margin-bottom: 14px; }
+.mdl-group-name { font-size: 12px; color: var(--text-dim); padding: 4px 0; border-bottom: 1px solid var(--row-line); margin-bottom: 4px; }
+.mdl-role { display: grid; grid-template-columns: 56px minmax(140px, 1.2fr) 52px minmax(120px, 1fr) minmax(120px, 1fr); align-items: center; gap: 10px; padding: 6px 4px; border-bottom: 1px solid var(--row-line); font-size: 13px; }
+.mdl-role:hover { background: var(--card-bg-2); }
+.mdl-role-id { font-family: var(--mono); font-size: 12px; color: var(--text-muted); }
+.mdl-role-name { color: var(--text); }
+.mdl-role-model { display: flex; flex-direction: column; gap: 2px; align-items: flex-start; }
+.mdl-role-model small { font-size: 12px; color: var(--text-muted); }
+.mdl-tier { font-size: 12px; text-align: center; padding: 1px 6px; border-radius: 999px; border: 1px solid var(--card-border); color: var(--text-dim); }
+.mdl-tier.tier-strong { color: var(--accent-ink); border-color: var(--accent); background: var(--accent-tint); }
+.mdl-tier.tier-light { color: var(--blue-soft); }
+@media (max-width: 700px) { .mdl-role { grid-template-columns: 52px 1fr 52px; } .mdl-role-model { grid-column: 2 / -1; flex-direction: row; align-items: center; gap: 8px; } }
 
 /* ---------- contextual directive bar ---------- */
 .steer-bar { padding-top: 6px; padding-bottom: 6px; }
