@@ -11,7 +11,7 @@ import { BED_LUFS, createSfxLibrary, gainUnder, pickSound, voiceDb } from "../sr
 import { parseEditPlan } from "../src/integrations/video/collab.js";
 import { loadPromptLibrary } from "../src/integrations/video/promptLibrary.js";
 import { hyperframesScenePrompt } from "../src/integrations/video/hyperframes.js";
-import { FILM_REVIEW_ROUNDS, STYLE_TURNS, filmFixPrompt, filmReviewPrompt, filmWatchPrompt, listStyles, parseFilmReview, parseFilmWatch, parseProposal, reviewTimes, styleDebate, styledFilmPrompt } from "../src/integrations/video/styledFilm.js";
+import { FILM_REVIEW_ROUNDS, STYLE_TURNS, filmFixPrompt, filmReviewPrompt, filmWatchPrompt, listStyles, mixProblem, parseFilmReview, parseFilmWatch, parseProposal, reviewTimes, styleDebate, styledFilmPrompt } from "../src/integrations/video/styledFilm.js";
 import { scriptCritiquePrompt, scriptReviewPrompt } from "../src/integrations/video/collab.js";
 import { polishPrompt, scriptLint, scriptPrompt } from "../src/integrations/video/script.js";
 import type { Renderer } from "../src/integrations/video/render.js";
@@ -172,6 +172,8 @@ describe("video tools: parsing and prompts", () => {
     expect(cued).toContain("never more than half a second late");
     expect(p).not.toContain("3D notes");
     expect(p).toContain("Motion craft");
+    expect(p).toContain("Sound craft");
+    expect(p).toContain("True peak never above −1.5 dBTP");
     expect(p).toContain("arrives exactly at the trigger second");
     const solid = styledFilmPrompt({ lib, style: { ...styles[0], category: "3D & Miniature" }, project: "/job/film", script: script as any, format: "short", seconds: 12.5 });
     expect(solid).toContain("3D notes (three.js r170");
@@ -203,6 +205,20 @@ describe("video tools: parsing and prompts", () => {
     const some = { ...script, scenes: [{ ...script.scenes[0], triggerWord: "Bầu trời" }, script.scenes[1]] };
     expect(scriptLint(some as any).map((x) => x.text).join("\n")).toMatch(/Thiếu "triggerWord"/);
     expect(scriptLint(some as any).map((x) => x.text).join("\n")).not.toMatch(/shotType|realityAnchor/);
+  });
+
+  it("flags a styled script that looks like slides, and a mix off the target", () => {
+    const sc = (visual: string, text = "") => ({ lines: [{ speaker: "narrator", text: "Một câu." }], visual, triggerWord: "Một", onScreenText: text });
+    const same = { scenes: [sc("A grid of boxes appears"), sc("A grid of boxes fills"), sc("A grid of boxes glows")] };
+    expect(scriptLint(same as any).map((x) => x.text).join("\n")).toMatch(/Ba cảnh liền nhau/);
+    const varied = { scenes: [sc("A grid of boxes appears"), sc("Two bars compare"), sc("A grid of boxes glows")] };
+    expect(scriptLint(varied as any).map((x) => x.text).join("\n")).not.toMatch(/Ba cảnh liền nhau/);
+    const texty = { scenes: ["a", "b c", "d e f", "g h i j", "k l m n o"].map((v) => sc(v, "Nhãn")) };
+    expect(scriptLint(texty as any).map((x) => x.text).join("\n")).toMatch(/cảnh có chữ trên màn hình/);
+    expect(mixProblem({ lufs: -14.5, truePeak: -2 })).toBeUndefined();
+    expect(mixProblem({ lufs: -22, truePeak: -2 })).toMatch(/-22.0 LUFS/);
+    expect(mixProblem({ lufs: -14, truePeak: 0.3 })).toMatch(/dBTP/);
+    expect(mixProblem(undefined)).toBeUndefined();
   });
 
   it("reads a style proposal: only listed styles, and a yes only to the style on the table", () => {

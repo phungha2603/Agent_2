@@ -6,7 +6,7 @@ import type { Agent } from "../../types.js";
 import type { MuseAgent } from "../../agents/muse.js";
 import { MORE_MOTION, lockedOff, sanitizePrompt } from "./realism.js";
 import { autoShots, clipsOf, addCallout, normalizeShots, saidAt, speechBreaks, timeMarks } from "./shots.js";
-import { measureLufs, type MusicProvider } from "./music.js";
+import { measureLufs, measureMix, type MusicProvider } from "./music.js";
 import type { GeminiWebImages } from "./geminiWeb.js";
 import { CLIP_SEC, anglePicturePrompt, castIdOf, turnsFace, editPlan, imageRequests, motionRequests, museClipPrompt, museImagePrompt, researchDebate, reviewScript, reviewEdit, scriptDebate, type CastItem, type CollabCtx, type CollabState, type EditPlan, type EditScene } from "./collab.js";
 import { STILL_SCORE, STILL_SCORE_LOCKED, createClipTools, run, type ClipTools } from "./clipTools.js";
@@ -37,7 +37,7 @@ import type { StrongGemini } from "../../agents/antigravity.js";
 import { cutFlags, FIX_KINDS, fixedScenes, parseProposal, parseReview, proposePrompt, reviewPrompt, shotFrames, type AiFixState, type FixItem, type ShotReview } from "./aiFix.js";
 import { renderHyperframesScene } from "./hyperframes.js";
 import { loadPromptLibrary, type PromptLibrary } from "./promptLibrary.js";
-import { FILM_REVIEW_ROUNDS, buildStyledFilm, countingClaude, filmReviewPrompt, filmWatchPrompt, fixStyledFilm, listStyles, parseFilmReview, parseFilmWatch, reviewTimes, styleDebate, type FilmFrame, type FilmIssue, type FilmStyle, type StyledState } from "./styledFilm.js";
+import { FILM_REVIEW_ROUNDS, buildStyledFilm, mixProblem, countingClaude, filmReviewPrompt, filmWatchPrompt, fixStyledFilm, listStyles, parseFilmReview, parseFilmWatch, reviewTimes, styleDebate, type FilmFrame, type FilmIssue, type FilmStyle, type StyledState } from "./styledFilm.js";
 import { langOf, type Language } from "./types.js";
 import type { Callout, Character, ClipFlag, RenderInput, SceneAsset, Script, Series, VideoDuration, VideoFormat, VideoJob, VideoStage } from "./types.js";
 
@@ -1988,6 +1988,10 @@ export class VideoService extends EventEmitter {
         await this.save();
       }
     }
+    // Gemini judges the picture and cannot judge the mix: measure it here and report a miss, so the owner can leave a note for the next build.
+    const mix = await measureMix(film, this.deps.ffmpeg).catch(() => undefined);
+    const mixBad = mixProblem(mix);
+    if (mix) this.log(job, mixBad ? `⚠ Âm thanh phim lệch mục tiêu: ${mixBad}. Ghi chú lại để dựng lần sau chỉnh.` : `Âm thanh phim đạt: ${mix.lufs.toFixed(1)} LUFS, đỉnh ${mix.truePeak.toFixed(1)} dBTP.`);
     const name = `film-${hash(String(Date.now()))}.mp4`; // a new name per build, so the browser never shows a cached old cut
     await copyFile(film, path.join(dir, name));
     job.output = name;

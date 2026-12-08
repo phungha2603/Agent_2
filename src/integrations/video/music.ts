@@ -202,6 +202,12 @@ export async function measureLufs(file: string, ffmpeg = "ffmpeg"): Promise<numb
   return stats?.inputI;
 }
 
+/** Integrated loudness (LUFS) and true peak (dBTP) of a whole file, for checking a finished film's mix. */
+export async function measureMix(file: string, ffmpeg = "ffmpeg"): Promise<{ lufs: number; truePeak: number } | undefined> {
+  const stats = await measureLoudnormStats(file, ffmpeg, -14);
+  return stats ? { lufs: stats.inputI, truePeak: stats.inputTp } : undefined;
+}
+
 /** Two-pass EBU R128 loudness normalization of a music track, written atomically. */
 export async function normalizeMusic(file: string, outFile: string, targetLufs = -24, ffmpeg = "ffmpeg"): Promise<void> {
   const stats = await measureLoudnormStats(file, ffmpeg, targetLufs);
