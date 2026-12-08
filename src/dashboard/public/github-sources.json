@@ -1,6 +1,6 @@
 {
   "note": "Nguồn dữ liệu của trang /github. Chi tiết cài đặt, số đo và lý do nằm ở docs/external-repos.md; thêm hoặc bỏ repo thì sửa cả hai.",
-  "updated": "2026-12-04",
+  "updated": "2026-12-08",
   "repos": [
     {
       "name": "duclm1x1/Muse-Chat-MCP",
@@ -9,7 +9,10 @@
       "process": "Viết code",
       "purpose": "Máy chủ MCP điều khiển một phiên Chrome đăng nhập Meta (Muse): Muse là agent viết code của công ty AI, cũng vẽ ảnh và làm clip cho Auto Video.",
       "how": "Clone cạnh repo này; MUSE_MCP_SERVER_PATH trỏ tới muse-server.mjs. Đăng nhập bằng npm run muse:login (không dùng selftest của repo đó vì nó không chờ đăng nhập).",
-      "files": ["src/agents/muse.ts", "src/scripts/"],
+      "files": [
+        "src/agents/muse.ts",
+        "src/scripts/"
+      ],
       "license": "",
       "version": "",
       "where": "Cạnh repo này (MUSE_MCP_SERVER_PATH)",
@@ -22,7 +25,9 @@
       "process": "Giọng đọc",
       "purpose": "Giọng đọc tiếng Việt và nhái giọng (model pnnbao-ump/VieNeu-TTS-v3-Turbo).",
       "how": "Chạy trên máy này; dùng cho cả AI phối hợp và phim phong cách (narration.json cho phim phong cách).",
-      "files": ["src/integrations/video/"],
+      "files": [
+        "src/integrations/video/"
+      ],
       "license": "Apache-2.0 (code + model)",
       "version": "",
       "where": "~/VieNeu-TTS (uv sync)",
@@ -35,7 +40,10 @@
       "process": "Giọng đọc",
       "purpose": "Chạy giọng đọc tiếng Anh trên MLX (Kokoro có sẵn giọng, Chatterbox nhái giọng).",
       "how": "VIDEO_TTS_EN=mlx → englishTts.ts; không clone, english_tts_worker.py khai báo phụ thuộc và uv tự cài; chạy được khi HF_HUB_OFFLINE=1.",
-      "files": ["src/integrations/video/englishTts.ts", "src/integrations/video/english_tts_worker.py"],
+      "files": [
+        "src/integrations/video/englishTts.ts",
+        "src/integrations/video/english_tts_worker.py"
+      ],
       "license": "MIT",
       "version": "mlx-audio 0.6.9 · misaki 0.9.4 (thử 03/12/2026)",
       "where": "uv tự cài; model trong ~/.cache/huggingface/hub",
@@ -48,7 +56,9 @@
       "process": "Giọng đọc",
       "purpose": "Kokoro-82M: giọng đọc tiếng Anh có sẵn, chạy qua mlx-audio.",
       "how": "Model mlx-community/Kokoro-82M-bf16 (0,7 GB).",
-      "files": ["src/integrations/video/english_tts_worker.py"],
+      "files": [
+        "src/integrations/video/english_tts_worker.py"
+      ],
       "license": "Apache-2.0 (code + model)",
       "version": "",
       "where": "~/.cache/huggingface/hub",
@@ -61,7 +71,9 @@
       "process": "Giọng đọc",
       "purpose": "Chatterbox: nhái giọng tiếng Anh, chạy qua mlx-audio.",
       "how": "Model chatterbox-fp16 (4,8 GB) và S3TokenizerV2.",
-      "files": ["src/integrations/video/english_tts_worker.py"],
+      "files": [
+        "src/integrations/video/english_tts_worker.py"
+      ],
       "license": "MIT (code + model)",
       "version": "",
       "where": "~/.cache/huggingface/hub",
@@ -74,7 +86,9 @@
       "process": "Nhạc nền",
       "purpose": "Sáng tác nhạc nền riêng cho mỗi video (model acestep-v15-turbo, chạy MLX).",
       "how": "ACESTEP_DIR → tự bật uv run acestep-api cổng 8001, soạn xong không còn bài chờ thì tắt ngay; bài không lời theo script.music. 60 giây nhạc mất ~40 giây khi model đã nạp.",
-      "files": ["src/integrations/video/"],
+      "files": [
+        "src/integrations/video/"
+      ],
       "license": "MIT",
       "version": "commit ca1e85f",
       "where": "~/ACE-Step-1.5 (uv sync); model ~9,4 GB trong checkpoints",
@@ -87,7 +101,9 @@
       "process": "Motion graphics",
       "purpose": "Motion graphics cho video giải thích (bên trong dùng HyperFrames và GSAP).",
       "how": "LUMREELS_DIR → tự bật node server/server.mjs cổng 4400 với LUMREELS_SKIP_UPDATE=1. Không cài edge-tts.",
-      "files": ["src/integrations/video/"],
+      "files": [
+        "src/integrations/video/"
+      ],
       "license": "MIT",
       "version": "commit 3e19833",
       "where": "~/lumreels (npm install, cần ffmpeg)",
@@ -100,7 +116,10 @@
       "process": "Dựng video",
       "purpose": "Dựng video cho kiểu AI phối hợp (phim dài tập).",
       "how": "3 tab Chrome vẽ cùng lúc (VIDEO_RENDER_CONCURRENCY), bộ đệm clip 2 GB; video 58 giây dựng ~47 giây.",
-      "files": ["src/integrations/video/render.ts", "src/integrations/video/remotion/"],
+      "files": [
+        "src/integrations/video/render.ts",
+        "src/integrations/video/remotion/"
+      ],
       "license": "Riêng: miễn phí cho cá nhân và công ty ≤ 3 người",
       "version": "^4.0.547 (khoá trong package-lock.json)",
       "where": "node_modules của dự án",
@@ -113,7 +132,9 @@
       "process": "Kiểm tra chất lượng",
       "purpose": "Dò \"mùi AI\" của bản dựng và học nhịp từ video mẫu.",
       "how": "Chạy nền khi video tới bước xem (~1,5 phút), kết quả hiện trên màn duyệt; không chạy cho phim phong cách. VIDEO_REA=off tắt.",
-      "files": ["src/integrations/video/aiLook.ts"],
+      "files": [
+        "src/integrations/video/aiLook.ts"
+      ],
       "license": "Apache-2.0",
       "version": "commit 966fe40",
       "where": "~/rea-video; lệnh ~/.local/bin/rea-video",
@@ -126,7 +147,10 @@
       "process": "Xử lý ảnh",
       "purpose": "LaMa (big-lama.pt): xoá chữ và logo trong ảnh Gemini vẽ.",
       "how": "Gemini trả toạ độ chữ → LaMa xoá ô ≤ 512 px quanh hộp chữ → Gemini kiểm lại. Luôn bật; logo ngôi sao của app Gemini xoá theo vị trí ngay sau khi vẽ.",
-      "files": ["src/integrations/video/imageFix.ts", "src/integrations/video/imagefix_worker.py"],
+      "files": [
+        "src/integrations/video/imageFix.ts",
+        "src/integrations/video/imagefix_worker.py"
+      ],
       "license": "Apache-2.0",
       "version": "big-lama v0.1.0",
       "where": "uv run --script; model trong ~/.cache/imagefix",
@@ -139,7 +163,9 @@
       "process": "Xử lý ảnh",
       "purpose": "Real-ESRGAN x2plus: làm nét ảnh nhỏ hơn khung cận ×1,6 trước khi dựng (nạp bằng spandrel).",
       "how": "Chạy trong imagefix_worker.py cùng LaMa.",
-      "files": ["src/integrations/video/imagefix_worker.py"],
+      "files": [
+        "src/integrations/video/imagefix_worker.py"
+      ],
       "license": "BSD-3",
       "version": "RealESRGAN v0.2.1",
       "where": "~/.cache/imagefix",
@@ -152,7 +178,9 @@
       "process": "Motion graphics",
       "purpose": "Sơ đồ động cho cảnh so sánh và quy trình.",
       "how": "Claude CLI chép một khối từ registry, điền chữ tiếng Việt, tự chụp kiểm tra rồi dựng MP4 (~1–2 phút mỗi cảnh). Tắt telemetry; không dùng hyperframes add.",
-      "files": ["src/integrations/video/hyperframes.ts"],
+      "files": [
+        "src/integrations/video/hyperframes.ts"
+      ],
       "license": "Apache-2.0",
       "version": "commit e204ae2 (CLI 0.9.102)",
       "where": "~/hyperframes; CLI trong ~/lumreels/node_modules/.bin",
@@ -165,7 +193,9 @@
       "process": "Phim phong cách",
       "purpose": "Phim phong cách vẽ bằng code: kiểu dựng styled.",
       "how": "Giọng VieNeu + narration.json giao cho Claude CLI dựng cả phim (30–90 phút). STYLE.md (CC BY-NC) chỉ đọc từ bản clone, không chép vào repo; bỏ các phong cách cần máy vẽ ảnh ngoài.",
-      "files": ["src/integrations/video/styledFilm.ts"],
+      "files": [
+        "src/integrations/video/styledFilm.ts"
+      ],
       "license": "Code MIT · hướng dẫn CC BY-NC · phim làm ra dùng thương mại được",
       "version": "commit 439b98a",
       "where": "~/lemo-opuscar (~350 MB)",
@@ -178,7 +208,9 @@
       "process": "Phim phong cách",
       "purpose": "Kho 703 prompt video làm bằng code, để Claude tra khi viết sơ đồ HyperFrames hoặc phim phong cách.",
       "how": "promptLibrary.ts ghi vào data/video/prompt-library.md; Claude nhận vài prompt gần nhất kèm đường dẫn. Chỉ lấy ý, prompt thuộc tác giả từng bài.",
-      "files": ["src/integrations/video/promptLibrary.ts"],
+      "files": [
+        "src/integrations/video/promptLibrary.ts"
+      ],
       "license": "MIT",
       "version": "commit 92aee2f",
       "where": "~/awesome-opus5-5-videos",
@@ -191,7 +223,9 @@
       "process": "Vẽ ảnh bằng iPhone",
       "purpose": "Điều khiển app Gemini trên iPhone để vẽ ảnh (VIDEO_COLLAB_IMAGES=iphone).",
       "how": "iphoneGemini.ts gọi HTTP thẳng vào WDA, không cần Appium. Cần Developer Mode, Apple ID trong Xcode, tin cậy chứng chỉ. NordVPN làm Xcode không thấy iPhone.",
-      "files": ["src/integrations/video/iphoneGemini.ts"],
+      "files": [
+        "src/integrations/video/iphoneGemini.ts"
+      ],
       "license": "BSD-3",
       "version": "WDA 17.2.0",
       "where": "~/WebDriverAgent (build ở build-agent2/)",
@@ -204,22 +238,66 @@
       "process": "Vẽ ảnh bằng iPhone",
       "purpose": "Công cụ dòng lệnh nói chuyện với iPhone qua USB, đi cùng WebDriverAgent.",
       "how": "Chỉ gọi lệnh, không nhúng code (giấy phép GPL-3.0).",
-      "files": ["src/integrations/video/iphoneGemini.ts"],
+      "files": [
+        "src/integrations/video/iphoneGemini.ts"
+      ],
       "license": "GPL-3.0 (chỉ gọi lệnh)",
       "version": "11.67.2",
       "where": "~/.local/bin/pymobiledevice3",
       "fork": ""
+    },
+    {
+      "name": "ChromeDevTools/chrome-devtools-mcp",
+      "url": "https://github.com/ChromeDevTools/chrome-devtools-mcp",
+      "area": "Auto Video",
+      "process": "Xem phim phong cách",
+      "purpose": "Máy chủ MCP điều khiển Chrome qua DevTools: pipeline chạy nó như tiến trình con để mở gemini.google.com, chọn model Hydrogen cao, tải cả phim lên và đọc nhận xét của Gemini (bước xem bản dựng của phim phong cách).",
+      "how": "Chạy bằng npx, ghim bản 1.15.0 (CHROME_DEVTOOLS_MCP_VERSION đổi được); bật bằng VIDEO_FILM_REVIEW_VIA=mcp. Dùng profile đăng nhập của npm run gemini-web:login; tắt thống kê sử dụng và CrUX.",
+      "files": [
+        "src/integrations/video/geminiWebMcp.ts"
+      ],
+      "license": "Apache-2.0",
+      "version": "1.15.0",
+      "where": "npx (không cài vào repo)",
+      "fork": ""
     }
   ],
   "rejected": [
-    { "name": "Google TTS", "reason": "Tốn phí." },
-    { "name": "Pexels", "reason": "Ngừng cấp key mới." },
-    { "name": "edge-tts", "reason": "Dịch vụ Microsoft không chính thức." },
-    { "name": "VieGem-ASR · viet-tts · v-tts · F5-TTS-Vietnamese · viXTTS · fish-speech", "reason": "Đã cân nhắc, không dùng cho giọng đọc." },
-    { "name": "FLUX.2-klein-9B", "reason": "Model cấm thương mại." },
-    { "name": "mflux + FLUX.2-klein-4B và ảnh thật Openverse", "reason": "Dùng đến 01/12/2026 cho kiểu ảnh + chuyển động, đã gỡ; model ~15 GB có thể vẫn nằm trong ~/.cache/huggingface/hub." },
-    { "name": "MusicGen / AudioCraft", "reason": "Weights CC-BY-NC." },
-    { "name": "Freesound API trực tiếp", "reason": "Thương mại cần giấy phép riêng; dùng CC0 qua Openverse." },
-    { "name": "Jamendo", "reason": "Phần lớn CC BY-NC." }
+    {
+      "name": "Google TTS",
+      "reason": "Tốn phí."
+    },
+    {
+      "name": "Pexels",
+      "reason": "Ngừng cấp key mới."
+    },
+    {
+      "name": "edge-tts",
+      "reason": "Dịch vụ Microsoft không chính thức."
+    },
+    {
+      "name": "VieGem-ASR · viet-tts · v-tts · F5-TTS-Vietnamese · viXTTS · fish-speech",
+      "reason": "Đã cân nhắc, không dùng cho giọng đọc."
+    },
+    {
+      "name": "FLUX.2-klein-9B",
+      "reason": "Model cấm thương mại."
+    },
+    {
+      "name": "mflux + FLUX.2-klein-4B và ảnh thật Openverse",
+      "reason": "Dùng đến 01/12/2026 cho kiểu ảnh + chuyển động, đã gỡ; model ~15 GB có thể vẫn nằm trong ~/.cache/huggingface/hub."
+    },
+    {
+      "name": "MusicGen / AudioCraft",
+      "reason": "Weights CC-BY-NC."
+    },
+    {
+      "name": "Freesound API trực tiếp",
+      "reason": "Thương mại cần giấy phép riêng; dùng CC0 qua Openverse."
+    },
+    {
+      "name": "Jamendo",
+      "reason": "Phần lớn CC BY-NC."
+    }
   ]
 }

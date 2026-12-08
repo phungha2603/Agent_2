@@ -12,6 +12,11 @@ export interface GeminiWebImages {
   draw(prompt: string, dir: string, baseName: string, refs: string[], signal?: AbortSignal): Promise<string>;
   /** Throws when the drawer can't run at all (device gone, agent down); absent = nothing to ask before drawing. */
   check?(): Promise<void>;
+  /**
+   * Hands whole video files to the chat and returns the reply as text: the mode picker must read the
+   * requested model first. Absent = this drawer cannot watch (the iPhone one).
+   */
+  watch?(prompt: string, files: string[], signal?: AbortSignal): Promise<string>;
   close(): Promise<void>;
 }
 
@@ -140,6 +145,24 @@ export function createGeminiWebImages(opts: { chrome: string; profileDir: string
     return page.locator("gem-menu-item:visible, [role=menuitem]:visible, [role=menuitemcheckbox]:visible").filter({ hasText: name }).first();
   }
 
+  /** A fresh temporary chat in the requested mode; throws GeminiWebSignedOut when the profile has no Google session. */
+  async function openChat(page: Page) {
+    await page.goto("https://gemini.google.com/app", { waitUntil: "domcontentloaded" });
+    await page.locator("[data-test-id=bard-mode-menu-button]").waitFor({ timeout: 30_000 });
+    // The signed-out page has the mode picker too, and its "Sign in" link can render a moment after it:
+    // wait for the link or for the account button, whichever shows who this is.
+    const signIn = page.locator("button, a").filter({ hasText: /^\s*(Đăng nhập|Sign in)\s*$/ });
+    const account = page.locator("a[href*='accounts.google.com/SignOutOptions'], [aria-label*='Tài khoản Google'], [aria-label*='Google Account']");
+    for (let i = 0; i < 8 && !(await signIn.count()) && !(await account.count()); i++) await page.waitForTimeout(750);
+    if (await signIn.count()) throw new GeminiWebSignedOut();
+    const temporary = page.locator("button[aria-label*='tạm thời'], button[aria-label*='emporary']").first();
+    if (await temporary.count()) {
+      await temporary.click();
+      await page.waitForTimeout(800);
+    }
+    await selectMode(page);
+  }
+
   async function drawOne(prompt: string, dir: string, baseName: string, refs: string[], signal?: AbortSignal): Promise<string> {
     if (signal?.aborted) throw new Error("Đã huỷ vẽ ảnh.");
     const c = await browser();
@@ -147,20 +170,7 @@ export function createGeminiWebImages(opts: { chrome: string; profileDir: string
     const onAbort = () => void page.close().catch(() => undefined);
     signal?.addEventListener("abort", onAbort, { once: true });
     try {
-      await page.goto("https://gemini.google.com/app", { waitUntil: "domcontentloaded" });
-      await page.locator("[data-test-id=bard-mode-menu-button]").waitFor({ timeout: 30_000 });
-      // The signed-out page has the mode picker too, and its "Sign in" link can render a moment after it:
-      // wait for the link or for the account button, whichever shows who this is.
-      const signIn = page.locator("button, a").filter({ hasText: /^\s*(Đăng nhập|Sign in)\s*$/ });
-      const account = page.locator("a[href*='accounts.google.com/SignOutOptions'], [aria-label*='Tài khoản Google'], [aria-label*='Google Account']");
-      for (let i = 0; i < 8 && !(await signIn.count()) && !(await account.count()); i++) await page.waitForTimeout(750);
-      if (await signIn.count()) throw new GeminiWebSignedOut();
-      const temporary = page.locator("button[aria-label*='tạm thời'], button[aria-label*='emporary']").first();
-      if (await temporary.count()) {
-        await temporary.click();
-        await page.waitForTimeout(800);
-      }
-      await selectMode(page);
+      await openChat(page);
       if (refs.length) {
         const upload = await openTool(page, /Tải tệp lên|Upload files?/);
         const [chooser] = await Promise.all([page.waitForEvent("filechooser", { timeout: 15_000 }), upload.click()]);
@@ -220,21 +230,87 @@ export function createGeminiWebImages(opts: { chrome: string; profileDir: string
     }
   }
 
+  /** One whole video (or several) in a fresh chat; the reply once it has stopped growing. */
+  async function watchOne(prompt: string, files: string[], signal?: AbortSignal): Promise<string> {
+    const stopped = () => new Error("Đã huỷ xem video.");
+    if (signal?.aborted) throw stopped();
+    const c = await browser();
+    const page = await c.newPage();
+    const onAbort = () => void page.close().catch(() => undefined);
+    signal?.addEventListener("abort", onAbort, { once: true });
+    try {
+      await openChat(page);
+      const upload = await openTool(page, /Tải tệp lên|Upload files?/);
+      const [chooser] = await Promise.all([page.waitForEvent("filechooser", { timeout: 15_000 }), upload.click()]);
+      await chooser.setFiles(files);
+      const previews = page.locator("uploader-file-preview, [data-test-id='uploaded-file-preview']");
+      const uploading = page.locator("mat-progress-spinner:visible, [role='progressbar']:visible");
+      const uploadDeadline = Date.now() + 180_000;
+      for (;;) {
+        if (signal?.aborted) throw stopped();
+        if ((await previews.count().catch(() => 0)) >= files.length && !(await uploading.count().catch(() => 0))) break;
+        if (Date.now() > uploadDeadline) throw new Error("gemini.google.com không nhận xong tệp video sau 180 giây.");
+        await page.waitForTimeout(500);
+      }
+      await page.waitForTimeout(800);
+      const box = page.locator("[aria-label='Nhập câu lệnh cho Gemini'], [aria-label='Enter a prompt for Gemini']").first();
+      await box.click();
+      await box.fill(prompt);
+      // A long video can still be processing after its preview shows: the send button is enabled only when it is ready.
+      // A page whose send button this does not recognise is not waited on (Enter sends it all the same).
+      const send = page.locator("button.send-button, button[aria-label^='Gửi'], button[aria-label^='Send']");
+      for (let i = 0, end = Date.now() + 120_000; Date.now() < end; i++) {
+        if (signal?.aborted) throw stopped();
+        const ready = send.locator(":scope:not([disabled])");
+        if ((await ready.count().catch(() => 0)) || (i >= 6 && !(await send.count().catch(() => 0)))) break;
+        await page.waitForTimeout(500);
+      }
+      await page.keyboard.press("Enter");
+
+      const response = page.locator("model-response").last();
+      const finished = response.locator("button[aria-label='Sao chép'], button[aria-label='Copy']");
+      const deadline = Date.now() + opts.timeoutSec * 1000;
+      let last = "";
+      let steady = 0;
+      for (;;) {
+        if (signal?.aborted) throw stopped();
+        const text = (await response.innerText().catch(() => "")).trim();
+        // The copy button appears with the finished reply; the text must also have stopped changing.
+        steady = text && text === last && (await finished.count()) ? steady + 1 : 0;
+        last = text;
+        if (steady >= 2) return text;
+        if (Date.now() > deadline) throw new Error(`gemini.google.com chưa trả lời xong sau ${opts.timeoutSec} giây${text ? `: ${text.replace(/\s+/g, " ").slice(0, 200)}` : ""}`);
+        await page.waitForTimeout(2000);
+      }
+    } finally {
+      signal?.removeEventListener("abort", onAbort);
+      await page.close().catch(() => undefined);
+    }
+  }
+
+  /** Runs `job` one at a time on the shared Chrome and closes it once idle (see `idle` above). */
+  function inQueue<T>(job: () => Promise<T>): Promise<T> {
+    clearTimeout(idle);
+    pending++;
+    const run = queue.then(job);
+    queue = run
+      .catch(() => undefined)
+      .then(() => {
+        // A Chrome killed with the dashboard loses the session cookies Google rotated last, and the
+        // next start is signed out: closed properly once idle, it has nothing unwritten to lose.
+        if (--pending === 0) (idle = setTimeout(() => void close(), IDLE_CLOSE_MS)).unref?.();
+      });
+    return run;
+  }
+
   return {
     name: "Gemini web",
     mode: `${want.family} ${want.level[0]}`,
     draw(prompt, dir, baseName, refs, signal) {
-      clearTimeout(idle);
-      pending++;
-      const run = queue.then(() => drawOne(prompt, dir, baseName, refs, signal));
-      queue = run
-        .catch(() => undefined)
-        .then(() => {
-          // A Chrome killed with the dashboard loses the session cookies Google rotated last, and the
-          // next start is signed out: closed properly once idle, it has nothing unwritten to lose.
-          if (--pending === 0) (idle = setTimeout(() => void close(), IDLE_CLOSE_MS)).unref?.();
-        });
-      return run;
+      return inQueue(() => drawOne(prompt, dir, baseName, refs, signal));
+    },
+    watch(prompt, files, signal) {
+      return inQueue(() => watchOne(prompt, files, signal));
     },
     close,
   };

@@ -54,6 +54,8 @@ export interface ModelInputs {
   styled?: string;
   /** Model that looks at frames of a built styled film. */
   styledReview?: string;
+  /** The styled film is watched whole on gemini.google.com instead of in frames through agy. */
+  styledReviewWeb?: "mcp" | "web";
   lumreels?: string;
   /** The AI-look fix on the final review: the model that looks at the frames, the one that plans the fixes. */
   aiFix?: { review: string; propose: string };
@@ -129,7 +131,9 @@ export function videoModelMap(m: ModelInputs): ModelRow[] {
     { stage: "Clip và dựng", step: "Sơ đồ động (HyperFrames)", styles: EXPLAINER, who: "Claude", model: m.hyperframes ?? "—", via: "Claude CLI có công cụ", env: "VIDEO_HYPERFRAMES_MODEL", on: Boolean(m.hyperframes && m.collab) },
     { stage: "Clip và dựng", step: "Motion graphics", styles: "LumReels", who: "LumReels", model: m.lumreels === "auto" ? "Tự chọn (Opus cho 3D, Sonnet cho 2D)" : (m.lumreels ?? "—"), via: "LumReels trên máy", env: "LUMREELS_MODEL", on: Boolean(m.lumreels) },
     { stage: "Clip và dựng", step: "Phim phong cách vẽ bằng code", styles: STYLED, who: "Claude", model: m.styled ?? "—", via: "Claude CLI có công cụ", env: "VIDEO_STYLED_MODEL", on: styledOn },
-    { stage: "Clip và dựng", step: "Xem khung hình của phim: chữ tiếng Việt, phụ đề, hình khớp lời", styles: STYLED, who: "Gemini", model: m.styledReview ?? "—", via: "Antigravity (agy), ảnh đính kèm", fallback: "Không xem được thì dùng phim như đã dựng", env: "VIDEO_AIFIX_REVIEW_MODEL", on: styledReviewOn },
+    m.styledReviewWeb
+      ? { stage: "Clip và dựng", step: "Xem cả phim (video có tiếng): chữ tiếng Việt, phụ đề, hình khớp lời", styles: STYLED, who: "Gemini", model: m.styledReview ?? "—", via: m.styledReviewWeb === "mcp" ? "gemini.google.com (Chrome điều khiển qua chrome-devtools-mcp), tệp video đính kèm" : "gemini.google.com (Chrome + Playwright), tệp video đính kèm", fallback: `Không xem được thì ${m.styledReviewWeb === "mcp" ? "thử Playwright, rồi " : ""}xem từng khung hình qua agy; không có agy thì dùng phim như đã dựng`, env: "VIDEO_FILM_WATCH_MODEL", on: styledReviewOn }
+      : { stage: "Clip và dựng", step: "Xem khung hình của phim: chữ tiếng Việt, phụ đề, hình khớp lời", styles: STYLED, who: "Gemini", model: m.styledReview ?? "—", via: "Antigravity (agy), ảnh đính kèm", fallback: "Không xem được thì dùng phim như đã dựng", env: "VIDEO_AIFIX_REVIEW_MODEL", on: styledReviewOn },
     { stage: "Clip và dựng", step: "Sửa phim theo lỗi Gemini tìm thấy (Gemini xem lại, tối đa 4 vòng)", styles: STYLED, who: "Claude", model: m.styled ?? "—", via: "Claude CLI có công cụ", env: "VIDEO_STYLED_MODEL", on: styledReviewOn },
     { stage: "Clip và dựng", step: "Chia đoạn quay, xem bản dựng và sửa", styles: COLLAB, ...collabClaude, via: canReadFrames ? `${claudeVia} (Read để mở khung hình)` : `${claudeVia} (chỉ chia đoạn, không mở khung hình)` },
     { stage: "Clip và dựng", step: "Dựng video", styles: COLLAB, who: "Remotion", model: "Không dùng AI", via: "Trên máy", on: Boolean(m.collab) },

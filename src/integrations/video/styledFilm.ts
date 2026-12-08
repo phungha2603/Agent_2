@@ -499,6 +499,56 @@ export function parseFilmReview(text: string, frames: FilmFrame[]): FilmIssue[] 
   });
 }
 
+/** A scene of the built film as the whole-film reviewer is told about it: its stretch, what is said, what it should show. */
+export interface WatchScene {
+  scene: number;
+  start: number;
+  end: number;
+  said: string;
+  picture: string;
+  /** The words that name what the scene shows, and the second they are said. */
+  trigger?: { words: string; at: number };
+}
+
+/**
+ * The same review as filmReviewPrompt, for a reviewer who watches the whole film as a video
+ * (with its sound) instead of looking at single frames: same mistakes, same "the style is deliberate".
+ */
+export function filmWatchPrompt(o: { language?: Language; title: string; style: FilmStyle; format: VideoFormat; idea?: string; seconds: number; scenes: WatchScene[]; earlier?: { issues: FilmIssue[]; answer: string }[] }): string {
+  const en = langOf(o) === "en";
+  return withLanguage(o, `FILM REVIEW: You are the second pair of eyes on a finished ${en ? "English" : "Vietnamese"} explainer film (${SIZE[o.format]}, ${o.seconds.toFixed(0)} seconds, title "${o.title}"), attached as a video. It was drawn entirely in code, in the "${o.style.name}" style (${o.style.line || o.style.category}), by one builder who has only checked its own work. Watch the whole video from start to end, with its sound, before you answer.
+${o.idea ? `Agreed visual direction: ${o.idea}\n` : ""}
+The scenes, in seconds from the start of the video:
+${o.scenes
+  .map((sc) => `scene ${sc.scene} (${sc.start.toFixed(1)}–${sc.end.toFixed(1)} s)\n  heard and subtitled: "${sc.said}"\n  should show: ${sc.picture}${sc.trigger ? `\n  the words "${sc.trigger.words}" are said at ${sc.trigger.at.toFixed(1)} s: what they name must be on screen by then` : ""}`)
+  .join("\n")}
+
+Report only what a viewer on a phone would see as a mistake:
+${en ? "- English on screen that is wrong: a misspelt word, boxes or question marks in place of letters, a line in another language, a subtitle that says something else than what is heard." : "- Vietnamese on screen that is wrong: a missing or misplaced diacritic, a misspelt word, boxes or question marks in place of letters, a line in another language, a subtitle that says something else than what is heard."}
+- Text cut off by the frame, running over other text or over the drawing, or too small to read on a phone.
+- A subtitle that covers the thing the scene is about, or no subtitle at all while the narration runs.
+- A picture that does not show what the narration says — and, at a trigger second, the thing the words name not on screen yet.
+- A moment that is empty, broken or plainly unfinished, or drawn in another look than the rest.
+The style is deliberate: its palette, texture, simplification and sparse frames are not mistakes. When a moment is fine, leave it out.
+${o.earlier?.length ? `--- Earlier rounds: your notes and what the builder answered after fixing ---\n${o.earlier.map((r, k) => `Round ${k + 1}:\n${r.issues.map((x, n) => `${n + 1}. Scene ${x.scene}, ${x.at.toFixed(1)} s — ${x.problem}`).join("\n")}\nBuilder: ${r.answer.slice(-1500) || "(no answer)"}`).join("\n")}\nThis video is the film as it is now. Report what is still wrong or newly wrong; a note the builder declined with a sound reason is closed — do not raise it again.\n` : ""}
+Answer in Vietnamese with exactly one \`\`\`json block ("issues": [] when nothing is wrong), "at" being the second of the video where the mistake shows:
+{"issues": [{"at": 12.5, "problem": "what is wrong, precisely — quote the wrong text", "fix": "what it should be"}]}`);
+}
+
+/** The issues of a whole-film look: each second is placed in the scene that is on screen then. */
+export function parseFilmWatch(text: string, scenes: { start: number; end: number }[], seconds: number): FilmIssue[] {
+  const o = extractJson(text) as any;
+  if (!Array.isArray(o?.issues)) throw new Error('"issues" must be an array');
+  return o.issues.flatMap((x: any) => {
+    const raw = Number(x?.at);
+    const problem = str(x?.problem).slice(0, 400);
+    if (!Number.isFinite(raw) || raw < 0 || !problem) return [];
+    const at = +Math.min(raw, seconds).toFixed(1);
+    const k = scenes.findIndex((sc) => at >= sc.start && at < sc.end);
+    return [{ scene: (k < 0 ? scenes.length : k + 1) || 1, at, problem, fix: str(x?.fix).slice(0, 400) }];
+  });
+}
+
 export function filmFixPrompt(o: FilmBrief & { issues: FilmIssue[]; /** Your closing notes of the earlier fix rounds. */ earlier?: string[] }): string {
   const en = langOf(o) === "en";
   const srt = en ? "subtitles_en.srt" : "subtitles_vi.srt";

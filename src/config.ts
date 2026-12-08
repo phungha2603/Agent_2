@@ -11,6 +11,7 @@ import { createMockAgent } from "./agents/mock.js";
 import { createAntigravityRunner, type StrongGemini } from "./agents/antigravity.js";
 import { createGeminiAgent } from "./agents/gemini.js";
 import { createGeminiWebImages, type GeminiWebImages } from "./integrations/video/geminiWeb.js";
+import { createGeminiWebMcp } from "./integrations/video/geminiWebMcp.js";
 import { createIphoneGeminiImages } from "./integrations/video/iphoneGemini.js";
 import { createSfxLibrary } from "./integrations/video/sfx.js";
 import { videoModelMap } from "./integrations/video/modelMap.js";
@@ -91,6 +92,43 @@ function geminiWebImages(): GeminiWebImages | undefined {
     model,
     timeoutSec: num("GEMINI_WEB_TIMEOUT_SEC", 360),
   });
+}
+
+/**
+ * VIDEO_FILM_REVIEW_VIA=mcp|web — Gemini watches the whole styled film as a video on gemini.google.com
+ * (VIDEO_FILM_WATCH_MODEL, default Hydrogen high), in the profile signed in with `npm run gemini-web:login`.
+ * `mcp` drives Chrome through chrome-devtools-mcp and falls back to Playwright when that fails; `web` is Playwright alone.
+ * Unset (or the profile missing) = it looks at single frames through agy.
+ */
+function filmWatcher(): { model: string; watch: NonNullable<GeminiWebImages["watch"]>; close(): Promise<void>; via: "mcp" | "web" } | undefined {
+  const via = process.env.VIDEO_FILM_REVIEW_VIA;
+  const profileDir = path.resolve(process.env.GEMINI_WEB_PROFILE_DIR || "data/gemini-web/profile");
+  if ((via !== "mcp" && via !== "web") || !existsSync(path.join(profileDir, "Default"))) return undefined;
+  const model = process.env.VIDEO_FILM_WATCH_MODEL?.trim() || "gemini-4-hydrogen-high";
+  const chrome = process.env.GEMINI_WEB_CHROME || "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome";
+  const timeoutSec = num("VIDEO_FILM_WATCH_TIMEOUT_SEC", 600);
+  const web = createGeminiWebImages({ chrome, profileDir, model, timeoutSec });
+  if (via === "web") return { model, watch: web.watch!, close: () => web.close(), via };
+  const mcp = createGeminiWebMcp({ chrome, profileDir, model, timeoutSec, roots: [path.resolve(process.cwd(), "data/video")], version: process.env.CHROME_DEVTOOLS_MCP_VERSION || undefined });
+  return {
+    model,
+    via,
+    async watch(prompt, files, signal) {
+      try {
+        return await mcp.watch(prompt, files, signal);
+      } catch (err) {
+        if (signal?.aborted || (err as Error).name === "GeminiWebSignedOut") throw err;
+        // The two never hold the profile at once: the MCP's Chrome is closed before Playwright opens its own.
+        console.warn(`[film-watch] chrome-devtools-mcp không xem được (${(err as Error).message.slice(0, 160)}) — thử Playwright.`);
+        await mcp.close();
+        return web.watch!(prompt, files, signal);
+      }
+    },
+    close: async () => {
+      await mcp.close();
+      await web.close();
+    },
+  };
 }
 
 let strongGemini: StrongGemini | undefined;
@@ -427,6 +465,7 @@ export function buildVideoDeps(muse?: MuseAgent): VideoDeps {
     // AI-look fix: a light model looks at the frames, the strongest plans the fixes (both on the Antigravity plan).
     aiFixModels: { review: process.env.VIDEO_AIFIX_REVIEW_MODEL || "gemini-4-hydrogen-medium", propose: process.env.VIDEO_AIFIX_MODEL || "gemini-4-neon-high" },
     geminiWeb: geminiWebImages(),
+    filmWatch: filmWatcher(),
     geminiWebAttempts: num("GEMINI_WEB_ATTEMPTS", 5),
     claude,
     tts,
@@ -529,7 +568,8 @@ export function buildVideoDeps(muse?: MuseAgent): VideoDeps {
     rea: deps.reaVideo ? { vlm: process.env.VIDEO_REA_VLM === "on", model: process.env.VIDEO_REA_MODEL || process.env.VIDEO_IMAGE_CHECK_MODEL || undefined } : undefined,
     hyperframes: collabReady ? deps.hyperframes?.model : undefined,
     styled: collabReady ? deps.styledFilm?.model : undefined,
-    styledReview: collabReady && deps.styledFilm && deps.strong && (deps.collab?.reviewRounds ?? 0) > 0 ? deps.aiFixModels?.review : undefined,
+    styledReview: collabReady && deps.styledFilm && (deps.strong || deps.filmWatch) && (deps.collab?.reviewRounds ?? 0) > 0 ? (deps.filmWatch?.model ?? deps.aiFixModels?.review) : undefined,
+    styledReviewWeb: deps.filmWatch ? ((deps.filmWatch as { via?: string }).via === "mcp" ? "mcp" : "web") : undefined,
     lumreels: deps.lumreels ? deps.lumreelsModel : undefined,
     aiFix: collabReady && deps.strong ? deps.aiFixModels : undefined,
   });
