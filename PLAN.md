@@ -2,7 +2,7 @@
 
 > Danh sách **ngắn** các việc đã được nhắc tới nhưng chưa làm hoặc đang chờ mày chốt. AI đọc file này đầu phiên để biết đang cần làm gì, nên giữ file dưới ~40 dòng.
 > Chi tiết từng hạng mục nằm ở file riêng (cột "Chi tiết"). Không ghi diễn biến phiên làm việc ở đây (nó thuộc về commit message).
-> Cập nhật lần cuối: 2026-12-08 (việc 6: Gemini web xem cả phim phong cách qua chrome-devtools-mcp hoặc Playwright, mã xong, chưa commit, chưa thử trên phim thật; Auto Video: thêm ghi chú three.js r170 cho phong cách 3D, chưa commit, chưa đo trên phim thật; còn Trend Radar bước C3, FbPredict T3 và deploy VPS)
+> Cập nhật lần cuối: 2026-12-08 (hộp thoại Model đang dùng theo vị trí đã merge, PR #14; việc 6: Gemini web xem cả phim phong cách qua chrome-devtools-mcp hoặc Playwright, mã xong, chưa commit, chưa thử trên phim thật; Auto Video: thêm ghi chú three.js r170 cho phong cách 3D, chưa commit, chưa đo trên phim thật; còn Trend Radar bước C3, FbPredict T3 và deploy VPS)
 
 ## Đang chờ
 
