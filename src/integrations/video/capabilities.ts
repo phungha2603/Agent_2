@@ -24,7 +24,7 @@ export interface VideoCapabilities {
 export function videoCapabilities(deps: VideoDeps): VideoCapabilities {
   const collab = Boolean(deps.claude && deps.gemini && deps.muse?.media && deps.collab);
   const styled = Boolean(collab && deps.styledFilm);
-  const styledReview = Boolean(styled && deps.strong && (deps.collab?.reviewRounds ?? 0) > 0);
+  const styledReview = Boolean(styled && (deps.strong || deps.filmWatch) && (deps.collab?.reviewRounds ?? 0) > 0);
   const lumreels = Boolean(deps.lumreels);
   const hyperframes = Boolean(collab && deps.hyperframes);
   const aiFix = Boolean(collab && deps.strong && deps.aiFixModels);

@@ -2,7 +2,7 @@
 
 > Danh sách **ngắn** các việc đã được nhắc tới nhưng chưa làm hoặc đang chờ mày chốt. AI đọc file này đầu phiên để biết đang cần làm gì, nên giữ file dưới ~40 dòng.
 > Chi tiết từng hạng mục nằm ở file riêng (cột "Chi tiết"). Không ghi diễn biến phiên làm việc ở đây (nó thuộc về commit message).
-> Cập nhật lần cuối: 2026-12-08 (Auto Video: thêm ghi chú three.js r170 cho phong cách 3D, chưa commit, chưa đo trên phim thật; còn Trend Radar bước C3, FbPredict T3 và deploy VPS)
+> Cập nhật lần cuối: 2026-12-08 (việc 6: Gemini web xem cả phim phong cách qua chrome-devtools-mcp hoặc Playwright, mã xong, chưa commit, chưa thử trên phim thật; Auto Video: thêm ghi chú three.js r170 cho phong cách 3D, chưa commit, chưa đo trên phim thật; còn Trend Radar bước C3, FbPredict T3 và deploy VPS)
 
 ## Đang chờ
 
@@ -15,6 +15,7 @@ Trạng thái: `Chờ chốt` (cần mày quyết định) · `Chờ yêu cầu`
 | 3 | FbPredict: công cụ dự đoán bóng đá 3 giải × 3 loại cược × 2 hiệp (FootPredictMaxwell, Công ty AI viết ở `/Users/phungha/AI-agent/footpredict-maxwell`) + tab "FbPredict" cạnh "Xu hướng" (Claude Code viết) | Đang làm | Xong 2026-12-07: Goal 1–8, tab, `api-pull` + backtest thật, hẹn giờ lấy đội hình chính thức 25 phút trước mỗi giờ đá (thử lại 10 phút trước nếu chưa có; `FBPREDICT_LINEUP_LEAD`, chỉ chạy khi dashboard mở). **Chờ mày:** khởi động lại dashboard. Chưa làm: hiện kèo Pinnacle. Key hết hạn 2027-01-07 | [docs/plan-fbpredict.md](docs/plan-fbpredict.md) (mục 12–13), [prompt Goal 1–5](docs/plan-fbpredict-goals.md), [prompt Goal 6–8](docs/plan-fbpredict-goals-api.md), [PLAN2.md](PLAN2.md) |
 | 4 | FbPredict T3: sau 2–3 vòng đấu (khoảng 2026-12-21), xem sổ kèo (12 kèo 1xBet tự vào sổ mỗi lượt, ROI và cận dưới theo ô, log-loss mô hình so với nhà cái) rồi chỉnh ngưỡng: `minEdge` (đang 0,03), `bootstrap.minBets` (đang 30) của đề xuất, và hệ số đội hình nếu dịch chuyển đi ngược kết quả | Chờ yêu cầu | Đủ trận đã kết toán trong sổ kèo; mày bảo "làm T3" | [docs/plan-fbpredict.md](docs/plan-fbpredict.md) (mục 8, 13) |
 | 5 | Auto Video, phim phong cách: `THREE_NOTES` (8 phong cách `3D & Miniature`) và mục "Motion craft" (mọi phong cách) nối vào prompt dựng (`styledFilm.ts`, đã merge); Gemini xem khung không chấm chuyển động vì `agy` chỉ lấy ~1 khung/giây từ video | Chờ yêu cầu | Mày bảo dựng lại phim Brick Toy (30–90 phút, tốn hạn mức) để so với bản cũ xem hai ghi chú có giúp không | [docs/auto-video.md](docs/auto-video.md) (mục Phim phong cách) |
+| 6 | Auto Video: Gemini web xem cả phim phong cách thay `agy` (`VIDEO_FILM_REVIEW_VIA=mcp` qua chrome-devtools-mcp, hoặc `web` qua Playwright; mã xong 2026-12-08, chưa commit) | Chờ yêu cầu | Chưa chạy trên phim thật: mày bảo bật `VIDEO_FILM_REVIEW_VIA=mcp` và dựng lại một phim (Brick Toy) để đo giới hạn dung lượng/độ dài và so lỗi bắt được với bản khung hình; sau đó mới quyết có thêm tiêu chí chuyển động không. Có lần một lượt MCP hết 300 giây không có chữ (chưa rõ nguyên nhân). Lỗi nhỏ có sẵn: selector nút gửi của `drawOne` không khớp nhãn "Gửi tin nhắn" (chờ 10 giây rồi vẫn gửi bằng Enter) | [docs/auto-video.md](docs/auto-video.md) (mục Xem cả phim trên Gemini web), [docs/external-repos.md](docs/external-repos.md) |
 
 ## Đã xong gần đây
 

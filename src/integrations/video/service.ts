@@ -9,7 +9,7 @@ import { autoShots, clipsOf, addCallout, normalizeShots, saidAt, speechBreaks, t
 import { measureLufs, type MusicProvider } from "./music.js";
 import type { GeminiWebImages } from "./geminiWeb.js";
 import { CLIP_SEC, anglePicturePrompt, castIdOf, turnsFace, editPlan, imageRequests, motionRequests, museClipPrompt, museImagePrompt, researchDebate, reviewScript, reviewEdit, scriptDebate, type CastItem, type CollabCtx, type CollabState, type EditPlan, type EditScene } from "./collab.js";
-import { STILL_SCORE, STILL_SCORE_LOCKED, createClipTools, type ClipTools } from "./clipTools.js";
+import { STILL_SCORE, STILL_SCORE_LOCKED, createClipTools, run, type ClipTools } from "./clipTools.js";
 import { UserError } from "../../orchestrator/scheduler.js";
 import { captionChunksAligned, concatPcm, encodeWav, parseWav, voicedRange, wavDurationSec, whooshWav, type Pcm } from "./media.js";
 import type { TtsProvider, Voice } from "./providers.js";
@@ -37,7 +37,7 @@ import type { StrongGemini } from "../../agents/antigravity.js";
 import { cutFlags, FIX_KINDS, fixedScenes, parseProposal, parseReview, proposePrompt, reviewPrompt, shotFrames, type AiFixState, type FixItem, type ShotReview } from "./aiFix.js";
 import { renderHyperframesScene } from "./hyperframes.js";
 import { loadPromptLibrary, type PromptLibrary } from "./promptLibrary.js";
-import { FILM_REVIEW_ROUNDS, buildStyledFilm, countingClaude, filmReviewPrompt, fixStyledFilm, listStyles, parseFilmReview, reviewTimes, styleDebate, type FilmFrame, type FilmIssue, type FilmStyle, type StyledState } from "./styledFilm.js";
+import { FILM_REVIEW_ROUNDS, buildStyledFilm, countingClaude, filmReviewPrompt, filmWatchPrompt, fixStyledFilm, listStyles, parseFilmReview, parseFilmWatch, reviewTimes, styleDebate, type FilmFrame, type FilmIssue, type FilmStyle, type StyledState } from "./styledFilm.js";
 import { langOf, type Language } from "./types.js";
 import type { Callout, Character, ClipFlag, RenderInput, SceneAsset, Script, Series, VideoDuration, VideoFormat, VideoJob, VideoStage } from "./types.js";
 
@@ -68,6 +68,8 @@ export interface VideoDeps {
   geminiWebAttempts?: number;
   /** Seconds before the next try; grows with each failure (default 10, 20, 30…). */
   geminiWebRetrySec?: number;
+  /** Gemini on gemini.google.com watching the whole built film as a video (VIDEO_FILM_REVIEW_VIA=web). Unset = single frames through `strong`. */
+  filmWatch?: { model: string; watch: NonNullable<GeminiWebImages["watch"]>; close?(): Promise<void> };
   /** The plan's Gemini through Antigravity, called directly for the AI-look review (other models of the plan, frames attached). */
   strong?: StrongGemini;
   /** Models of the AI-look fix: the one that looks at the frames, the one that plans the fixes. */
@@ -1955,7 +1957,7 @@ export class VideoService extends EventEmitter {
       st.builtKey = key;
       await this.save();
     }
-    if ((this.deps.collab?.reviewRounds ?? 0) > 0 && this.deps.strong && this.deps.aiFixModels) {
+    if ((this.deps.collab?.reviewRounds ?? 0) > 0 && ((this.deps.strong && this.deps.aiFixModels) || this.deps.filmWatch)) {
       if (st.review?.key !== key) st.review = { key, at: now(), rounds: [], clean: false, done: false };
       const rv = st.review;
       // Look, fix, look again: until a look finds nothing, at most FILM_REVIEW_ROUNDS rounds. Finished rounds survive a retry.
@@ -2012,7 +2014,18 @@ export class VideoService extends EventEmitter {
     earlier: { issues: FilmIssue[]; answer: string }[],
     signal: AbortSignal,
   ): Promise<FilmIssue[] | undefined> {
-    const model = this.deps.aiFixModels!.review;
+    if (this.deps.filmWatch) {
+      try {
+        return await this.watchStyledFilm(job, film, style, spans, lines, earlier, signal);
+      } catch (e) {
+        if (signal.aborted) return undefined;
+        const canFrames = Boolean(this.deps.strong && this.deps.aiFixModels);
+        this.log(job, `⚠ Gemini web không xem được cả phim (${(e as Error).message.slice(0, 200)}) — ${canFrames ? "xem từng khung hình qua agy." : "dùng phim như Claude đã dựng."}`);
+        if (!canFrames) return undefined;
+      }
+    }
+    if (!this.deps.strong || !this.deps.aiFixModels) return undefined;
+    const model = this.deps.aiFixModels.review;
     const out = path.join(this.jobDir(job.id), "film-review");
     try {
       await rm(out, { recursive: true, force: true });
@@ -2069,6 +2082,52 @@ export class VideoService extends EventEmitter {
       this.log(job, `⚠ Gemini không xem được bản dựng (${(e as Error).message.slice(0, 200)}) — dùng phim như Claude đã dựng.`);
       return undefined;
     }
+  }
+
+  /**
+   * The same look as reviewStyledFilm, with the whole film handed over as a video (a 720-pixel copy
+   * with its sound) to Gemini on gemini.google.com, so it sees motion and hears the narration it reads
+   * the subtitles against. Throws when it could not look; the caller then falls back to frames.
+   */
+  private async watchStyledFilm(
+    job: JobWithSource,
+    film: string,
+    style: FilmStyle,
+    spans: { scene: number; start: number; end: number; trigger?: { words: string; at: number } }[],
+    lines: { text: string; start: number; end: number }[],
+    earlier: { issues: FilmIssue[]; answer: string }[],
+    signal: AbortSignal,
+  ): Promise<FilmIssue[]> {
+    const { model, watch } = this.deps.filmWatch!;
+    const out = path.join(this.jobDir(job.id), "film-review");
+    await rm(out, { recursive: true, force: true });
+    await mkdir(out, { recursive: true });
+    // Text must stay readable on a phone (Vietnamese diacritics), so the short side keeps 720 pixels; the rest is squeezed to upload fast.
+    const small = path.join(out, "film-watch.mp4");
+    await run(this.deps.ffmpeg ?? "ffmpeg", ["-v", "error", "-y", "-i", film, "-vf", "scale='if(gt(iw,ih),-2,720)':'if(gt(iw,ih),720,-2)'", "-c:v", "libx264", "-preset", "veryfast", "-crf", "28", "-c:a", "aac", "-b:a", "64k", "-ac", "1", "-movflags", "+faststart", small], 800, { signal, timeoutMs: 600_000 });
+    const seconds = (await this.clipTools().duration(small)) ?? spans[spans.length - 1]?.end ?? 0;
+    const scenes = spans.map((sp, i) => ({
+      scene: sp.scene,
+      start: sp.start,
+      end: sp.end,
+      said: lines.filter((l) => l.start >= sp.start - 0.01 && l.start < sp.end).map((l) => l.text).join(" "),
+      picture: job.script!.scenes[i].visual,
+      trigger: sp.trigger,
+    }));
+    const prompt = filmWatchPrompt({ language: job.language, title: job.script!.title, style, format: job.format, idea: job.styled?.idea, seconds, scenes, earlier });
+    this.log(job, `Vòng ${earlier.length + 1}/${FILM_REVIEW_ROUNDS}: Gemini ${model} xem cả phim (${Math.round(seconds)} giây) trên gemini.google.com${earlier.length ? " sau khi Claude sửa" : ""}: chữ tiếng Việt, phụ đề, hình có khớp lời…`);
+    const text = await watch(prompt, [small], signal);
+    let issues: FilmIssue[];
+    try {
+      issues = parseFilmWatch(text, scenes, seconds);
+    } catch (err) {
+      if (signal.aborted) throw err;
+      const again = await watch(`${prompt}\n\nYour previous answer could not be used: ${(err as Error).message}. Answer again with only the corrected \`\`\`json block.`, [small], signal);
+      issues = parseFilmWatch(again, scenes, seconds);
+    }
+    issues.sort((a, b) => a.at - b.at);
+    if (!issues.length) this.log(job, "Gemini xem xong cả phim: không thấy lỗi nào.");
+    return issues;
   }
 
   hyperframesReady(): boolean {
@@ -3567,6 +3626,7 @@ export class VideoService extends EventEmitter {
     await this.deps.imageFix?.close?.().catch(() => undefined);
     await this.deps.renderer.close?.().catch(() => undefined);
     await this.deps.geminiWeb?.close();
+    await this.deps.filmWatch?.close?.();
     await this.store.flush();
   }
 }

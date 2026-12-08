@@ -37,4 +37,12 @@ describe("videoModelMap", () => {
     expect(row(rows, "Sơ đồ động (HyperFrames)").on).toBe(false);
     expect(row(rows, "Nhạc nền")).toMatchObject({ on: false, fallback: "Nhạc CC0 từ Openverse" });
   });
+
+  it("says how the styled film is watched: frames through agy, or the whole video on Gemini web", () => {
+    const styled = { ...base, styled: "claude-opus-5-5", styledReview: "gemini-4-hydrogen-medium" };
+    expect(row(videoModelMap(styled), "Xem khung hình của phim: chữ tiếng Việt, phụ đề, hình khớp lời")).toMatchObject({ via: expect.stringContaining("Antigravity"), on: true });
+    const watched = videoModelMap({ ...styled, styledReview: "gemini-4-hydrogen-high", styledReviewWeb: "mcp" });
+    expect(row(watched, "Xem cả phim (video có tiếng): chữ tiếng Việt, phụ đề, hình khớp lời")).toMatchObject({ model: "gemini-4-hydrogen-high", via: expect.stringContaining("chrome-devtools-mcp"), fallback: expect.stringContaining("Playwright"), env: "VIDEO_FILM_WATCH_MODEL", on: true });
+    expect(row(videoModelMap({ ...styled, styledReviewWeb: "web" }), "Xem cả phim (video có tiếng): chữ tiếng Việt, phụ đề, hình khớp lời").via).toContain("Playwright");
+  });
 });
