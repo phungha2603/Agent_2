@@ -171,9 +171,12 @@ describe("video tools: parsing and prompts", () => {
     expect(cued).toContain("Mọi thứ vẽ trên giấy kẻ ô.");
     expect(cued).toContain("never more than half a second late");
     expect(p).not.toContain("3D notes");
+    expect(p).toContain("Motion craft");
+    expect(p).toContain("arrives exactly at the trigger second");
     const solid = styledFilmPrompt({ lib, style: { ...styles[0], category: "3D & Miniature" }, project: "/job/film", script: script as any, format: "short", seconds: 12.5 });
     expect(solid).toContain("3D notes (three.js r170");
     expect(solid).toContain("mixer.setTime(t)");
+    expect(solid).toContain("Motion craft");
     expect(solid).toContain("Finish with one line: FILM:");
   });
 
