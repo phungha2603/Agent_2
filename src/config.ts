@@ -1,6 +1,7 @@
 import { existsSync, mkdirSync } from "node:fs";
 import "dotenv/config";
 import { createRoleSupport } from "./org/runtime.js";
+import { ROLES, TEAMS } from "./org/roles.js";
 import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
@@ -622,6 +623,34 @@ export interface ModelRow {
   model: string;
   /** Where the call goes: "API", "Claude CLI", "agy" (Antigravity), "Muse"… */
   via: string;
+}
+
+export interface RoleModelRow {
+  id: string;
+  name: string;
+  team: string;
+  teamName: string;
+  tier: "light" | "standard" | "strong";
+  /** Claude model for the role's architecture call. */
+  architecture: string;
+  /** Claude model for the role's final review call. */
+  review: string;
+}
+
+/** Model each role's Claude calls use, mirroring createRoleSupport.claudeModel: strong → both calls, light → architecture only. */
+export function companyRoleModels(): RoleModelRow[] {
+  const env = (k: string) => process.env[k]?.trim() || undefined;
+  const claudeReal = claudeProvider() !== "mock";
+  const base = (key: string): string => (claudeReal ? env(key) ?? env("CLAUDE_MODEL") ?? "mặc định" : "agent giả");
+  return ROLES.map((r) => {
+    const pick = (key: string, purpose: "architecture" | "review"): string => {
+      if (!claudeReal) return "agent giả";
+      if (r.modelTier === "strong") return env("CLAUDE_MODEL_STRONG") ?? base(key);
+      if (r.modelTier === "light" && purpose === "architecture") return env("CLAUDE_MODEL_LIGHT") ?? base(key);
+      return base(key);
+    };
+    return { id: r.id, name: r.name.replace(/^AI /, ""), team: r.team, teamName: TEAMS.find((t) => t.id === r.team)?.name ?? r.team, tier: r.modelTier, architecture: pick("CLAUDE_MODEL_ARCHITECTURE", "architecture"), review: pick("CLAUDE_MODEL_REVIEW", "review") };
+  });
 }
 
 /** Which model each step of the company's pipeline runs on right now, as the dashboard's "Model đang dùng" panel shows it. */

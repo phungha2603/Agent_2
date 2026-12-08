@@ -9,7 +9,7 @@ import { pipeline } from "node:stream/promises";
 import { fileURLToPath } from "node:url";
 import express, { type NextFunction, type Request, type Response } from "express";
 import { Company, isUserError, UserError } from "../orchestrator/scheduler.js";
-import { buildAgents, buildFbPredictDeps, buildPipelineConfig, buildProjectConfigSnapshot, buildSchedulerSettings, buildTrendRadarDeps, buildVideoDeps, companyModelMap } from "../config.js";
+import { buildAgents, buildFbPredictDeps, buildPipelineConfig, buildProjectConfigSnapshot, buildSchedulerSettings, buildTrendRadarDeps, buildVideoDeps, companyModelMap, companyRoleModels } from "../config.js";
 import { createMacNotifier } from "./notify.js";
 import { batchPhone, createTelegramNotifier } from "./telegram.js";
 import { createGithubOps } from "../verify/gitProject.js";
@@ -120,7 +120,7 @@ function sendDownload(res: Response, filename: string, type: string, content: st
   res.type(type).send(content);
 }
 
-app.get("/api/models", (_req, res) => res.json(companyModelMap()));
+app.get("/api/models", (_req, res) => res.json({ steps: companyModelMap(), roles: companyRoleModels() }));
 app.get("/api/status", route(async (_req, res) => res.json(await company.statusSnapshot())));
 app.get("/api/timeline", route(async (_req, res) => res.json(await company.timeline())));
 app.get("/api/scoreboard", route(async (_req, res) => res.json(await company.scoreboard())));
