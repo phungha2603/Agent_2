@@ -122,6 +122,8 @@ export interface StyledState {
   rounds?: number;
   /** The style the other side held last, or the winner's second choice. */
   runnerUp?: { slug: string; name: string; why: string };
+  /** Where each scene falls in the narration (seconds), kept for the YouTube chapters. */
+  spans?: { scene: number; start: number; end: number }[];
   /** Hash of what film.mp4 was built from: a retry does not build it again. */
   builtKey?: string;
   /**

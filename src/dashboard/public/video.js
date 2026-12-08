@@ -868,6 +868,7 @@ function renderVidSeo(job, d) {
       <textarea class="feedback-input" rows="4" data-k="${k("description")}" aria-label="Mô tả">${esc(seo.description)}</textarea>
       <div class="panel-sub">3 ý chính (mỗi dòng một ý: tự thêm vào cuối mô tả khi đăng) ${regen("points", "Viết lại")}</div>
       <textarea class="feedback-input" rows="3" data-k="${k("points")}" aria-label="3 ý chính">${esc((seo.keyPoints ?? []).join("\n"))}</textarea>
+      ${seo.chapters?.length ? `<div class="panel-sub">Chương YouTube (theo mốc từng cảnh, tự thêm vào mô tả khi đăng)</div><div class="small">${seo.chapters.map((c) => `${esc(vidClock(c.at))} ${esc(c.title)}`).join("<br>")}</div>` : ""}
       <div class="vid-row">
         <label class="panel-sub">Hashtag <input class="feedback-input" data-k="${k("hashtags")}" value="${esc(seo.hashtags.join(", "))}" /></label>
         <label class="panel-sub">Từ khoá YouTube <input class="feedback-input" data-k="${k("tags")}" value="${esc(seo.tags.join(", "))}" /></label>
@@ -879,6 +880,14 @@ function renderVidSeo(job, d) {
       </div>
       ${follow}
     </div>${checks}`;
+}
+
+/** 75 s -> "1:15", the way YouTube chapters are written. */
+function vidClock(sec) {
+  const t = Math.max(0, Math.floor(sec));
+  const h = Math.floor(t / 3600);
+  const pad = (n) => String(n).padStart(2, "0");
+  return h ? `${h}:${pad(Math.floor((t % 3600) / 60))}:${pad(t % 60)}` : `${Math.floor(t / 60)}:${pad(t % 60)}`;
 }
 
 /** Downloads and the quick publish buttons shown on the card itself. */

@@ -19,7 +19,7 @@ import { lumreelsContent, lumreelsDuration, narrationMatch, type LumreelsClient,
 import { spawn } from "node:child_process";
 import { parsePolish, polishPrompt, scriptLint, biblePrompt, mockWriter, outlinePrompt, parseBible, parseScript, researchPrompt, scriptPrompt, spokenWords } from "./script.js";
 import { estimates, FLOW, type Engine } from "./eta.js";
-import { keyPointsBlock, mergeSeo, mockSeo, parseSeo, publishText, rightsChecks, seoPrompt, type SeoPart } from "./seo.js";
+import { buildChapters, chapterBriefs, keyPointsBlock, mergeSeo, mockSeo, parseSeo, planChapters, publishText, rightsChecks, seoChecks, seoPrompt, type SeoPart } from "./seo.js";
 import { applyFx, cleanFx, NO_FX, isPlain, type VoiceFx } from "./voiceFx.js";
 import { MAX_SOURCES, fetchSources, linksIn, parseAudience, parseHook } from "./brief.js";
 import type { TextCheck, TextVerdict } from "./textCheck.js";
@@ -1945,6 +1945,7 @@ export class VideoService extends EventEmitter {
     }
     await writeFile(path.join(project, "narration.json"), JSON.stringify({ seconds: +at.toFixed(3), scenes: spans, lines, words }, null, 1));
     const st = job.styled!;
+    st.spans = spans.map(({ scene, start, end }) => ({ scene, start, end }));
     const style = (await this.filmStyles()).find((s) => s.slug === st.slug);
     if (!style) throw new Error(`Không còn phong cách "${st.name}" trong Lemo-Opuscar.`);
     const brief = { language: job.language, lib: this.deps.styledFilm!.lib, style, project, script, format: job.format, seconds: at, idea: st.idea, notes: job.feedback, library: this.library, model: this.deps.styledFilm!.model };
@@ -2639,10 +2640,14 @@ export class VideoService extends EventEmitter {
       this.log(job, `${agent ? name : "Bản sao kịch bản"}: ${what}…`);
       let by = agent ? name : "bản sao kịch bản";
       let draft = mockSeo(script, langOf(job));
+      // YouTube chapters only for a long styled film: its scene timings are exact, and the AI only names the chapters.
+      const plan = job.engine === "styled" && job.styled?.spans ? planChapters(job.styled.spans, job.format) : undefined;
       if (agent) {
         // The pack is a convenience: when the AI fails, the script's own text is used and the video goes on.
         try {
-          draft = await this.askJson(agent, seoPrompt(job, script, platforms.length ? platforms : ["YouTube", "Facebook"]), job.topic || script.title, parseSeo, signal);
+          draft = await this.askJson(agent, seoPrompt(job, script, platforms.length ? platforms : ["YouTube", "Facebook"], plan ? chapterBriefs(plan, script) : undefined), job.topic || script.title, parseSeo, signal);
+          const chapters = buildChapters(plan, draft.chapterTitles);
+          if (chapters) draft.chapters = chapters;
         } catch (e) {
           if (signal.aborted) return;
           by = "bản sao kịch bản";
@@ -2655,7 +2660,7 @@ export class VideoService extends EventEmitter {
       const voicesUsed = series ? [...new Set(script.scenes.flatMap((sc) => sc.lines.map((l) => this.voiceFor(l.speaker, series))))] : [this.voiceOf(job)];
       const cloned = (await this.voices().catch(() => [] as Voice[])).filter((v) => v.label === "Giọng nhái").map((v) => v.name);
       const sfxCount = (job.scenes ?? []).reduce((n, s) => n + (s.ambience ? 1 : 0) + (s.sounds?.length ?? 0), 0);
-      const checks = rightsChecks(job, { music: job.musicUsed ? job.musicCredit : undefined, clonedVoices: cloned, voicesUsed, sfxCount });
+      const checks = [...rightsChecks(job, { music: job.musicUsed ? job.musicCredit : undefined, clonedVoices: cloned, voicesUsed, sfxCount }), ...seoChecks(merged, merged.thumbnailText || script.thumbnailText)];
       job.seo = { ...merged, thumbnailText: merged.thumbnailText || script.thumbnailText, checks, by: mode === "all" ? by : (job.seo?.by ?? by), at: now() };
     }
     const seo = job.seo!;
@@ -2710,6 +2715,7 @@ export class VideoService extends EventEmitter {
         thumbnailText: text(body.thumbnailText, 60) ?? seo.thumbnailText,
         at: now(),
       });
+      seo.checks = [...seo.checks.filter((c) => c.tag !== "seo"), ...seoChecks(seo, seo.thumbnailText)];
       job.seo = seo;
       if (seo.thumbnailText === oldThumb || job.stage === "published") return void (await this.save());
       job.seoMode = "thumb";

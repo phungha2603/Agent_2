@@ -9,7 +9,7 @@ import { claudeWorkSandboxProfile } from "../src/integrations/video/sandbox.js";
 import { createHeavyLock } from "../src/integrations/video/heavy.js";
 import { fetchSources } from "../src/integrations/video/brief.js";
 import { createPublisher, youtubeMetadata } from "../src/integrations/video/publish.js";
-import { clickbaitIssues, mockSeo, publishText, rightsChecks } from "../src/integrations/video/seo.js";
+import { buildChapters, clickbaitIssues, mockSeo, parseSeo, planChapters, publishText, rightsChecks, seoChecks, seoPrompt, stamp } from "../src/integrations/video/seo.js";
 import { alignWordsToWav } from "../src/integrations/video/align.js";
 import { createVieneuTts, createMockTts } from "../src/integrations/video/providers.js";
 import { createEnglishTts } from "../src/integrations/video/englishTts.js";
@@ -408,5 +408,62 @@ describe("Auto Video hardening & security (Batches 1–4)", () => {
     const vjs = await readFile(path.resolve("src/dashboard/public/video.js"), "utf8");
     expect(vjs).toContain("esc(st.runnerUp.name)");
     expect(vjs).toContain("esc(st.runnerUp.why)");
+  });
+});
+
+describe("Auto Video: title, search phrases and YouTube chapters", () => {
+  const spans = (n: number, each: number) => Array.from({ length: n }, (_, i) => ({ scene: i + 1, start: i * each, end: (i + 1) * each }));
+
+  it("warns when a title is cut by desktop search", () => {
+    expect(clickbaitIssues("a".repeat(61)).join()).toMatch(/dài 61 ký tự/);
+    expect(clickbaitIssues("Vì sao bầu trời màu xanh?")).toEqual([]);
+  });
+
+  it("flags a thumbnail that repeats the title and search phrases the title does not hold", () => {
+    const seo = { title: "Vì sao bầu trời màu xanh?", description: "Ánh sáng mặt trời tán xạ trong khí quyển nên ta thấy trời xanh.", thumbnailText: "BẦU TRỜI XANH", queries: ["bầu trời màu xanh", "vì sao trời xanh", "cầu vồng hình thành"] };
+    const bad = seoChecks(seo);
+    expect(bad[0]).toMatchObject({ ok: false, tag: "seo" });
+    expect(bad[1].text).toContain("cầu vồng hình thành");
+    const good = seoChecks({ ...seo, thumbnailText: "Ánh sáng đi lạc", queries: ["bầu trời màu xanh", "vì sao trời xanh"] });
+    expect(good.every((c) => c.ok)).toBe(true);
+  });
+
+  it("plans 3-8 chapters of at least 10 s from the scene timings, only for a long film", () => {
+    expect(planChapters(spans(10, 12), "short")).toBeUndefined();
+    expect(planChapters(spans(4, 10), "long")).toBeUndefined(); // 40 s
+    const plan = planChapters(spans(30, 10), "long")!; // 300 s -> 4 chapters
+    expect(plan.length).toBe(4);
+    expect(plan[0].at).toBe(0);
+    expect(plan.every((p, i) => i === 0 || p.at - plan[i - 1].at >= 10)).toBe(true);
+    expect(plan[plan.length - 1].scenes[1]).toBe(30);
+  });
+
+  it("builds chapters only when the titles fit the plan, and writes them into the description", () => {
+    const plan = planChapters(spans(30, 10), "long")!;
+    const titles = plan.map((_, i) => `Phần ${i + 1}`);
+    expect(buildChapters(plan, titles.slice(1))).toBeUndefined();
+    expect(buildChapters(undefined, titles)).toBeUndefined();
+    const chapters = buildChapters(plan, titles.map((t, i) => `${i + 1}. ${t}`))!;
+    expect(chapters[0]).toEqual({ at: 0, title: "Phần 1" });
+    expect(stamp(75)).toBe("1:15");
+    expect(stamp(3723)).toBe("1:02:03");
+    const script: any = { title: "T", description: "D", tags: [], scenes: [], thumbnailText: "x" };
+    const text = publishText(script, { title: "T", description: "Mô tả", hashtags: ["#a"], tags: [], thumbnailText: "x", chapters, checks: [], by: "t", at: "" } as any).description;
+    expect(text).toContain("0:00 Phần 1\n");
+    expect(text.indexOf("0:00 Phần 1")).toBeLessThan(text.indexOf("#a"));
+  });
+
+  it("asks for chapters and search phrases, and reads them back", () => {
+    const job: any = { topic: "Bầu trời", format: "long", duration: "3-5m", feedback: [] };
+    const script: any = { title: "T", description: "D", scenes: [{ lines: [{ speaker: "narrator", text: "Xin" }] }] };
+    const p = seoPrompt(job, script, ["YouTube"], [{ at: 0, said: "a" }, { at: 70, said: "b" }, { at: 140, said: "c" }]);
+    expect(p).toContain("at most 60 characters");
+    expect(p).toContain("exactly 3 phrases");
+    expect(p).toContain("exactly 3 short chapter titles");
+    expect(p).toContain("(1:10) b");
+    expect(seoPrompt(job, script, ["YouTube"])).not.toContain("chapter titles");
+    const draft = parseSeo('```json\n{"titles":["Vì sao trời xanh?"],"description":"Mô tả.","queries":["trời xanh","a","b","c"],"chapters":["Mở đầu","Giữa","Cuối"],"thumbnailText":"Đi lạc"}\n```');
+    expect(draft.queries).toHaveLength(3);
+    expect(draft.chapterTitles).toEqual(["Mở đầu", "Giữa", "Cuối"]);
   });
 });

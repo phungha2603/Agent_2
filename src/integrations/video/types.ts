@@ -228,8 +228,14 @@ export interface SeoPack {
   keyPoints?: string[];
   /** Next topics that follow from this one, for a running knowledge series. */
   followUps?: string[];
-  /** Rights checklist: what each part of the video is made from. */
-  checks: { ok: boolean; text: string }[];
+  /** Three phrases a viewer would type to find this video: the title and the first lines of the description should hold their words. */
+  queries?: string[];
+  /** Chapter titles as the AI wrote them, one per planned chapter (styled long films only). */
+  chapterTitles?: string[];
+  /** YouTube chapters in the description: the first at 0, at least three, each at least 10 s. */
+  chapters?: { at: number; title: string }[];
+  /** Rights checklist: what each part of the video is made from; `tag: "seo"` marks the title/search checks recomputed on every edit. */
+  checks: { ok: boolean; text: string; tag?: "seo" }[];
   by: string;
   at: string;
 }
