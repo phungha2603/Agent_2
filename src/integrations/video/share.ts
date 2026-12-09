@@ -3,6 +3,7 @@ import { readFile } from "node:fs/promises";
 import express from "express";
 import { UserError } from "../../orchestrator/scheduler.js";
 import { writeFileAtomic } from "../../store/atomicWrite.js";
+import type { HighlightItem } from "./highlights.js";
 import type { VideoFormat, VideoStage } from "./types.js";
 
 export interface ShareLink {
@@ -110,6 +111,17 @@ export class ShareLinks {
     await this.save();
   }
 
+  /** Jobs with at least one live link whose video can still be shared. */
+  activeJobIds(): string[] {
+    const ids = new Set<string>();
+    for (const l of this.links) {
+      if (ids.has(l.jobId) || this.stateOf(l) !== "active") continue;
+      const t = this.target(l.jobId);
+      if (t && shareable(t.stage) && t.output) ids.add(l.jobId);
+    }
+    return [...ids];
+  }
+
   resolve(token: string): { link: ShareLink; target: ShareTarget } | "expired" | undefined {
     if (!TOKEN_RE.test(token)) return undefined;
     const link = this.links.find((l) => l.token === token);
@@ -129,7 +141,21 @@ function expiryLine(link: ShareLink): string {
   return `Đường dẫn hết hạn lúc ${when}`;
 }
 
-export function sharePage(o: { token: string; publicUrl: string; link: ShareLink; target: ShareTarget }): string {
+const VIDEO_ID = /^[\w-]{11}$/;
+const hasFrame = (items: HighlightItem[] = []): boolean => items.some((i) => i.mode === "embed" && VIDEO_ID.test(i.videoId));
+
+function highlightSection(items: HighlightItem[] = []): string {
+  const rows = items
+    .filter((i) => VIDEO_ID.test(i.videoId))
+    .map((i) =>
+      i.mode === "embed"
+        ? `<iframe src="https://www.youtube-nocookie.com/embed/${i.videoId}" title="${esc(i.title)}" loading="lazy" referrerpolicy="strict-origin-when-cross-origin" allow="encrypted-media; picture-in-picture; fullscreen" allowfullscreen></iframe>\n<p>${esc(i.title)} · Kênh ${esc(i.channelTitle)}</p>`
+        : `<p><a href="https://www.youtube.com/watch?v=${i.videoId}" target="_blank" rel="noopener noreferrer">Xem highlight trên YouTube</a> · Kênh ${esc(i.channelTitle)}</p>`,
+    );
+  return rows.length ? `<section class="hl">\n<h2>Xem pha bóng</h2>\n${rows.join("\n")}\n</section>\n` : "";
+}
+
+export function sharePage(o: { token: string; publicUrl: string; link: ShareLink; target: ShareTarget; highlights?: HighlightItem[] }): string {
   const { token, publicUrl, link, target } = o;
   const base = `${publicUrl}/v/${token}`;
   const [w, h] = SIZE[target.format] ?? SIZE.short;
@@ -158,17 +184,23 @@ body{margin:0;min-height:100vh;background:#111;color:#eee;font:16px/1.5 -apple-s
 video{max-width:100%;max-height:80svh;background:#000}
 h1{font-size:18px;margin:16px 0 4px;text-align:center}
 p{font-size:13px;color:#aaa;margin:0}
+.hl{width:100%;max-width:560px;margin-top:24px}
+.hl h2{font-size:15px;margin:0 0 8px}
+.hl iframe{display:block;width:100%;aspect-ratio:16/9;border:0;background:#000}
+.hl p{margin:6px 0 16px}
+.hl a{color:#eee}
 </style>
 </head>
 <body>
 <video controls playsinline preload="metadata" src="/v/${token}/video.mp4"${poster}></video>
 <h1>${title}</h1>
 <p>${esc(expiryLine(link))}</p>
-</body>
+${highlightSection(o.highlights)}</body>
 </html>`;
 }
 
 const PAGE_CSP = "default-src 'none'; media-src 'self'; img-src 'self'; style-src 'unsafe-inline'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'";
+const FRAME_CSP = `${PAGE_CSP}; frame-src https://www.youtube-nocookie.com`;
 
 function plainPage(message: string): string {
   return `<!doctype html><html lang="vi"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><meta name="robots" content="noindex,nofollow"><title>${esc(message)}</title><style>body{background:#111;color:#eee;font:16px sans-serif;padding:32px;text-align:center}</style></head><body><p>${esc(message)}</p></body></html>`;
@@ -181,7 +213,7 @@ function hostnameOf(value: string): string {
 }
 
 /** The only routes that face the internet: nothing of the dashboard is mounted here. */
-export function createShareApp(o: { links: ShareLinks; filePath: (jobId: string, name: string) => string | undefined; publicUrl: string }): express.Express {
+export function createShareApp(o: { links: ShareLinks; filePath: (jobId: string, name: string) => string | undefined; publicUrl: string; highlights?: (jobId: string) => HighlightItem[] }): express.Express {
   const app = express();
   app.disable("x-powered-by");
   let publicHost = "";
@@ -210,14 +242,15 @@ export function createShareApp(o: { links: ShareLinks; filePath: (jobId: string,
   app.get("/robots.txt", (_req, res) => {
     res.type("text/plain").send("User-agent: *\nDisallow: /\n");
   });
-  const html = (res: express.Response, status: number, body: string) => {
-    res.status(status).setHeader("Cache-Control", "no-store").setHeader("Content-Security-Policy", PAGE_CSP).type("html").send(body);
+  const html = (res: express.Response, status: number, body: string, csp = PAGE_CSP) => {
+    res.status(status).setHeader("Cache-Control", "no-store").setHeader("Content-Security-Policy", csp).type("html").send(body);
   };
   app.get("/v/:token", (req, res) => {
     const got = o.links.resolve(req.params.token);
     if (got === undefined) return html(res, 404, plainPage("Đường dẫn không tồn tại hoặc đã bị thu hồi."));
     if (got === "expired") return html(res, 410, plainPage("Đường dẫn đã hết hạn."));
-    html(res, 200, sharePage({ token: req.params.token, publicUrl: o.publicUrl, link: got.link, target: got.target }));
+    const highlights = o.highlights?.(got.link.jobId) ?? [];
+    html(res, 200, sharePage({ token: req.params.token, publicUrl: o.publicUrl, link: got.link, target: got.target, highlights }), hasFrame(highlights) ? FRAME_CSP : PAGE_CSP);
   });
   const file = (pick: (t: ShareTarget) => string | undefined, cache: string) => (req: express.Request, res: express.Response) => {
     const got = o.links.resolve(req.params.token);

@@ -930,6 +930,32 @@ function shareBlock(job) {
   if ((job.stage !== "approved" && job.stage !== "published") || !job.output) return "";
   return `<details class="small vid-share" data-share data-job="${esc(job.id)}" ${shareOpen.has(job.id) ? "open" : ""}><summary>Chia sẻ đường dẫn</summary><div data-share-body>${shareOpen.has(job.id) ? "Đang tải…" : ""}</div></details>`;
 }
+const hlTime = (iso) => new Date(iso).toLocaleString("vi-VN", { timeZone: "Asia/Ho_Chi_Minh", hour: "2-digit", minute: "2-digit", day: "2-digit", month: "2-digit" });
+const hlDur = (sec) => `${Math.floor(sec / 60)}:${String(sec % 60).padStart(2, "0")}`;
+function highlightHtml(job, hl) {
+  if (!hl) return "";
+  if (!hl.on) return `<div class="muted small">Tìm highlight đang tắt: cần YOUTUBE_API_KEY và API_FOOTBALL_KEY trong .env.</div>`;
+  const st = hl.state;
+  const fx = st?.fixture;
+  const status = !st
+    ? "Chưa tìm highlight cho video này."
+    : st.status === "no_match"
+      ? "Không nhận ra trận nào: cần tên cả hai đội trong chủ đề, trận thuộc 5 giải lớn hoặc Cúp C1 và đá trong 3 ngày trước khi tạo video."
+      : st.status === "ambiguous"
+        ? "Chủ đề khớp nhiều hơn một trận: dán link tay."
+        : st.status === "searching"
+          ? `Chưa có khung phát xem được ở Việt Nam. Tự tìm lại mỗi giờ${fx ? ` tới ${hlTime(new Date(Date.parse(fx.kickoff) + 72 * 3600e3).toISOString())}` : ""}, khi video còn link chưa hết hạn.`
+          : st.status === "ended"
+            ? "Đã hết 72 giờ tự tìm."
+            : "";
+  const items = (st?.items ?? [])
+    .map((i) => `<div class="vid-share-row"><a href="https://www.youtube.com/watch?v=${esc(i.videoId)}" target="_blank" rel="noopener">${esc(i.title)}</a><span class="muted">${esc(i.channelTitle)} · ${hlDur(i.durationSec)} · ${i.mode === "embed" ? "khung phát" : "chỉ có nút mở YouTube"} · ${i.source === "auto" ? "tự tìm" : "dán tay"}</span><button class="btn btn-ghost btn-small" data-action="vid-hl-remove" data-job="${esc(job)}" data-video="${esc(i.videoId)}">Bỏ</button></div>`)
+    .join("");
+  return `<div class="vid-hl"><div><b>Highlight</b></div>
+    ${fx ? `<div class="muted small">Trận: ${esc(fx.home.name)} ${fx.score ? `${fx.score[0]}-${fx.score[1]}` : "-"} ${esc(fx.away.name)} · ${hlTime(fx.kickoff)}</div>` : ""}
+    ${items}${status ? `<div class="muted small">${esc(status)}</div>` : ""}${st?.error ? `<div class="muted small">Lỗi lần tìm gần nhất: ${esc(st.error)}</div>` : ""}
+    <div class="vid-share-row"><button class="btn btn-small" data-action="vid-hl-refresh" data-job="${esc(job)}">Tìm lại</button><input class="feedback-input" data-k="hl-url" placeholder="Dán link YouTube" /><button class="btn btn-small" data-action="vid-hl-attach" data-job="${esc(job)}">Gắn</button></div></div>`;
+}
 async function fillShare(det) {
   const body = det.querySelector("[data-share-body]");
   if (!det.open || !body) return;
@@ -940,7 +966,9 @@ async function fillShare(det) {
   if (!data.configured) return void (body.textContent = "Chưa bật chia sẻ: đặt VIDEO_SHARE_PORT và VIDEO_SHARE_PUBLIC_URL trong .env, khởi động lại dashboard, rồi bật Tailscale Funnel (docs/operations.md).");
   body.innerHTML = `<div class="vid-share-row"><select data-k="share-days"><option value="1">1 ngày</option><option value="7" selected>7 ngày</option><option value="30">30 ngày</option><option value="0">Không hạn</option></select>
       <button class="btn btn-small" data-action="vid-share-create" data-job="${esc(job)}">Tạo đường dẫn</button></div>
-    ${data.links.map((l) => `<div class="vid-share-row"><input class="feedback-input" readonly value="${esc(l.url ?? "")}" data-k="share-url-${esc(l.token)}" /><button class="btn btn-small" data-action="vid-share-copy" data-job="${esc(job)}" data-token="${esc(l.token)}">Chép</button><span class="muted">${esc(shareText(l))}</span>${l.state === "active" ? `<button class="btn btn-ghost btn-small" data-action="vid-share-revoke" data-job="${esc(job)}" data-token="${esc(l.token)}">Thu hồi</button>` : ""}</div>`).join("")}`;
+    ${data.links.map((l) => `<div class="vid-share-row"><input class="feedback-input" readonly value="${esc(l.url ?? "")}" data-k="share-url-${esc(l.token)}" /><button class="btn btn-small" data-action="vid-share-copy" data-job="${esc(job)}" data-token="${esc(l.token)}">Chép</button><span class="muted">${esc(shareText(l))}</span>${l.state === "active" ? `<button class="btn btn-ghost btn-small" data-action="vid-share-revoke" data-job="${esc(job)}" data-token="${esc(l.token)}">Thu hồi</button>` : ""}</div>`).join("")}
+    ${highlightHtml(job, data.highlights)}`;
+  det.dataset.hlPending = data.highlights?.on && (!data.highlights.state || data.highlights.state.status === "searching") ? "1" : "";
 }
 const fillOpenShare = (root) => root.querySelectorAll("details[data-share][open]").forEach(fillShare);
 document.addEventListener(
@@ -1886,8 +1914,30 @@ async function videoAction(action, ds) {
     const res = await post(jobUrl("shares"), { days: Number(det.querySelector('[data-k="share-days"]').value) });
     if (!res) return;
     await fillShare(det);
+    if (det.dataset.hlPending) setTimeout(() => fillShare(det), 6000);
     const input = det.querySelector(`[data-k="share-url-${CSS.escape(res.link.token)}"]`);
     if (input) await copyShare(input);
+    return;
+  }
+  if (action === "vid-hl-refresh" || action === "vid-hl-attach" || action === "vid-hl-remove") {
+    const det = document.querySelector(`details[data-share][data-job="${CSS.escape(ds.job)}"]`);
+    if (action === "vid-hl-refresh") {
+      if (await post(jobUrl("highlights/refresh"))) await fillShare(det);
+      return;
+    }
+    if (action === "vid-hl-remove") {
+      if (!confirm("Bỏ highlight này khỏi trang chia sẻ?")) return;
+      if (await post(jobUrl("highlights/remove"), { videoId: ds.video })) await fillShare(det);
+      return;
+    }
+    const url = det.querySelector('[data-k="hl-url"]').value.trim();
+    if (!url) return toast("Dán link YouTube trước.");
+    let res = await post(jobUrl("highlights/attach"), { url });
+    if (res?.needsConfirm) {
+      if (!confirm(`Kênh "${res.channelTitle}" không nằm trong danh sách kênh chính chủ. Vẫn gắn?`)) return;
+      res = await post(jobUrl("highlights/attach"), { url, confirmed: true });
+    }
+    if (res) await fillShare(det);
     return;
   }
   if (action === "vid-stats-all") {

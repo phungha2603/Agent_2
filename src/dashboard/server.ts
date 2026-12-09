@@ -15,6 +15,7 @@ import { batchPhone, createTelegramNotifier } from "./telegram.js";
 import { createGithubOps } from "../verify/gitProject.js";
 import { ContentSeoService } from "../integrations/contentSeo.js";
 import { VideoService } from "../integrations/video/service.js";
+import { Highlights, createHighlightApi, loadHighlightClubs } from "../integrations/video/highlights.js";
 import { SHARE_DEFAULT_DAYS, ShareLinks, createShareApp, shareUrl } from "../integrations/video/share.js";
 import { TrendRadarService, type TrendRun, type TrendTopic } from "../integrations/trendRadar.js";
 import type { TrendReport } from "../integrations/trendReport.js";
@@ -82,6 +83,16 @@ const shareLinks = new ShareLinks(path.join(video.dataDir, "shares.json"), (id) 
 const SHARE_PORT = Number(process.env.VIDEO_SHARE_PORT) || 0;
 const SHARE_URL = shareUrl(process.env.VIDEO_SHARE_PUBLIC_URL); // "" unless a valid https:// URL
 const shareOn = Boolean(SHARE_PORT && SHARE_URL);
+const ytKey = process.env.YOUTUBE_API_KEY?.trim();
+const afKey = process.env.API_FOOTBALL_KEY?.trim();
+const highlights = new Highlights({
+  file: path.join(video.dataDir, "highlights.json"),
+  clubs: loadHighlightClubs(),
+  api: process.env.VIDEO_HIGHLIGHTS !== "0" && ytKey && afKey ? createHighlightApi({ youtubeKey: ytKey, footballKey: afKey }) : undefined,
+  job: (id) => video.highlightSource(id),
+  activeJobs: () => shareLinks.activeJobIds(),
+  notify: (jobId, item) => phone?.("Auto Video · Đã gắn highlight", `${video.shareTarget(jobId)?.title ?? ""}\n${item.title} (kênh ${item.channelTitle})${item.mode === "link" ? "\nKênh tắt nhúng: trang chia sẻ chỉ hiện nút mở YouTube." : ""}`, `/video?job=${encodeURIComponent(jobId)}`),
+});
 const trendDeps = buildTrendRadarDeps();
 const trends = trendDeps ? new TrendRadarService(trendDeps) : undefined;
 const fbDeps = buildFbPredictDeps();
@@ -599,13 +610,20 @@ app.get("/api/video/cleanup", route(async (_req, res) => {
 }));
 app.post("/api/video/cleanup", route(async (_req, res) => ok(res, { freed: await video.cleanup() })));
 app.get("/api/video/jobs/:id/shares", route(async (req, res) => {
-  res.json({ configured: shareOn, links: shareLinks.list(req.params.id).map((l) => ({ ...l, url: shareOn ? `${SHARE_URL}/v/${l.token}` : undefined })) });
+  res.json({ configured: shareOn, links: shareLinks.list(req.params.id).map((l) => ({ ...l, url: shareOn ? `${SHARE_URL}/v/${l.token}` : undefined })), highlights: { on: highlights.on, state: highlights.state(req.params.id) ?? null } });
 }));
 app.post("/api/video/jobs/:id/shares", route(async (req, res) => {
   if (!shareOn) throw new UserError("Chưa bật chia sẻ: đặt VIDEO_SHARE_PORT và VIDEO_SHARE_PUBLIC_URL trong .env, khởi động lại dashboard, rồi bật Tailscale Funnel (docs/operations.md).");
   const link = await shareLinks.create(req.params.id, req.body?.days === undefined ? SHARE_DEFAULT_DAYS : Number(req.body.days));
+  if (highlights.on) void highlights.refresh(req.params.id).catch(() => undefined);
   res.json({ link, url: `${SHARE_URL}/v/${link.token}` });
 }));
+app.post("/api/video/jobs/:id/highlights/refresh", route(async (req, res) => res.json({ state: await highlights.refresh(req.params.id, true) })));
+app.post("/api/video/jobs/:id/highlights/attach", route(async (req, res) => {
+  const got = await highlights.attach(req.params.id, String(req.body?.url ?? ""), req.body?.confirmed === true);
+  res.json("needsConfirm" in got ? got : { state: got });
+}));
+app.post("/api/video/jobs/:id/highlights/remove", route(async (req, res) => res.json({ state: await highlights.remove(req.params.id, String(req.body?.videoId ?? "")) })));
 app.post("/api/video/shares/:token/revoke", route(async (req, res) => {
   await shareLinks.revoke(req.params.token);
   res.json({ ok: true });
@@ -673,12 +691,13 @@ await trends?.init();
 await fbPredict?.init();
 await video.init();
 await shareLinks.init();
+await highlights.init();
 const server = app.listen(PORT, HOST, () => {
   console.log(`AI Company dashboard: http://${isLoopback(HOST) ? "localhost" : HOST}:${PORT}${AUTH_ENABLED ? " (login required)" : ""}`);
 });
 // Own port, loopback only (Tailscale Funnel points here): nothing of the dashboard is reachable through it.
 const shareServer = shareOn
-  ? createShareApp({ links: shareLinks, filePath: (id, name) => video.filePath("job", id, name), publicUrl: SHARE_URL }).listen(SHARE_PORT, "127.0.0.1", () => console.log(`Video share server: http://127.0.0.1:${SHARE_PORT} → ${SHARE_URL}`))
+  ? createShareApp({ links: shareLinks, filePath: (id, name) => video.filePath("job", id, name), publicUrl: SHARE_URL, highlights: (jobId) => highlights.shown(jobId) }).listen(SHARE_PORT, "127.0.0.1", () => console.log(`Video share server: http://127.0.0.1:${SHARE_PORT} → ${SHARE_URL}`))
   : undefined;
 
 let shuttingDown = false;
@@ -689,6 +708,7 @@ const shutdown = async () => {
   await phone?.flush?.().catch(() => {});
   server.close();
   shareServer?.close();
+  highlights.close();
   for (const c of clients.keys()) {
     try {
       c.end();

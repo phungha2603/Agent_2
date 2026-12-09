@@ -44,6 +44,7 @@ import { STYLE_CHANGE, isStyleChange, countingClaude, listStyles, styleDebate, t
 import { fileURLToPath } from "node:url";
 import { langOf, type Language } from "./types.js";
 import { spokenScores } from "./spokenText.js";
+import type { HighlightJob } from "./highlights.js";
 import type { ShareTarget } from "./share.js";
 import type { Callout, Character, ClipFlag, RenderInput, SceneAsset, Script, Series, VideoDuration, VideoFormat, VideoJob, VideoStage } from "./types.js";
 
@@ -389,6 +390,12 @@ export class VideoService extends EventEmitter {
       thumbnail: job.thumbnail,
       format: job.format,
     };
+  }
+
+  /** What the highlight search reads of a job; undefined when the job is unknown. */
+  highlightSource(id: string): HighlightJob | undefined {
+    const job = this.jobs.find((j) => j.id === id);
+    return job ? { topic: job.topic, title: job.seo?.title || job.script?.title || "", sources: job.sources ?? "", createdAt: job.createdAt } : undefined;
   }
 
   // ---------------- reference videos and the AI-look check (rea-video) ----------------
