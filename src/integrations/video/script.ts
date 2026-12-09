@@ -18,6 +18,9 @@ export const SPOKEN_RULES = `- Write to be heard, not read: a listener cannot go
 ${ENDING_RULE}`;
 
 /** The voice is synthesised: it breathes only where the punctuation says, and runs a list together. */
+/** How numbers are written so the voice reads them right (the voice gets scores and formations rewritten by spokenScores). */
+export const NUMBER_RULE = `- Numbers read aloud: a score or a formation is written with digits and a hyphen ("thua 1-2", "sơ đồ 4-3-3") — never "2:1", never "Barcelona 2, Man City 1"; a range is written with the word "đến" ("từ 10 đến 15 người", "phút 45 đến 50"), never with a hyphen.`;
+export const NUMBER_RULE_VI = `Số đọc thành tiếng: tỉ số và sơ đồ viết bằng chữ số và gạch nối ("thua 1-2", "sơ đồ 4-3-3"), không viết "2:1" hay "Barcelona 2, Man City 1"; khoảng số viết bằng chữ "đến" ("từ 10 đến 15 người"), không dùng gạch nối.`;
 export const BREATH_RULE = `- Punctuate for a synthetic voice: a comma or full stop wherever a person would take a breath — no stretch of more than ~12 words without one. A synthetic voice runs a list together: keep a list of three or more things to short items with a comma after each, and give an item its own sentence when it is long or is the point. Do not chop everything into fragments either — a row of three-word sentences sounds as machine-made as one long one; mix short and longer sentences the way a person talks. Where two words next to each other could be heard as one phrase ("Xe tay ga phanh động cơ yếu hơn" sounds like "ga phanh"), add a comma or reword ("Xe tay ga thì phanh động cơ yếu hơn").`;
 const NO_PAUSE_WORDS = 14;
 const LIST_COMMAS = 3;
@@ -213,7 +216,7 @@ Rules:
 ${HOOK_RULE}
 ${SPOKEN_RULES}
 ${BREATH_RULE}
-${film ? ONE_BEAT_RULE : `${ONE_SUBJECT_RULE}${script.scenes.some((s) => s.kind) ? COMPARE_EXCEPTION : ""}`} (Splitting a scene for this is allowed.)
+${langOf(job) === "vi" ? `${NUMBER_RULE}\n` : ""}${film ? ONE_BEAT_RULE : `${ONE_SUBJECT_RULE}${script.scenes.some((s) => s.kind) ? COMPARE_EXCEPTION : ""}`} (Splitting a scene for this is allowed.)
 ${film ? `${DIRECTED_RULE}\n${FILM_TEXT_RULE}\n${BEAT_RULE}\n` : ""}
 Answer in two parts:
 NOTES: up to 6 Vietnamese bullet points — where viewers would leave and what you changed${reviewerNotes ? ", and one line per reviewer change saying it is done" : ""}.
@@ -435,7 +438,7 @@ ${langOf(job) === "en" ? `- Every spoken line, title, description, tags, thumbna
 ${series ? '- The first scene opens on the concrete question or conflict within 3 seconds — no greeting, no "xin chào các bạn".' : `${HOOK_RULE}\n${SPOKEN_RULES}`}
 - speaker: ${speakers}.${series ? "" : " Every claim must come from the research brief; say plainly when something is uncertain."}
 ${BREATH_RULE}
-${film ? `${ONE_BEAT_RULE}\n${DIRECTED_RULE}` : `${ONE_SUBJECT_RULE}${series ? "" : COMPARE_EXCEPTION}`}
+${langOf(job) === "vi" ? `${NUMBER_RULE}\n` : ""}${film ? `${ONE_BEAT_RULE}\n${DIRECTED_RULE}` : `${ONE_SUBJECT_RULE}${series ? "" : COMPARE_EXCEPTION}`}
 - Each scene: 1–4 lines and one picture. visual: ${visual}${kinds}
 ${film ? FILM_TEXT_RULE : `- onScreenText: a small one-line card at the top of the frame, at most 5 words (~28 characters) — a number with its unit or a short key phrase (e.g. "3 nguyên lý chính", "Chênh lệch 40%"), never a repeat of the whole line. Optional: "" on most scenes. A card on every scene looks like a template; give one only where seeing it written helps — a number, a term to remember, the main takeaway.`}
 - title: at most 70 characters, honest — it must not promise what the video does not deliver.
