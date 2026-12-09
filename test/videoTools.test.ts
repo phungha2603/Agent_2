@@ -1102,4 +1102,25 @@ export function closeServer() {}
     await svc.addHeadlineShots(job);
     expect(job.sourcePhotos.items.map((p: any) => p.file)).toEqual(["headline-1.png"]);
   });
+
+  it("rereads a Google News link in Chrome for a collab video too, without screenshots and without a warning first", async () => {
+    const calls: any[] = [];
+    const newsBrowser: NonNullable<VideoDeps["newsBrowser"]> = async (docs, opts) => {
+      calls.push({ errors: docs.map((d) => !!d.error), shotsDir: opts.shotsDir });
+      return [{ index: 0, finalUrl: "https://tuoitre.vn/bai-goc.htm", meta: { site: "Tuổi Trẻ", title: "Bài gốc" }, text: "y".repeat(300) }];
+    };
+    const fetchImpl = (async () => new Response(`<p>${"chữ ".repeat(100)}</p>`, { headers: { "content-type": "text/html" } })) as typeof fetch;
+    const gn = "https://news.google.com/rss/articles/CBMiabc?oc=5";
+    const say = (role: "claude" | "gemini"): Agent => ({ role, send: async () => ({ role, content: "AGREE: YES" }) });
+    const muse: any = { role: "muse", media: async () => [], send: async () => ({ role: "muse", content: "AGREE: YES" }) };
+    const svc = new VideoService(deps({ newsBrowser, fetch: fetchImpl, claude: say("claude"), gemini: say("gemini"), muse, collab: { claudeModel: "c", geminiModel: "g", rounds: 1, reviewRounds: 1 } }, await tmp()));
+    await svc.init();
+    const job: any = await svc.createExplainer({ topic: "Tin bóng đá", engine: "collab", sources: `- [google_news] Bài — ${gn}\n- https://example.com/bai` });
+    await until(() => job.sourcesBrowsed === true || job.stage === "error");
+    expect(calls).toEqual([{ errors: [true, false], shotsDir: undefined }]);
+    const log = job.progress.map((x: any) => x.text);
+    expect(log).toContain(`Link Google News ${gn}: mở bằng Chrome để tới bài gốc.`);
+    expect(log.some((t: string) => t.startsWith("⚠"))).toBe(false);
+    expect(job.sourceDocs[0]).toMatchObject({ url: "https://tuoitre.vn/bai-goc.htm", via: gn });
+  });
 });

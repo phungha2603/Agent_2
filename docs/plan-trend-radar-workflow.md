@@ -316,7 +316,7 @@ Chốt chặn thêm ở dashboard (`validateProjectDir`, `assertDirHoldsExisting
 | Mục | Kết quả |
 |---|---|
 | Nguồn | 26/26 ok (19 báo, 5 Google News, 1 Google Trends, 1 YouTube — 50 video từ `videos.list`) |
-| Thời gian cả lượt | khoảng 4 phút (26 nguồn thu xong sau khoảng 1,5 phút, phần còn lại là `cluster` và 3 lượt `agy`) |
+| Thời gian cả lượt | khoảng 4 phút (26 nguồn thu xong sau khoảng 1,5 phút; từ 2026-12-09 có 33 nguồn, phần còn lại là `cluster` và 3 lượt `agy`) |
 | Chủ đề | 988 chủ đề sau `cluster`; tab hiện 200 chủ đề điểm cao nhất |
 | Phân loại | 3/3 lô trả lời; mỗi lượt chỉ phân loại tối đa 120 chủ đề (`classify.maxBatchesPerRun` 3 × `maxTopicsPerBatch` 40), nên còn 875 chủ đề "chưa phân loại"; 107/200 chủ đề trên tab đã có nhãn |
 | Nhạy cảm | 5 chủ đề bị gắn `sensitive` trong số 113 đã phân loại |
