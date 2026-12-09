@@ -6,7 +6,7 @@ import type { Agent } from "../../types.js";
 import type { MuseAgent } from "../../agents/muse.js";
 import { MORE_MOTION, lockedOff, sanitizePrompt } from "./realism.js";
 import { autoShots, clipsOf, addCallout, normalizeShots, saidAt, speechBreaks, timeMarks } from "./shots.js";
-import { measureLufs, measureMix, type MusicProvider } from "./music.js";
+import { measureLufs, measureMix, shortTermLoudness, type MusicProvider } from "./music.js";
 import type { GeminiWebImages } from "./geminiWeb.js";
 import { CLIP_SEC, anglePicturePrompt, castIdOf, turnsFace, editPlan, imageRequests, motionRequests, museClipPrompt, museImagePrompt, researchDebate, reviewScript, reviewEdit, scriptDebate, type CastItem, type CollabCtx, type CollabState, type EditPlan, type EditScene } from "./collab.js";
 import { STILL_SCORE, STILL_SCORE_LOCKED, createClipTools, run, type ClipTools } from "./clipTools.js";
@@ -19,8 +19,9 @@ import { lumreelsContent, lumreelsDuration, narrationMatch, type LumreelsClient,
 import { spawn } from "node:child_process";
 import { parsePolish, polishPrompt, scriptLint, biblePrompt, mockWriter, outlinePrompt, parseBible, parseScript, researchPrompt, scriptPrompt, spokenWords } from "./script.js";
 import { estimates, FLOW, type Engine } from "./eta.js";
-import { buildChapters, chapterBriefs, keyPointsBlock, mergeSeo, mockSeo, parseSeo, planChapters, publishText, rightsChecks, seoChecks, seoPrompt, type SeoPart } from "./seo.js";
+import { buildChapters, chapterBriefs, keyPointsBlock, mergeSeo, mockSeo, parseSeo, photoCreditLines, planChapters, publishText, rightsChecks, seoChecks, seoPrompt, type SeoPart } from "./seo.js";
 import { applyFx, cleanFx, NO_FX, isPlain, type VoiceFx } from "./voiceFx.js";
+import { downloadSourcePhotos } from "./sourcePhotos.js";
 import { MAX_SOURCES, fetchSources, linksIn, parseAudience, parseHook } from "./brief.js";
 import type { TextCheck, TextVerdict } from "./textCheck.js";
 import type { Locate } from "./locate.js";
@@ -37,7 +38,7 @@ import type { StrongGemini } from "../../agents/antigravity.js";
 import { cutFlags, FIX_KINDS, fixedScenes, parseProposal, parseReview, proposePrompt, reviewPrompt, shotFrames, type AiFixState, type FixItem, type ShotReview } from "./aiFix.js";
 import { renderHyperframesScene } from "./hyperframes.js";
 import { loadPromptLibrary, type PromptLibrary } from "./promptLibrary.js";
-import { FILM_CHECK, FILM_REVIEW_ROUNDS, FRAME, STYLE_CHANGE, buildStyledFilm, checkIssues, cuesSrt, filmCues, isStyleChange, mixProblem, countingClaude, filmReviewPrompt, filmWatchPrompt, fixStyledFilm, listStyles, parseBlack, parseFilmCheck, parseFilmReview, parseFilmWatch, realitySection, reviewTimes, safeArg, styleDebate, type FilmBrief, type FilmCue, type FilmFrame, type FilmIssue, type FilmStyle, type FixMode, type StyledState } from "./styledFilm.js";
+import { FILM_CHECK, FILM_REVIEW_ROUNDS, FRAME, STYLE_CHANGE, buildStyledFilm, checkIssues, cuesSrt, filmCues, isStyleChange, mixProblem, stemProblems, STEM_RULES, countingClaude, filmReviewPrompt, filmWatchPrompt, fixStyledFilm, listStyles, parseBlack, parseFilmCheck, parseFilmReview, parseFilmWatch, realitySection, reviewTimes, safeArg, styleDebate, type FilmBrief, type FilmCue, type FilmFrame, type FilmIssue, type FilmStyle, type FixMode, type StyledState } from "./styledFilm.js";
 import { fileURLToPath } from "node:url";
 import { langOf, type Language } from "./types.js";
 import type { Callout, Character, ClipFlag, RenderInput, SceneAsset, Script, Series, VideoDuration, VideoFormat, VideoJob, VideoStage } from "./types.js";
@@ -222,6 +223,7 @@ const BEAT_PAUSE_SEC = 0.8;
 type FilmSpan = { scene: number; start: number; end: number; pauseBefore?: number; trigger?: { words: string; at: number } };
 /** The geometry check of a styled film's page, kept in the repo and copied into each film's project for its builder. */
 const FILM_CHECK_SRC = fileURLToPath(new URL("./filmCheck.mjs", import.meta.url));
+const COMMONS_PHOTO_SRC = fileURLToPath(new URL("./commonsPhoto.mjs", import.meta.url));
 const FILE_RE = /^[\w.-]+\.(png|jpg|jpeg|webp|wav|mp4)$/;
 
 const now = () => new Date().toISOString();
@@ -972,6 +974,8 @@ export class VideoService extends EventEmitter {
     language?: string;
     /** Styled films: approve the script by itself and run on to the final review. */
     autoApprove?: boolean | string;
+    /** Styled films: real photographs and logos from the sources and Wikimedia Commons. */
+    sourcePhotos?: boolean | string;
   }): Promise<VideoJob> {
     const topic = (input.topic ?? "").trim();
     if (topic.length < 4) throw new UserError("Nhập chủ đề cần giải thích.");
@@ -1031,6 +1035,7 @@ export class VideoService extends EventEmitter {
         language,
         engine: "styled",
         styled: { ...(style ? { slug: style.slug, name: style.name, by: "ceo" as const } : { slug: "", name: "", by: "ai" as const }), ...(input.autoApprove === true || String(input.autoApprove) === "true" ? { autoApprove: true } : {}) },
+        ...(input.sourcePhotos === true || String(input.sourcePhotos) === "true" ? { sourcePhotos: { on: true as const } } : {}),
         collab: { scenes: [], debate: [] },
         ...controls,
         sceneGraphics: undefined,
@@ -1560,6 +1565,13 @@ export class VideoService extends EventEmitter {
       for (const d of job.sourceDocs) this.log(job, d.text ? `Đã đọc ${d.url} (${d.text.length.toLocaleString("vi-VN")} ký tự).` : `⚠ Không đọc được ${d.url}: ${d.error}. AI sẽ chỉ dùng phần chữ bạn dán.`);
       if (signal.aborted) return;
     }
+    if (job.engine === "styled" && job.sourcePhotos?.on && !job.sourcePhotos.fetched && job.sourceDocs?.some((d) => d.photos?.length)) {
+      job.sourcePhotos.items = await downloadSourcePhotos(job.sourceDocs, path.join(this.jobDir(job.id), "film", "sources"), { fetchImpl: this.deps.fetch, signal, log: (t) => this.log(job, t) });
+      if (signal.aborted) return;
+      job.sourcePhotos.fetched = true;
+      await this.save();
+      this.log(job, `Đã lấy ${job.sourcePhotos.items.length} ảnh từ các trang nguồn (giữ cả logo).`);
+    }
     // An episode's outline needs no fact-check debate: Gemini writes it from the bible and the episodes before.
     if ((job.engine === "collab" && !series) || job.engine === "styled") {
       const res = await researchDebate(job, this.collabCtx(job, signal));
@@ -1987,7 +1999,7 @@ export class VideoService extends EventEmitter {
     const film = path.join(project, "film.mp4");
     // A change of style is a request to the writers: the script that followed it is what the film is built from.
     const requests = job.feedback.filter((f) => !isStyleChange(f));
-    const key = hash("film", style.slug, job.format, langOf(job), script.title, st.idea ?? "", at.toFixed(2), requests.join("\n"), JSON.stringify(script.scenes.map((sc) => [sc.lines.map((l) => l.text), sc.visual, sc.onScreenText ?? "", sc.triggerWord ?? ""])));
+    const key = hash("film", style.slug, job.format, langOf(job), job.sourcePhotos?.on ? "photos" : "", script.title, st.idea ?? "", at.toFixed(2), requests.join("\n"), JSON.stringify(script.scenes.map((sc) => [sc.lines.map((l) => l.text), sc.visual, sc.onScreenText ?? "", sc.triggerWord ?? ""])));
     const built = st.builtKey === key && (await exists(film));
     // The subtitles of a built film are the builder's: ours are only its starting point.
     if (!built) await writeFile(path.join(project, langOf(job) === "en" ? "subtitles_en.srt" : "subtitles_vi.srt"), cuesSrt(cues));
@@ -2016,7 +2028,9 @@ export class VideoService extends EventEmitter {
       check,
       library: this.library,
       model: this.deps.styledFilm!.model,
+      photos: job.sourcePhotos?.on ? { items: job.sourcePhotos.items ?? [], commons: true } : undefined,
     };
+    if (brief.photos) await copyFile(COMMONS_PHOTO_SRC, path.join(project, "commons-photo.mjs")).catch(() => {});
     if (!built) {
       const resumed = st.buildingKey === key;
       // What an earlier version of the film rendered is not this film: without these, an old cut would pass for the new build and an old poster for its thumbnail.
@@ -2135,6 +2149,32 @@ export class VideoService extends EventEmitter {
     }
     const mixBad = mixProblem(await measureMix(film, this.deps.ffmpeg).catch(() => undefined));
     if (mixBad) issues.push({ scene: 1, at: 0, problem: `Âm thanh cả phim lệch mục tiêu: ${mixBad}`, fix: "Hạ hoặc nâng bản mix, xử lý đỉnh âm, rồi mux lại bằng mux.sh", source: "check" });
+    issues.push(...(await this.measureStems(job, brief.project, sceneAt)));
+    return issues;
+  }
+
+  /** The layers the builder wrote to out/stems against the voice: notes for the builder when the pen, chalk or music sits too close to it. */
+  private async measureStems(job: JobWithSource, project: string, sceneAt: (t: number) => number): Promise<FilmIssue[]> {
+    const dir = path.join(project, "out", "stems");
+    const ff = this.deps.ffmpeg ?? "ffmpeg";
+    const hasVoice = await exists(path.join(dir, "voice.wav"));
+    const hasFoley = await exists(path.join(dir, "foley.wav"));
+    const level = (n: string) => shortTermLoudness(path.join(dir, `${n}.wav`), ff).catch(() => undefined);
+    if (!hasVoice || !hasFoley) {
+      return [{ scene: 1, at: 0, problem: `Thiếu ${[!hasVoice && "out/stems/voice.wav", !hasFoley && "out/stems/foley.wav"].filter(Boolean).join(", ")} nên máy không đo được tiếng động dưới giọng`, fix: "Ghi các lớp âm thanh ra out/stems như mục Sound craft, rồi mux lại", source: "check" }];
+    }
+    const [voice, foley, music] = await Promise.all([level("voice"), level("foley"), exists(path.join(dir, "music.wav")).then((ok) => (ok ? level("music") : undefined))]);
+    if (!voice || !foley) {
+      this.log(job, "⚠ Máy chưa đo được tiếng động dưới giọng (ffmpeg không đọc được stems).");
+      return [];
+    }
+    const issues: FilmIssue[] = [];
+    const f = stemProblems(voice, foley, STEM_RULES.foleyUnder, "Tiếng động chất liệu", STEM_RULES.foleyClosest);
+    const m = music ? stemProblems(voice, music, STEM_RULES.musicUnder, "Nhạc nền") : undefined;
+    const fix = "Hạ tiếng chất liệu/nhạc, cho nó nhỏ xuống dưới mỗi câu nói và khoét 2–4 kHz; ghi lại stems rồi mux lại";
+    if (f.problem) issues.push({ scene: sceneAt(f.closestAt), at: +f.closestAt.toFixed(1), problem: f.problem, fix, source: "check" });
+    if (m?.problem) issues.push({ scene: sceneAt(m.closestAt), at: +m.closestAt.toFixed(1), problem: m.problem, fix, source: "check" });
+    this.log(job, `Máy đo tiếng dưới giọng: tiếng động thấp hơn giọng ${Number.isFinite(f.median) ? f.median.toFixed(1) : "?"} LU (gần nhất ${Number.isFinite(f.closestGap) ? f.closestGap.toFixed(1) : "?"})${m ? `, nhạc ${Number.isFinite(m.median) ? m.median.toFixed(1) : "?"} LU` : ""}.`);
     return issues;
   }
 
@@ -2213,7 +2253,7 @@ export class VideoService extends EventEmitter {
           const scopedEarlier = earlier
             .map((r) => ({ issues: r.issues.filter((it) => groupScenes.has(it.scene)), answer: r.answer }))
             .filter((r) => r.issues.length > 0);
-          const prompt = filmReviewPrompt({ language: job.language, title: job.script!.title, style, format: job.format, idea: job.styled?.idea, frames: group, earlier: scopedEarlier });
+          const prompt = filmReviewPrompt({ language: job.language, photos: !!job.sourcePhotos?.on, title: job.script!.title, style, format: job.format, idea: job.styled?.idea, frames: group, earlier: scopedEarlier });
           const extra = { model, files: group.map((f) => f.file) };
           const res = await this.deps.strong!.ask(prompt, signal, undefined, extra);
           try {
@@ -2278,7 +2318,7 @@ export class VideoService extends EventEmitter {
       picture: job.script!.scenes[i].visual,
       trigger: sp.trigger,
     }));
-    const prompt = filmWatchPrompt({ language: job.language, title: job.script!.title, style, format: job.format, idea: job.styled?.idea, seconds, scenes, earlier });
+    const prompt = filmWatchPrompt({ language: job.language, photos: !!job.sourcePhotos?.on, title: job.script!.title, style, format: job.format, idea: job.styled?.idea, seconds, scenes, earlier });
     this.log(job, `Vòng ${earlier.length + 1}/${cap}: Gemini ${model} xem cả phim (${Math.round(seconds)} giây) trên gemini.google.com${earlier.length ? " sau khi Claude sửa" : ""}: chữ tiếng Việt, phụ đề, hình khớp lời, chuyển động và âm thanh…`);
     const text = await watch(prompt, [small], signal);
     let issues: FilmIssue[];
@@ -2900,7 +2940,8 @@ export class VideoService extends EventEmitter {
     }
     const video = path.join(this.jobDir(job.id), job.output!);
     const thumb = job.thumbnail ? path.join(this.jobDir(job.id), job.thumbnail) : undefined;
-    const meta = { script: publishText(job.script!, job.seo, job.musicCredit, langOf(job)), niche: job.niche, privacy: pending.privacy, publishAt: pending.publishAt, language: langOf(job) };
+    const photoLines = job.engine === "styled" ? photoCreditLines(await readFile(path.join(this.jobDir(job.id), "film", "CREDITS"), "utf8").catch(() => "")) : [];
+    const meta = { script: publishText(job.script!, job.seo, job.musicCredit, langOf(job), photoLines), niche: job.niche, privacy: pending.privacy, publishAt: pending.publishAt, language: langOf(job) };
     const errors: string[] = [];
     if (pending.youtube && !job.publish.youtube?.id) {
       if (signal.aborted || !this.jobs.includes(job)) return;

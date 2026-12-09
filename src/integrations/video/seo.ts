@@ -226,7 +226,18 @@ export function rightsChecks(
 ): { ok: boolean; text: string }[] {
   const checks: { ok: boolean; text: string }[] = [];
   if (job.engine === "lumreels") checks.push({ ok: true, text: "Hình: LumReels tự dựng bằng code (không dùng ảnh của người khác)." });
-  else if (job.engine === "styled") checks.push({ ok: true, text: "Hình: Claude dựng cả phim bằng code (không dùng ảnh của người khác)." });
+  else if (job.engine === "styled") {
+    const photos = photoCredits(ctx.filmCredits);
+    if (!photos.news.length && !photos.open.length) checks.push({ ok: true, text: "Hình: Claude dựng cả phim bằng code (không dùng ảnh của người khác)." });
+    else {
+      checks.push({ ok: true, text: "Hình: Claude dựng bằng code, có chèn ảnh thật từ nguồn tin hoặc Wikimedia Commons (xem mục Ảnh thật)." });
+      checks.push(
+        photos.news.length
+          ? { ok: false, text: `Ảnh thật: ${photos.news.length} ảnh của báo (bản quyền thuộc báo, dùng để trích dẫn tin tức, đã ghi nguồn trên hình)${photos.open.length ? `, ${photos.open.length} ảnh giấy phép mở` : ""}. YouTube vẫn có thể báo vi phạm bản quyền; xem film/CREDITS và cân nhắc trước khi đăng.` }
+          : { ok: true, text: `Ảnh thật: ${photos.open.length} ảnh giấy phép mở từ Wikimedia Commons, đã ghi công trong mô tả.` },
+      );
+    }
+  }
   else checks.push({ ok: true, text: "Hình: Gemini (gói Google AI, có watermark SynthID) hoặc Muse vẽ mới theo yêu cầu, không chữ, không logo." });
   const cloned = ctx.voicesUsed.filter((v) => ctx.clonedVoices.includes(v));
   checks.push(
@@ -256,12 +267,32 @@ type MusicCredit = NonNullable<Parameters<typeof rightsChecks>[1]["music"]>;
 /** A licence that asks for more than CC0 or OFL does: attribution (CC BY), and with -NC no commercial use at all. */
 const NEEDS_CREDIT = /\bCC[ -]BY\b|Creative Commons Attribution|\bGPL\b/i;
 
+/** Photographs of a styled film that need a credit in the description or are free to use as they are. */
+const OPEN_PHOTO = /\bCC0\b|public domain|\bCC[ -]BY(-SA)?\b/i;
+
+/**
+ * The `photo:` lines of a film's CREDITS (`photo: sources/<file> | <site or author> | <licence> | <page url>`),
+ * split into photographs under an open licence (a credit is owed) and those of a news site (quoted, © the site).
+ */
+export function photoCredits(credits: string | undefined): { news: string[]; open: string[] } {
+  const lines = (credits ?? "").split("\n").map((l) => l.trim()).filter((l) => /^photo:/i.test(l));
+  return { news: lines.filter((l) => !OPEN_PHOTO.test(l)), open: lines.filter((l) => OPEN_PHOTO.test(l)) };
+}
+
+/** One line per photograph for a description: who, under which licence, where. */
+export function photoCreditLines(credits: string | undefined): string[] {
+  const { news, open } = photoCredits(credits);
+  return [...open, ...news].map((l) => l.replace(/^photo:\s*/i, "").split("|").slice(1).map((x) => x.trim()).filter(Boolean).join(" — ")).filter(Boolean);
+}
+
+const photoBlock = (lines: string[] | undefined, lang: Language) => (lines?.length ? `${lang === "en" ? "Photo credits" : "Nguồn ảnh"}:\n${[...new Set(lines)].slice(0, 20).map((l) => `• ${l}`).join("\n")}` : "");
+
 /**
  * A styled film's score is played from sample libraries and set in fonts its builder fetched: what
  * its CREDITS file lists decides whether it can be published as is.
  */
 function filmCreditsCheck(credits: string | undefined): { ok: boolean; text: string } {
-  const lines = (credits ?? "").split("\n").map((l) => l.trim()).filter(Boolean);
+  const lines = (credits ?? "").split("\n").map((l) => l.trim()).filter((l) => l && !/^photo:/i.test(l));
   if (!lines.length) return { ok: false, text: "Âm nhạc và font (Lemo-Opuscar): phim không có file film/CREDITS nên chưa rõ nguồn bộ mẫu nhạc cụ và font. Kiểm tra trước khi đăng." };
   const asking = lines.filter((l) => NEEDS_CREDIT.test(l));
   if (asking.length) return { ok: false, text: `Âm nhạc và font (Lemo-Opuscar): có nguồn đòi ghi công hoặc hạn chế dùng — ${asking.slice(0, 3).map((l) => l.replace(/^[-·*]\s*/, "").slice(0, 140)).join(" | ")}. Ghi nguồn trong mô tả; nguồn có "NC" thì không dùng cho video kiếm tiền. Chi tiết ở film/CREDITS.` };
@@ -293,8 +324,8 @@ export const musicCreditLine = (m?: MusicCredit, lang: Language = "vi") =>
 export const keyPointsBlock = (points: string[] = [], lang: Language = "vi") => (points.length ? `${lang === "en" ? "Key points" : "Ý chính"}:\n${points.map((p) => `• ${p}`).join("\n")}` : "");
 
 /** Title, description and keywords to upload: the SEO pack when there is one, else the script's own. */
-export function publishText(script: Script, seo?: SeoPack, music?: MusicCredit, lang: Language = "vi"): Script {
-  const credit = musicCreditLine(music, lang);
+export function publishText(script: Script, seo?: SeoPack, music?: MusicCredit, lang: Language = "vi", photos?: string[]): Script {
+  const credit = [photoBlock(photos, lang), musicCreditLine(music, lang)].filter(Boolean).join("\n\n");
   if (!seo) {
     const base = cleanYt(script.description);
     const full = credit ? `${base}\n\n${credit}` : base;

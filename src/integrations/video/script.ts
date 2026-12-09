@@ -1,6 +1,6 @@
 import { briefControls } from "./brief.js";
 import { langOf, type Language } from "./types.js";
-import type { Callout, Character, Scene, SceneBeat, SceneKind, Script, Series, ShotType, VideoDuration, VideoFormat, VideoJob } from "./types.js";
+import type { Callout, Character, Scene, SceneBeat, SceneKind, Script, Series, ShotType, SourcePhoto, VideoDuration, VideoFormat, VideoJob } from "./types.js";
 
 export const HOOK_WORDS = 14;
 
@@ -41,6 +41,30 @@ export const styledOf = (job: object): { name: string; idea?: string } | undefin
   const j = job as { engine?: string; styled?: { name?: string; idea?: string } };
   return j.engine === "styled" && j.styled?.name ? { name: j.styled.name, idea: j.styled.idea } : undefined;
 };
+/** The pictures a styled film may use: those downloaded from the owner's sources when the video was ordered with real photographs, otherwise undefined. */
+export const photosOf = (job: object): SourcePhoto[] | undefined => {
+  const j = job as { engine?: string; sourcePhotos?: { on?: boolean; items?: SourcePhoto[] } };
+  return j.engine === "styled" && j.sourcePhotos?.on ? (j.sourcePhotos.items ?? []) : undefined;
+};
+
+const photoLine = (p: SourcePhoto) => `- ${p.file} · ${p.site}${p.author ? ` (${p.author})` : ""} · ${(p.caption || p.alt || p.kind).replace(/\s+/g, " ").slice(0, 100)}`;
+
+/**
+ * What a film that may show real photographs says about them, for the writers and reviewers of the script:
+ * a scene about the thing in a picture may use it, always credited, never invented.
+ */
+export function filmPhotoRule(items: SourcePhoto[], lang: "en" | "vi" = "en"): string {
+  const list = items.slice(0, 24).map(photoLine).join("\n");
+  return lang === "vi"
+    ? `Phim này được dùng ảnh thật: ảnh và logo lấy từ các trang nguồn (và ảnh giấy phép mở của Wikimedia Commons). Một cảnh nói đúng về sự vật, sự kiện, người hay đội có trong ảnh thì được dùng ảnh đó: "visual" ghi "photo: <tên file>" và việc ảnh làm trong cảnh; ảnh chung chung thì ghi photo: commons "<từ khoá tiếng Anh>". Mỗi cảnh nhiều nhất một ảnh, cả phim nhiều nhất sáu ảnh, ảnh luôn có dòng ghi nguồn trên hình. Không bịa ảnh không có trong danh sách. Ảnh có trong phim: ${items.length ? `\n${list}` : "(chưa có ảnh nào từ nguồn, chỉ còn Wikimedia Commons)"}\n`
+    : `This film may show real photographs: pictures and logos taken from the owner's source pages (and openly licensed ones from Wikimedia Commons). A scene that is about the very thing, event, person or team in a picture may use it: its "visual" says "photo: <file name>" and what the picture does in the scene; a general picture says photo: commons "<english search words>". At most one photograph per scene and six in the whole film, each with a credit line on screen. Never invent a photograph that is not in the list. Photographs available:${items.length ? `\n${list}` : " none from the sources, only Wikimedia Commons"}\n`;
+}
+
+/** The "film" section of a script prompt: what it is drawn in, its style and agreed direction, and its photographs when it has any. */
+export function filmSection(film: { name: string; idea?: string }, photos?: SourcePhoto[]): string {
+  return `--- The film (${photos ? "drawn in code, with real photographs from the sources where a scene is about them" : "drawn entirely in code, no photographs"}) ---\nStyle: ${film.name}\n${film.idea ? `Visual direction agreed for it: ${film.idea}\n` : ""}${photos ? filmPhotoRule(photos) : ""}`;
+}
+
 export const ONE_SUBJECT_VI = `mỗi cảnh chỉ nói về một vật cụ thể (một loại xe, một bộ phận, một nơi) và "visual" vẽ đúng vật đó — lời chuyển sang vật khác (từ xe tay ga sang ô tô số tự động) thì phải tách thành cảnh mới có hình riêng`;
 export const COMPARE_EXCEPTION_VI = `; riêng cảnh loại "compare" hoặc "process" được nói về hai vật, vì hình của nó là sơ đồ hoặc một khung có cả hai`;
 
@@ -174,7 +198,7 @@ export function polishPrompt(job: VideoJob, script: Script, brief: string, issue
   return withSetting(job, withLanguage(job, `SCRIPT POLISH: You are the retention editor of a Vietnamese explainer channel. Read the script below as a viewer scrolling Shorts, Reels or YouTube: at every moment they decide whether to stay.
 Topic: ${job.topic}
 Format: ${lengthOf(job)}
-${briefControls(job, "script")}${film ? `--- The film (drawn entirely in code, no photographs) ---\nStyle: ${film.name}\n${film.idea ? `Visual direction agreed for it: ${film.idea}\n` : ""}` : ""}${job.feedback.length ? `--- Owner's requests (they must stay done) ---\n${job.feedback.map((f) => `- ${f}`).join("\n")}\n` : ""}--- Research brief (the only source of facts) ---
+${briefControls(job, "script")}${film ? filmSection(film, photosOf(job)) : ""}${job.feedback.length ? `--- Owner's requests (they must stay done) ---\n${job.feedback.map((f) => `- ${f}`).join("\n")}\n` : ""}--- Research brief (the only source of facts) ---
 ${brief}
 --- Script (JSON) ---
 ${JSON.stringify(script)}
@@ -371,7 +395,7 @@ export function scriptPrompt(opts: {
   const visual = series
     ? `an English image prompt for this scene's single frame: setting, which characters (by name), their pose and expression, camera angle, lighting. Do not describe the characters' looks or the art style — those are added automatically.`
     : film
-      ? `an English note (20–40 words) of what this scene's animation draws in the "${film.name}" style: what appears, how it arrives or moves, and any word or number drawn as part of the picture (quoted, in Vietnamese). The film is drawn in code — the shapes, lines, figures and diagrams of that style — so name only what such a style can draw, in line with the agreed visual direction; never a photograph or filmed footage.`
+      ? `an English note (20–40 words) of what this scene's animation draws in the "${film.name}" style: what appears, how it arrives or moves, and any word or number drawn as part of the picture (quoted, in Vietnamese). The film is drawn in code — the shapes, lines, figures and diagrams of that style — so name only what such a style can draw, in line with the agreed visual direction; never filmed footage${photosOf(job) ? ", and a photograph only as the film's photograph rule says" : " or a photograph"}.`
       : `an English note (20–40 words) of what this scene's single picture shows: the subject and what it is doing, where, and the hour when the narration implies one. Only the content, something one real photograph can hold, with no readable text in it — the photographic look is the art director's job later.`;
   // Explainers label each scene by what its picture does: compare/process scenes can become HyperFrames diagrams.
   // A collab explainer made with clipScenes = "motion" also says how each scene is made and what ties its picture to the voice.
@@ -404,7 +428,7 @@ ${BEAT_RULE}`
   const prompt = withLanguage(job, `VIDEO SCRIPT: Write the final script of one ${series ? `episode (episode ${job.episode}) of an original series` : "explainer video"} for a Vietnamese channel on YouTube and Facebook.
 ${series ? `--- Series bible ---\n${bibleText(series)}\n` : ""}--- ${series ? "Episode outline" : "Research brief"} ---
 ${brief}
-${job.notes ? `--- Notes from the owner ---\n${job.notes}\n` : ""}${series ? "" : briefControls(job, "script")}${film ? `--- The film (drawn entirely in code, no photographs) ---\nStyle: ${film.name}\n${film.idea ? `Visual direction agreed for it: ${film.idea}\n` : ""}` : ""}${revision}${opts.extra ? `\n${opts.extra}\n` : ""}
+${job.notes ? `--- Notes from the owner ---\n${job.notes}\n` : ""}${series ? "" : briefControls(job, "script")}${film ? filmSection(film, photosOf(job)) : ""}${revision}${opts.extra ? `\n${opts.extra}\n` : ""}
 Rules:
 - Length: ${lengthOf(job)}.
 ${langOf(job) === "en" ? `- Every spoken line, title, description, tags, thumbnailText and onScreenText in natural spoken English.${series ? ' "summary" is in Vietnamese.' : ""}` : `- Every spoken line, title, description, tags, thumbnailText, onScreenText and summary in natural spoken Vietnamese. Only "visual" is in English.`}
