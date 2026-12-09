@@ -356,3 +356,5 @@ Xong 2026-12-09 (CEO bảo làm hết, kèm quyết định: K2 CEO tự bấm "
 | G5 | [x] | kiểm ở 390×844 trên bản thử cổng 4100: không tràn ngang, không chữ dưới 12px; chân màn duyệt từ khoảng 330 px xuống 165 px (nút xếp hai cột) |
 | K3 | [x] | `styledRun.ts` (432 dòng): `produceStyled`, `measureStyledFilm`, `measureStems`, `reviewStyledFilm`, `watchStyledFilm`; `service.ts` giảm còn 3.630 dòng. `chooseStyle`/`setFilmStyle` ở lại `service.ts` (ngắn, cần `enqueue`) |
 | K4 | [x] | đo 872 lượt công cụ của 8 phim: việc lặp lại ~21% (≥ 15%) nên làm khung dựng sẵn: `SCENES.md` + `mixkit.py` (xem `docs/auto-video.md`). Chưa đo hiệu quả trên phim thật: dựng một phim rồi so số lượt (`npm run video:film-metrics`) với số nền 60–120 lượt |
+
+Việc 13 (CEO bấm "Dọn", khởi động lại dashboard, dựng phim thử đo K4): CEO xác nhận xong 2026-12-09.
