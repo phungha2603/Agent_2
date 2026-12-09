@@ -150,6 +150,13 @@ describe("sanitizeTopics", () => {
     expect(sanitizeTopics({ topics: [] })).toEqual([]);
   });
 
+  it("keeps the newspaper name of a Google News item and adds none to the others", () => {
+    const gn = "https://news.google.com/rss/articles/CBMi?oc=5";
+    const [t] = sanitizeTopics([topic("p", { items: [{ source: "google_news", url: gn, title: "Bài", publishedAt: null, publisher: " Báo Tuổi Trẻ " }, { source: "vnexpress", url: "https://vnexpress.net/a.html", title: "Tin", publisher: 5 }] })]);
+    expect(t.items[0]).toEqual({ source: "google_news", url: gn, title: "Bài", publishedAt: null, publisher: "Báo Tuổi Trẻ" });
+    expect(t.items[1]).not.toHaveProperty("publisher");
+  });
+
   it("keeps a well-formed scoreParts and drops a malformed one", () => {
     const parts = { recency: 34.4349, breadth: 25, velocity: 15, audience: 25, penalty: 0.7 };
     const [good, bad, none] = sanitizeTopics([topic("g", { scoreParts: parts, score: 3 }), topic("b", { scoreParts: { ...parts, penalty: "x" }, score: 2 }), topic("n", { score: 1 })]);

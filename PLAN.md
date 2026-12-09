@@ -2,7 +2,7 @@
 
 > Danh sách **ngắn** các việc đã được nhắc tới nhưng chưa làm hoặc đang chờ mày chốt. AI đọc file này đầu phiên để biết đang cần làm gì, nên giữ file dưới ~40 dòng.
 > Chi tiết từng hạng mục nằm ở file riêng (cột "Chi tiết"). Không ghi diễn biến phiên làm việc ở đây (nó thuộc về commit message).
-> Cập nhật lần cuối: 2026-12-09 (việc 18 xong: link Google News trong Auto Video, thêm 7 nguồn thể thao cho Xu hướng; việc 19 mới: 3 Goal cho Công ty AI; việc 17: mã xong, chờ mày dựng phim thử; việc 16 chờ mày thử; còn Trend Radar bước C3, FbPredict T3 và deploy VPS)
+> Cập nhật lần cuối: 2026-12-09 (việc 18 xong: link Google News trong Auto Video, tên báo thay "google_news", thêm 7 nguồn thể thao cho Xu hướng; việc 19 mới: 3 Goal cho Công ty AI; việc 17: mã xong, chờ mày dựng phim thử; việc 16 chờ mày thử; còn Trend Radar bước C3, FbPredict T3 và deploy VPS)
 
 ## Đang chờ
 
@@ -19,7 +19,7 @@ Trạng thái: `Chờ chốt` (cần mày quyết định) · `Chờ yêu cầu`
 
 ## Đã xong gần đây
 
-- Link Google News trong Auto Video + nguồn thể thao cho Xu hướng (2026-12-09; việc 18; 816 test qua): link `news.google.com/rss/articles/…` không tải bằng `fetch` nữa mà mở thẳng bằng Chrome, nhật ký chỉ ghi ⚠ khi Chrome cũng hỏng; mọi kiểu dựng (cả `collab`) đều đọc lại link lỗi bằng Chrome. Trend Radar thêm 7 RSS thể thao/bóng đá (Bongda.com.vn, Thể Thao 247, mục thể thao của VnExpress, Tuổi Trẻ, Thanh Niên, Dân trí, VietnamNet; 33 nguồn). Còn để sau: giữ tên báo thay cho "google_news" (`cluster.py` của Trend Radar). Chi tiết: [docs/auto-video.md](docs/auto-video.md), [docs/plan-trend-radar.md](docs/plan-trend-radar.md).
+- Link Google News trong Auto Video + nguồn thể thao cho Xu hướng (2026-12-09; việc 18; 816 test qua): link `news.google.com/rss/articles/…` không tải bằng `fetch` nữa mà mở thẳng bằng Chrome, nhật ký chỉ ghi ⚠ khi Chrome cũng hỏng; mọi kiểu dựng (cả `collab`) đều đọc lại link lỗi bằng Chrome. Trend Radar thêm 7 RSS thể thao/bóng đá (Bongda.com.vn, Thể Thao 247, mục thể thao của VnExpress, Tuổi Trẻ, Thanh Niên, Dân trí, VietnamNet; 33 nguồn). Tab Xu hướng và nguồn gửi sang Auto Video ghi tên báo (`publisher`) thay cho "google_news"; số nguồn vẫn đếm theo feed. Chi tiết: [docs/auto-video.md](docs/auto-video.md), [docs/plan-trend-radar.md](docs/plan-trend-radar.md).
 - `agy` bị Google chặn tài khoản (2026-12-09): lỗi riêng `AntigravityBlocked` dừng mọi lượt `agy`, không chạy Gemini nhẹ thay, Telegram báo cách xử lý kèm link đầy đủ; gỡ chặn khi bấm Chạy lại. Chi tiết: [docs/operations.md](docs/operations.md).
 - Auto Video, đọc tỉ số và link chia sẻ (2026-12-09; việc 14, 15; 714 test qua): `spokenScores` đổi "1-2" thành "một hai", "4-3-3" thành "bốn ba ba", khoảng số có đơn vị thành "đến" (phụ đề giữ chữ gốc, chỉ tiếng Việt, luật `NUMBER_RULE` ở 4 prompt); link `…/v/<mã>` qua cổng riêng `VIDEO_SHARE_PORT` (`share.ts`), cách bật Funnel ở [docs/operations.md](docs/operations.md). Chi tiết: [docs/plan-video-score-reading.md](docs/plan-video-score-reading.md), [docs/plan-video-share-link.md](docs/plan-video-share-link.md).
 - Auto Video sau việc 12 (2026-12-09; việc 13): CEO xác nhận đã bấm "Dọn", khởi động lại dashboard và dựng phim thử khung dựng sẵn. Chi tiết: [docs/plan-video-upgrade.md](docs/plan-video-upgrade.md).

@@ -73,7 +73,7 @@ function togglePin(id) {
   else {
     const t = state.data?.topics.find((x) => x.id === id);
     if (!t) return;
-    all[id] = { id, title: t.title, summary: t.summary, angles: t.angles, items: t.items.slice(0, 3).map((i) => ({ url: i.url, title: i.title, source: i.source })), pinnedAt: Date.now() };
+    all[id] = { id, title: t.title, summary: t.summary, angles: t.angles, items: t.items.slice(0, 3).map((i) => ({ url: i.url, title: i.title, source: srcName(i) })), pinnedAt: Date.now() };
     const keep = Object.values(all).sort((a, b) => b.pinnedAt - a.pinnedAt).slice(0, MAX_PINS);
     for (const k of Object.keys(all)) if (!keep.some((p) => p.id === k)) delete all[k];
   }
@@ -363,7 +363,7 @@ function topicCard(t, pinnedIds) {
       <details class="tr-items" data-id="${esc(t.id)}"${state.openTopics.has(t.id) ? " open" : ""}><summary>${sum}</summary>
         <div class="tr-items-body">
           ${parts}${reason}${kws}
-          <ul class="tr-links">${t.items.map((i) => `<li><a href="${esc(i.url)}" target="_blank" rel="noopener noreferrer">${esc(i.title)}</a> <span class="muted small">${esc(i.source)}${i.publishedAt ? ` · ${esc(when(i.publishedAt))}` : ""}</span></li>`).join("")}</ul>
+          <ul class="tr-links">${t.items.map((i) => `<li><a href="${esc(i.url)}" target="_blank" rel="noopener noreferrer">${esc(i.title)}</a> <span class="muted small">${esc(srcName(i))}${i.publishedAt ? ` · ${esc(when(i.publishedAt))}` : ""}</span></li>`).join("")}</ul>
         </div>
       </details>
     </div>
@@ -460,8 +460,12 @@ function ideaText(t) {
   return [`Chủ đề: ${t.title}`, t.summary && `Tóm tắt: ${t.summary}`, t.angles.length && `Góc khai thác:\n${t.angles.map((a) => `- ${a}`).join("\n")}`, links && `Nguồn: ${links}`].filter(Boolean).join("\n");
 }
 /** The topic's own news as the "tài liệu tham khảo" of an Auto Video, so the script can cite them. */
+/** The newspaper's name when the tool knows it (Google News items), else the feed's source. */
+function srcName(i) {
+  return i.publisher || i.source;
+}
 function videoSources(t) {
-  const lines = t.items.slice(0, 12).map((i) => `- [${i.source}] ${i.title} — ${i.url}`);
+  const lines = t.items.slice(0, 12).map((i) => `- [${srcName(i)}] ${i.title} — ${i.url}`);
   return [`Chủ đề đang nóng: ${t.title}`, t.summary && `Tóm tắt: ${t.summary}`, t.angles.length && `Góc khai thác:\n${t.angles.map((x) => `- ${x}`).join("\n")}`, `Tin gốc (khi dùng thông tin từ tin nào thì nêu nguồn của tin đó):\n${lines.join("\n")}`].filter(Boolean).join("\n\n").slice(0, 8000);
 }
 async function copyText(text, done) {
