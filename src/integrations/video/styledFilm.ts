@@ -4,9 +4,9 @@ import type { Agent, TokenUsage } from "../../types.js";
 import { AUDIENCE, referenceBlock } from "./brief.js";
 import type { CollabCtx, CollabWho } from "./collab.js";
 import type { PromptLibrary } from "./promptLibrary.js";
-import { extractJson, lengthOf, withLanguage, withSetting } from "./script.js";
+import { extractJson, lengthOf, photosOf, withLanguage, withSetting } from "./script.js";
 import { claudeWorkSandboxProfile } from "./sandbox.js";
-import { langOf, type Audience, type Language, type Script, type VideoFormat, type VideoJob } from "./types.js";
+import { langOf, type Audience, type Language, type Script, type SourcePhoto, type VideoFormat, type VideoJob } from "./types.js";
 
 /**
  * Films in one of the code-made styles of Lemo-Opuscar
@@ -249,7 +249,7 @@ function shortCatalog(styles: FilmStyle[], full: string[]): string {
 const IDEA_FIELD = `the visual direction in Vietnamese, 4–7 sentences: the world everything is drawn in; how the 3–6 things of the brief's section 6 look in this style; the one recurring element that carries the viewer from scene to scene; how numbers and key terms are shown; the opening image`;
 
 const head = (job: VideoJob, brief: string, role: string) =>
-  `You are ${role} of a Vietnamese explainer channel. The film is drawn entirely in code (canvas / WebGL animation rendered frame by frame — no photographs, no generated pictures) in ONE style of the Lemo-Opuscar library, over a narration recorded from a script that will be written after this choice.
+  `You are ${role} of a Vietnamese explainer channel. The film is drawn in code (canvas / WebGL animation rendered frame by frame${photosOf(job) ? ", with a few real photographs or logos from the news sources placed in the style's world" : " — no photographs"}; never a generated picture) in ONE style of the Lemo-Opuscar library, over a narration recorded from a script that will be written after this choice.
 Topic: ${job.topic}
 Format: ${lengthOf(job)}
 ${job.audience ? `Audience: ${AUDIENCE[job.audience].rule}\n` : ""}${job.notes ? `Notes from the channel owner: ${job.notes}\n` : ""}--- Research brief ---
@@ -520,6 +520,8 @@ export type FilmBrief = {
   /** Whether the geometry check (FILM_CHECK) lies in the project folder. */
   check?: boolean;
   library?: PromptLibrary;
+  /** Real photographs the film may show: the ones downloaded from the sources (film/sources/photos.json) and Wikimedia Commons through commons-photo.mjs. */
+  photos?: { items: SourcePhoto[]; commons: boolean };
 };
 
 /**
@@ -539,6 +541,39 @@ const THREE_NOTES = `- 3D notes (three.js r170, the version in the library's nod
 /** Where a finished film's mix must land: the target is −14 LUFS, and a true peak above this clips on some players. */
 export const MIX_TARGET = { lufs: -14, tolerance: 2.5, maxTruePeak: -1 };
 
+/**
+ * How far under the voice the other layers sit, in short-term loudness (LU, 3 s windows) while the voice speaks.
+ * Measured on a film whose pen foley passed the old "−14 dB RMS" rule and still drowned the voice: median 11 LU under,
+ * 4 LU at its nearest, sounding all through the speech, in the same 1–5 kHz band as the consonants.
+ */
+export const STEM_RULES = { musicUnder: [14, 18], foleyUnder: [20, 24], foleyClosest: 12, tolerance: 2 } as const;
+
+/**
+ * One layer against the voice, over the windows where the voice speaks (within 15 LU of its own average):
+ * the median and the worst gap in LU (positive = how far under, so smaller is closer), and a problem when it sits too close.
+ */
+export function stemProblems(
+  voice: { integrated: number; s: number[] },
+  other: { s: number[] },
+  under: readonly [number, number],
+  what: string,
+  closest?: number,
+): { median: number; closestGap: number; closestAt: number; problem?: string } {
+  const gaps: { gap: number; at: number }[] = [];
+  const n = Math.min(voice.s.length, other.s.length);
+  for (let i = 0; i < n; i++) {
+    if (voice.s[i] > -70 && voice.s[i] >= voice.integrated - 15) gaps.push({ gap: voice.s[i] - other.s[i], at: i / 10 });
+  }
+  if (!gaps.length) return { median: Infinity, closestGap: Infinity, closestAt: 0 };
+  const sorted = gaps.map((g) => g.gap).sort((a, b) => a - b);
+  const median = sorted[Math.floor(sorted.length / 2)];
+  const near = gaps.reduce((a, b) => (b.gap < a.gap ? b : a));
+  const bits: string[] = [];
+  if (median < under[0] - STEM_RULES.tolerance) bits.push(`${what} chỉ thấp hơn giọng ${median.toFixed(1)} LU (trung vị khi giọng đang nói; mục tiêu ${under[0]}–${under[1]})`);
+  if (closest !== undefined && near.gap < closest) bits.push(`lúc gần giọng nhất chỉ thấp hơn ${near.gap.toFixed(1)} LU ở giây ${near.at.toFixed(1)} (không được gần hơn ${closest})`);
+  return { median, closestGap: near.gap, closestAt: near.at, ...(bits.length ? { problem: bits.join("; ") } : {}) };
+}
+
 /** What is wrong with a finished film's measured mix, or undefined when it is within the target. */
 export function mixProblem(m: { lufs: number; truePeak: number } | undefined): string | undefined {
   if (!m) return undefined;
@@ -557,9 +592,10 @@ export function mixProblem(m: { lufs: number; truePeak: number } | undefined): s
  */
 const soundCraft = (mood?: string) => `- Sound craft (the voice is the foreground; everything else serves it):
   · Score: in the instruments of STYLE.md's sound palette, never a generic piano and strings; instrumental, no lyrics, no drop or crescendo that competes with the voice. ${mood ? `The mood asked for: "${mood.slice(0, 200)}" — keep the style's instruments. ` : ""}Let it open a little before the voice and tail off at the end.
-  · Levels while the voice speaks (RMS against the voice): the music bed 14–18 dB under it. This replaces the 10 dB of TECHNIQUE.md and STYLE.md: an explainer speaks almost throughout. The style's material foley 12–16 dB under; accents 8–12 dB under.
-  · Ducking: ease the music down about 0.3 s before the first word and back up over about 0.6 s after the last; cut 2–4 kHz on the music so the voice has room.
-  · Two kinds of effects. Material foley is the style itself (pencil on paper, chalk, bricks, water, wind — the sounds STYLE.md ties to what is drawn, driven from window.EV): keep it as STYLE.md describes, running under the voice. Accents (a whoosh, a pop, a tick as a number lands) mark what carries information — a trigger, a key number, a change of scene: at most 0.5 s long, 10–20 ms ahead of the picture, and not on every small move.
+  · Levels while the voice speaks are short-term loudness (EBU R128, 3 s windows, K-weighted — e.g. \`ffmpeg -i stem.wav -af ebur128 -f null -\`), not RMS: the music bed ${STEM_RULES.musicUnder[0]}–${STEM_RULES.musicUnder[1]} LU under the voice (this replaces the 10 dB of TECHNIQUE.md and STYLE.md: an explainer speaks almost throughout); the style's material foley ${STEM_RULES.foleyUnder[0]}–${STEM_RULES.foleyUnder[1]} LU under, and in no 3-second window closer than ${STEM_RULES.foleyClosest} LU; accents 8–12 dB under by their own RMS. Why: the hiss of a pen or chalk sits in the 1–5 kHz band of the consonants and, on a phone speaker that drops the voice's low end, sounds far louder than its RMS says.
+  · Ducking: ease the music down about 0.3 s before the first word and back up over about 0.6 s after the last; cut 2–4 kHz on the music so the voice has room. Do the same to the material foley: duck it 4–6 dB under each phrase with the same ramps, back up in the gaps, and cut about 6 dB between 2 and 4 kHz.
+  · Two kinds of effects. Material foley is the style itself (pencil on paper, chalk, bricks, water, wind — the sounds STYLE.md ties to what is drawn, driven from window.EV): keep its character as STYLE.md describes, but it lives in the gaps — under a phrase it is a texture, not a voice of its own; thin it out (fewer events) where it runs under speech for long stretches. Accents (a whoosh, a pop, a tick as a number lands) mark what carries information — a trigger, a key number, a change of scene: at most 0.5 s long, 10–20 ms ahead of the picture, and not on every small move.
+  · Stems: besides the mix, your mixing script writes \`out/stems/voice.wav\`, \`music.wav\`, \`foley.wav\` (material foley and ambience) and \`accents.wav\`, same sample rate and length as the mix, after every gain, duck and EQ and before the limiter. The pipeline measures them against the levels above; a missing stem is reported as a fault. Measure foley.wav against voice.wav yourself before muxing.
   · Silence: let music and foley fall to near-silence over each "pauseBefore" of narration.json, or, without one, in one or two short dips before the turn of the story. The narration itself is never cut.
   · Master: the film leaves through \`sh core/render/mux.sh\`, which normalises to −14 LUFS in two passes, limits the true peak and prints what it measured. Read those numbers: outside −14 ±${MIX_TARGET.tolerance} LUFS or above ${MIX_TARGET.maxTruePeak.toFixed(1)} dBTP means the mix itself is too hot or clipping — fix the mix and mux again. No loudness pass of your own.
 `;
@@ -573,6 +609,21 @@ function safeZoneLine(format: VideoFormat): string {
   return format === "short"
     ? `- Safe zone (every label and number, the subtitle box and the point each scene is about stay inside it): the apps that play a vertical film lay their own title, caption and buttons over its edges. Keep at least ${z.left} px from the left and right edges, ${z.top} px from the top, ${z.bottom} px from the bottom, and ${z.lowerRight!.right} px from the right edge below ${Math.round(z.lowerRight!.from * 100)} % of the height. The subtitle box sits between ${band}; the main drawing ends above ${Math.round(z.drawing * 100)} %, so the two never meet.`
     : `- Safe zone (every label and number, the subtitle box and the point each scene is about stay inside it): at least 5 % of the frame from every edge (${z.left} px left and right, ${z.top} px top and bottom). The subtitle box sits between ${band}; the main drawing ends above ${Math.round(z.drawing * 100)} %, so the two never meet.`;
+}
+
+/** Said to a reviewer of a film that may show real photographs, so that a photograph is not reported as a fault in itself. */
+const PHOTO_REVIEW = "in code, with real photographs from news sources or Wikimedia Commons placed in it on purpose (a photograph is not a fault; one without a readable credit line, stretched, recoloured or covering the whole frame is)";
+
+/** The brief's section on real photographs: what may be shown, how it is placed and credited, and where the pictures lie. */
+function photoSection(o: FilmBrief): string {
+  const items = o.photos?.items ?? [];
+  const list = items.slice(0, 24).map((p) => `  · sources/${p.file} · ${p.site} · ${(p.caption || p.alt || p.kind).replace(/\s+/g, " ").slice(0, 100)}`).join("\n");
+  return `- Real photographs: the owner allows real photographs and logos in this film, never pictures made by an AI. ${items.length ? `${items.length} were downloaded from the news pages given as sources (the list is sources/photos.json, the pictures lie in ${q(`${o.project}/sources`)}):\n${list}\n  ` : "None could be downloaded from the sources. "}${o.photos?.commons ? `Pictures that fit a scene but are not in the list (a general view, an object) come from Wikimedia Commons: \`node commons-photo.mjs "<english search words>"\` run in ${q(o.project)} saves a few into sources/commons and adds them to photos.json with their author and licence. ` : ""}This script and this tool are the only ways a photograph reaches the film: download nothing else from the web.
+  · Look at a picture (Read it) before you use it. A scene whose "visual" says "photo: …", or whose narration names the very thing, event, person or team in a picture, may show it; a scene with nothing fitting is drawn as usual. At most one photograph per scene and six in the whole film.
+  · A photograph is an object inside the style's world — printed and taped on the page, pinned to the board, framed in the scene, as STYLE.md's materials allow — never filling the frame. Keep it as it is: no stretching, no recolouring, no editing of its content, a logo with its own proportions and colours. It arrives and leaves with the scene's trigger like any other element.
+  · A credit line is on screen as long as a photograph is: "Ảnh: <site>" (or "Ảnh: <author> / Wikimedia Commons, <licence>"; in English "Photo: …"), small, inside the safe zone, declared in window.TEXTS with pass: true.
+  · Every photograph used gets one line in CREDITS, exactly: \`photo: sources/<file> | <site or author> | <licence, or "© <site>, news quotation"> | <page url>\`.
+`;
 }
 
 /** The command that checks the page's text boxes against the safe zone, as the builder runs it. */
@@ -616,7 +667,7 @@ ${
     : ""
 }
 Brief:
-- Story: the approved script below. Keep its scenes and the order of the narration; the picture follows what is said. Facts, numbers and names only from the script; no logos, brands or real people.
+- Story: the approved script below. Keep its scenes and the order of the narration; the picture follows what is said. Facts, numbers and names only from the script; ${o.photos ? "no logos, brands or real people except in the photographs below" : "no logos, brands or real people"}.
 ${o.audience ? `- Audience: ${AUDIENCE[o.audience].rule} It decides how many labels a drawing carries and how technical they are.\n` : ""}${o.idea ? `- Visual direction, settled with the art director before the script was written (the script's pictures were written to it — your treatment starts from it): ${o.idea}\n` : ""}${o.reality ? `- What the things really look like — section 6 of the research brief, the reference for shapes, parts, cross-sections and proportions (what is said and written on screen still comes from the script alone):\n${o.reality.split("\n").map((l) => `  ${l}`).join("\n")}\n` : ""}${o.ownerNotes ? `- The owner's notes when ordering this video (do what concerns the picture, the sound or the subtitles): ${o.ownerNotes.slice(0, 1500)}\n` : ""}${notes.length ? `- The owner's notes on earlier versions of this video (the script already follows them; do every one that concerns the picture, the sound or the subtitles):\n${notes.map((n) => `  · ${n.slice(0, 600)}`).join("\n")}\n` : ""}${o.referenceBrief ? `- ${referenceBlock(o.referenceBrief.slice(0, 6000), "edit")}\n` : ""}${langLine}
 - Voice: already recorded — ${q(`${o.project}/narration.wav`)} (${o.seconds.toFixed(1)} s). Do not synthesize another voice, do not transcribe it, do not cut or stretch it. The film lasts the narration plus about one second.
 - Timings: ${q(`${o.project}/narration.json`)}, in seconds from the start. "scenes": when each scene's narration starts and ends, for most a "trigger" — the words that name what the scene shows ("showsWhenSaid" below) and the second they are said — and, on a scene the script marks as a turn or a peak, "pauseBefore": the seconds of silence put in before it. "cues": the subtitles, already grouped (each holds at least 1.8 s and its spoken time plus 0.6 s). "lines" and "words": the same narration in short phrases and single words.
@@ -634,7 +685,7 @@ ${o.audience ? `- Audience: ${AUDIENCE[o.audience].rule} It decides how many lab
 ${safeZoneLine(o.format)}
 - File size: grain and texture are fixed to the surface they belong to (the paper, the wall, the film stock) — no noise over the whole frame that changes on every frame of the page, which makes a one-minute film weigh a hundred megabytes. Film grain, where the style wants it, is the grain argument of mux.sh (0 for flat vector looks). A one-minute film should come out near 25–35 MB.
 - Music and sound: score and foley in the style's sound palette, the voice on top. Only samples the library fetches; record every sample library and every font with its licence in CREDITS.
-${soundCraft(o.musicMood)}${three ? THREE_NOTES : ""}- Before the full render — video.mjs runs over the whole film only once all of this holds:
+${o.photos ? photoSection(o) : ""}${soundCraft(o.musicMood)}${three ? THREE_NOTES : ""}- Before the full render — video.mjs runs over the whole film only once all of this holds:
   1. The page defines window.TEXTS(t): for every text on screen at second t, {id, text, x0, y0, x1, y1} in frame pixels, as core/README.md describes, and the subtitle box as {id: "${SUBTITLE_ID}", text, x0, y0, x1, y1, pass: true} whenever a subtitle shows (pass: true keeps readcheck from timing it — its hold is set by the cues).
   2. \`node core/render/readcheck.mjs\` on the project with --size ${sizeOf(o.format)} passes.
 ${o.check ? `  3. \`${checkCommand(o)}\` reports nothing: no text outside the safe zone, under the subtitle box or over other text for longer than 0.75 s. Fix the layout, never the check — the pipeline runs its own copy on the finished film.\n  4.` : "  3."} You have looked at stills from every scene and fixed what does not match STYLE.md or this brief.
@@ -654,7 +705,7 @@ const filmSandbox = (o: FilmBrief) =>
   });
 
 /** What the pipeline itself puts into a project folder: anything else there is the work of an earlier run. */
-const OURS = new Set(["narration.wav", "narration.json", "subtitles_vi.srt", "subtitles_en.srt", FILM_CHECK]);
+const OURS = new Set(["narration.wav", "narration.json", "subtitles_vi.srt", "subtitles_en.srt", FILM_CHECK, "sources", "commons-photo.mjs"]);
 
 /** Builds the film; returns its path. The project folder stays, so a retry continues from what was built. */
 export async function buildStyledFilm(claude: Agent, o: FilmBrief & { model?: string; resumed?: boolean }, signal?: AbortSignal): Promise<string> {
@@ -818,9 +869,9 @@ ${format === "short" ? `- Text or the subtitle where the app's own interface cov
 - A ${when} that is empty, broken or plainly unfinished, or drawn in another look than the rest.`;
 };
 
-export function filmReviewPrompt(o: { language?: Language; title: string; style: FilmStyle; format: VideoFormat; idea?: string; frames: FilmFrame[]; /** Earlier rounds: what was reported and what the builder answered. */ earlier?: { issues: FilmIssue[]; answer: string }[] }): string {
+export function filmReviewPrompt(o: { language?: Language; /** The film may show real photographs. */ photos?: boolean; title: string; style: FilmStyle; format: VideoFormat; idea?: string; frames: FilmFrame[]; /** Earlier rounds: what was reported and what the builder answered. */ earlier?: { issues: FilmIssue[]; answer: string }[] }): string {
   const en = langOf(o) === "en";
-  return withLanguage(o, `FILM REVIEW: You are the second pair of eyes on a finished ${en ? "English" : "Vietnamese"} explainer film (${SIZE[o.format]}, title "${o.title}"). It was drawn entirely in code, in the "${o.style.name}" style (${o.style.line || o.style.category}), by one builder who has only checked its own work. Open every image file listed below (they are in your current folder) and look at each before you answer.
+  return withLanguage(o, `FILM REVIEW: You are the second pair of eyes on a finished ${en ? "English" : "Vietnamese"} explainer film (${SIZE[o.format]}, title "${o.title}"). It was drawn ${o.photos ? PHOTO_REVIEW : "entirely in code"}, in the "${o.style.name}" style (${o.style.line || o.style.category}), by one builder who has only checked its own work. Open every image file listed below (they are in your current folder) and look at each before you answer.
 ${o.idea ? `Agreed visual direction: ${o.idea}\n` : ""}
 ${o.frames
   .map((f) => `${path.basename(f.file)} — scene ${f.scene}, ${f.at.toFixed(1)} s\n  heard and subtitled now: "${f.said}"\n  the scene should show: ${f.picture}${f.trigger ? `\n  the words "${f.trigger}" were said ${TRIGGER_LOOK_SEC} s before this frame: what they name must be complete in it` : ""}`)
@@ -862,9 +913,9 @@ export interface WatchScene {
  * looking at single frames: the same mistakes, plus the ones only a video shows — motion, the
  * meeting of picture and voice, the sound itself.
  */
-export function filmWatchPrompt(o: { language?: Language; title: string; style: FilmStyle; format: VideoFormat; idea?: string; seconds: number; scenes: WatchScene[]; earlier?: { issues: FilmIssue[]; answer: string }[] }): string {
+export function filmWatchPrompt(o: { language?: Language; /** The film may show real photographs. */ photos?: boolean; title: string; style: FilmStyle; format: VideoFormat; idea?: string; seconds: number; scenes: WatchScene[]; earlier?: { issues: FilmIssue[]; answer: string }[] }): string {
   const en = langOf(o) === "en";
-  return withLanguage(o, `FILM REVIEW: You are the second pair of eyes on a finished ${en ? "English" : "Vietnamese"} explainer film (${SIZE[o.format]}, ${o.seconds.toFixed(0)} seconds, title "${o.title}"), attached as a video. It was drawn entirely in code, in the "${o.style.name}" style (${o.style.line || o.style.category}), by one builder who has only checked its own work. Watch the whole video from start to end, with its sound, before you answer.
+  return withLanguage(o, `FILM REVIEW: You are the second pair of eyes on a finished ${en ? "English" : "Vietnamese"} explainer film (${SIZE[o.format]}, ${o.seconds.toFixed(0)} seconds, title "${o.title}"), attached as a video. It was drawn ${o.photos ? PHOTO_REVIEW : "entirely in code"}, in the "${o.style.name}" style (${o.style.line || o.style.category}), by one builder who has only checked its own work. Watch the whole video from start to end, with its sound, before you answer.
 ${o.idea ? `Agreed visual direction: ${o.idea}\n` : ""}
 The scenes, in seconds from the start of the video:
 ${o.scenes
@@ -923,7 +974,7 @@ export function filmFixPrompt(o: FilmBrief & { issues: FilmIssue[]; mode?: FixMo
 ${list}
 
 ${how}, and where one note points at a cause that affects other scenes (a font ${en ? "with missing glyphs" : "without Vietnamese diacritics"}, a subtitle band over the action), fix it everywhere.
-${measured ? `A note marked [measured by code] was not seen by an eye: a script read every text box the page reports (window.TEXTS) against the safe zone, or ffmpeg measured the film (black frames, loudness). The numbers are exact — move or resize the text, or correct what the page reports if the box is wrong; text the viewer is not meant to read in full may carry pass: true.\n` : ""}${o.earlier?.length ? `What you answered in the earlier round${o.earlier.length > 1 ? "s" : ""} (a fix made then stays made; a note you declined then and that is back needs a second look):\n${o.earlier.map((a, k) => `Round ${k + 1}: ${a.slice(-1200)}`).join("\n")}\n` : ""}Keep everything else as it is: the narration (${q(`${o.project}/narration.wav`)} and narration.json are not yours to change), the style, the scenes that have no note, ${SIZE[o.format]}, 24 fps, the loudness${mode === "ceo" ? " unless a request is about it" : ""}. Never edit anything inside ${q(o.lib)}.
+${measured ? `A note marked [measured by code] was not seen by an eye: a script read every text box the page reports (window.TEXTS) against the safe zone, or ffmpeg measured the film (black frames, loudness, and the stems in out/stems: music and foley against the voice, short-term loudness — fix the levels in your mixing script, write the stems again, then mux again). The numbers are exact — move or resize the text, or correct what the page reports if the box is wrong; text the viewer is not meant to read in full may carry pass: true.\n` : ""}${o.earlier?.length ? `What you answered in the earlier round${o.earlier.length > 1 ? "s" : ""} (a fix made then stays made; a note you declined then and that is back needs a second look):\n${o.earlier.map((a, k) => `Round ${k + 1}: ${a.slice(-1200)}`).join("\n")}\n` : ""}${o.photos ? `The film may show real photographs and logos from sources/photos.json (and Wikimedia Commons through commons-photo.mjs): keep the rules of the build — a credit line on screen for each, a line in CREDITS, no stretching or recolouring, never filling the frame, at most one per scene.\n` : ""}Keep everything else as it is: the narration (${q(`${o.project}/narration.wav`)} and narration.json are not yours to change), the style, the scenes that have no note, ${SIZE[o.format]}, 24 fps, the loudness${mode === "ceo" ? " unless a request is about it" : ""}. Never edit anything inside ${q(o.lib)}.
 ${safeZoneLine(o.format)}
 Render the film again to ${q(`${o.project}/film.mp4`)} through mux.sh, look at the frames you fixed, and update ${srt} if a subtitle changed${mode === "ceo" ? ` and ${q(`${o.project}/poster.jpg`)} (a frame without subtitles) if the look of the film changed` : ""}.${o.check ? ` Before that render, \`${checkCommand(o)}\` must report nothing (when the page defines window.TEXTS).` : ""}
 

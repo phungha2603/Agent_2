@@ -60,6 +60,32 @@ const writer = (prompts: string[], extra?: (p: string, o: any) => Promise<string
   },
 });
 
+/** A 16-bit mono PCM wav of a sine, for the stems a fake builder leaves in out/stems. */
+const sineWav = (amp: number, sec = 6, rate = 48_000) => {
+  const n = rate * sec;
+  const b = Buffer.alloc(44 + n * 2);
+  b.write("RIFF", 0);
+  b.writeUInt32LE(36 + n * 2, 4);
+  b.write("WAVEfmt ", 8);
+  b.writeUInt32LE(16, 16);
+  b.writeUInt16LE(1, 20);
+  b.writeUInt16LE(1, 22);
+  b.writeUInt32LE(rate, 24);
+  b.writeUInt32LE(rate * 2, 28);
+  b.writeUInt16LE(2, 32);
+  b.writeUInt16LE(16, 34);
+  b.write("data", 36);
+  b.writeUInt32LE(n * 2, 40);
+  for (let i = 0; i < n; i++) b.writeInt16LE(Math.round(Math.sin((2 * Math.PI * 440 * i) / rate) * amp * 32767), 44 + i * 2);
+  return b;
+};
+/** Stems that meet the rules: foley about 30 LU and music about 18 LU under the voice. */
+const writeStems = async (cwd: string) => {
+  const dir = path.join(cwd, "out", "stems");
+  await mkdir(dir, { recursive: true });
+  await Promise.all([["voice", 0.3], ["foley", 0.01], ["music", 0.04], ["accents", 0.02]].map(([n, a]) => writeFile(path.join(dir, `${n}.wav`), sineWav(a as number))));
+};
+
 describe("video tools: parsing and prompts", () => {
   it("keeps the boxes Gemini gives around text, dropping malformed ones", () => {
     const v = parseVerdict('{"text": true, "garbled": false, "what": "biển hiệu", "boxes": [[10, 20, 80, 300], [5, 5, 2, 9], "x", [0, 0, 1200, 10]]}');
@@ -176,7 +202,9 @@ describe("video tools: parsing and prompts", () => {
     expect(p).not.toContain("3D notes");
     expect(p).toContain("Motion craft");
     expect(p).toContain("Sound craft");
-    expect(p).toContain("the music bed 14–18 dB under it");
+    expect(p).toContain("the music bed 14–18 LU under the voice");
+    expect(p).toContain("20–24 LU under, and in no 3-second window closer than 12 LU");
+    expect(p).toContain("out/stems/voice.wav");
     expect(p).toContain("No loudness pass of your own");
     // The owner's rulings stand above the library's guides: maps, frame rate, where the subtitle goes.
     expect(p).toContain("this brief, then the style's STYLE.md, then DIRECTOR.md and TECHNIQUE.md");
@@ -584,6 +612,7 @@ describe("video tools in the pipeline", () => {
           builds++;
           brief = { opts: o, timings: JSON.parse(await readFile(path.join(o.cwd, "narration.json"), "utf8")), voice: await readFile(path.join(o.cwd, "narration.wav")).then((b) => b.length) };
           await writeFile(path.join(o.cwd, "film.mp4"), "film");
+          await writeStems(o.cwd);
           return say("FILM: done");
         }
         return say("NOTES:\n- ổn\n```json\n" + JSON.stringify(cued) + "\n```");
@@ -736,6 +765,7 @@ describe("video tools in the pipeline", () => {
           builds++;
           brief = { opts: o, timings: JSON.parse(await readFile(path.join(o.cwd, "narration.json"), "utf8")), voice: await readFile(path.join(o.cwd, "narration.wav")).then((b) => b.length) };
           await writeFile(path.join(o.cwd, "film.mp4"), "film");
+          await writeStems(o.cwd);
           return say("FILM: done");
         }
         return say("NOTES:\n- ổn\n```json\n" + JSON.stringify(cued) + "\n```");
@@ -909,6 +939,7 @@ export function closeServer() {}
           builds++;
           built = { timings: JSON.parse(await readFile(path.join(o.cwd, "narration.json"), "utf8")), srt: await readFile(path.join(o.cwd, "subtitles_vi.srt"), "utf8"), check: await readFile(path.join(o.cwd, "film-check.mjs"), "utf8") };
           await writeFile(path.join(o.cwd, "film.mp4"), "film");
+          await writeStems(o.cwd);
           await writeFile(path.join(o.cwd, "index.html"), "<html></html>");
           await writeFile(path.join(o.cwd, "poster.jpg"), Buffer.alloc(9000, 7));
           return say("FILM: done");
@@ -1010,7 +1041,7 @@ export function closeServer() {}
         if (p.startsWith("STYLE DEBATE:")) return say(JSON.stringify({ agree: true, style: "blueprint", idea: "" }));
         if (p.startsWith("SCRIPT REVIEW:")) return say("VERDICT: APPROVE");
         if (p.startsWith("STYLED FILM FIX:")) return say(`1. Đã sửa — lần ${++fixes}\nFILM: ok`);
-        if (p.startsWith("STYLED FILM:")) return (await writeFile(path.join(o.cwd, "film.mp4"), "film"), say("FILM: done"));
+        if (p.startsWith("STYLED FILM:")) return (await writeFile(path.join(o.cwd, "film.mp4"), "film"), await writeStems(o.cwd), say("FILM: done"));
         return say("NOTES:\n- ổn\n```json\n" + JSON.stringify(script) + "\n```");
       },
     });

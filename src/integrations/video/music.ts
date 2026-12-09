@@ -1,6 +1,7 @@
 import { spawn, type ChildProcess } from "node:child_process";
 import { createHash } from "node:crypto";
-import { mkdir, rename, rm, writeFile } from "node:fs/promises";
+import { mkdir, readFile, rename, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
 import path from "node:path";
 import { childEnv } from "./env.js";
 
@@ -206,6 +207,34 @@ export async function measureLufs(file: string, ffmpeg = "ffmpeg"): Promise<numb
 export async function measureMix(file: string, ffmpeg = "ffmpeg"): Promise<{ lufs: number; truePeak: number } | undefined> {
   const stats = await measureLoudnormStats(file, ffmpeg, -14);
   return stats ? { lufs: stats.inputI, truePeak: stats.inputTp } : undefined;
+}
+
+/** The short-term loudness (LUFS, 3 s window) ffmpeg's ebur128 prints every 100 ms; silence (-inf) reads as -120. */
+export function parseShortTerm(text: string): number[] {
+  return [...text.matchAll(/lavfi\.r128\.S=(-?inf|-?[\d.]+)/gi)].map((m) => {
+    const v = Number(m[1].replace(/^-?inf$/i, "-120"));
+    return Number.isFinite(v) ? Math.max(-120, v) : -120;
+  });
+}
+
+/** Short-term loudness of a file, one value per 100 ms, and its integrated loudness; undefined when ffmpeg cannot measure it. */
+export async function shortTermLoudness(file: string, ffmpeg = "ffmpeg"): Promise<{ integrated: number; s: number[] } | undefined> {
+  const tmp = path.join(tmpdir(), `r128-${createHash("sha1").update(`${file}${Date.now()}${Math.random()}`).digest("hex").slice(0, 12)}.txt`);
+  try {
+    const stderr = await new Promise<string>((resolve, reject) => {
+      let err = "";
+      const p = spawn(ffmpeg, ["-hide_banner", "-nostdin", "-i", file, "-af", `ebur128=metadata=1,ametadata=print:key=lavfi.r128.S:file=${tmp}`, "-f", "null", "-"], { stdio: ["ignore", "ignore", "pipe"], env: childEnv() });
+      p.stderr.on("data", (c) => (err = (err + c).slice(-8000)));
+      p.on("error", (e) => reject(new Error(`Không chạy được ${ffmpeg} (${e.message}).`)));
+      p.on("close", (code) => (code === 0 ? resolve(err) : reject(new Error(`${ffmpeg} ebur128 lỗi: ${err.trim().slice(-300)}`))));
+    });
+    const summary = stderr.slice(stderr.lastIndexOf("Summary:"));
+    const integrated = Number(/\bI:\s*(-?[\d.]+)\s*LUFS/.exec(summary)?.[1]);
+    const s = parseShortTerm(await readFile(tmp, "utf8").catch(() => ""));
+    return Number.isFinite(integrated) && s.length ? { integrated, s } : undefined;
+  } finally {
+    await rm(tmp, { force: true }).catch(() => {});
+  }
 }
 
 /** Two-pass EBU R128 loudness normalization of a music track, written atomically. */

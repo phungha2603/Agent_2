@@ -154,7 +154,8 @@ function renderVideo() {
               <label class="panel-sub">Phong cách <select id="vid-style"><option value="">Đang tải phong cách…</option></select></label>
               <div id="vid-style-blurb" class="muted small"></div>
               <label class="panel-sub vid-check"><input type="checkbox" id="vid-auto-approve" /> Tự duyệt: không dừng ở bước duyệt kịch bản, chạy thẳng tới bước xem video. Dừng báo lỗi nếu Claude chưa duyệt kịch bản hoặc hai AI chưa thống nhất phong cách.</label>
-              <div class="muted small">Claude dựng cả phim bằng code theo phong cách đã chọn (hình, nhạc, phụ đề), trên kịch bản bạn duyệt và giọng VieNeu: thường 30–90 phút mỗi video và tốn nhiều hạn mức Claude (xem khung Claude ở trên). Không dùng ảnh hay video AI nên không bị "mùi AI". Xem mẫu từng phong cách: <a href="https://lemomo-ai.github.io/lemo-opuscar/" target="_blank" rel="noopener">thư viện Lemo-Opuscar</a>.</div>
+              <label class="panel-sub vid-check"><input type="checkbox" id="vid-source-photos" checked /> Dùng ảnh thật: ảnh và logo từ các link nguồn, ảnh giấy phép mở từ Wikimedia Commons. Ảnh báo có bản quyền: phim chỉ trích dẫn và ghi nguồn trên hình, YouTube vẫn có thể báo vi phạm.</label>
+              <div class="muted small">Claude dựng cả phim bằng code theo phong cách đã chọn (hình, nhạc, phụ đề), trên kịch bản bạn duyệt và giọng VieNeu: thường 30–90 phút mỗi video và tốn nhiều hạn mức Claude (xem khung Claude ở trên). Không dùng ảnh hay video do AI tạo. Xem mẫu từng phong cách: <a href="https://lemomo-ai.github.io/lemo-opuscar/" target="_blank" rel="noopener">thư viện Lemo-Opuscar</a>.</div>
             </div>
             <div id="vid-lr" class="vid-lr" hidden>
               <div class="vid-lr-pick">
@@ -190,7 +191,7 @@ function renderVideo() {
               <label class="panel-sub" for="vid-music-mood">Không khí nhạc nền (tuỳ chọn): để trống thì AI tự chọn theo chủ đề</label>
               <input class="feedback-input" id="vid-music-mood" maxlength="200" placeholder="vd: trầm, chỉ piano và tiếng mưa nhẹ · hoặc: tươi vui, guitar mộc, nhịp nhẹ" />
             </div>
-            <label class="panel-sub" for="vid-sources">Tài liệu tham khảo (tuỳ chọn): dán đoạn văn, ghi chú hoặc tối đa 3 link bài viết để AI bám theo</label>
+            <label class="panel-sub" for="vid-sources">Tài liệu tham khảo (tuỳ chọn): dán đoạn văn, ghi chú hoặc tối đa 5 link bài viết để AI bám theo</label>
             <textarea class="feedback-input" id="vid-sources" rows="3" placeholder="vd: https://vi.wikipedia.org/wiki/Tán_xạ_Rayleigh&#10;hoặc dán số liệu, trích đoạn sách…"></textarea>
             <label class="panel-sub" for="vid-ref-file">Video mẫu (tuỳ chọn): rea-video mổ xẻ nhịp mở đầu, độ dài cảnh, cách cắt, phụ đề; video mới theo nhịp đó, không chép nội dung</label>
             <input type="file" id="vid-ref-file" accept="video/mp4,video/quicktime,video/webm,.mp4,.mov,.webm,.m4v,.mkv" />
@@ -1065,7 +1066,7 @@ function renderJobCard(job, d) {
     </div>
     <div class="vid-tile-info">
       <b class="vid-title" data-action="vid-toggle" data-job="${id}">${job.script ? esc(job.seo?.title ?? job.script.title) : head}</b>
-      <div class="muted small">${series ? "" : "Giải thích · "}${job.language === "en" ? "Tiếng Anh · " : ""}${job.lumreels ? `LumReels ${esc(job.lumreels.templateId)} · ` : ""}${job.engine === "collab" ? "AI phối hợp · " : ""}${job.styled ? `Phim phong cách ${esc(job.styled.name || "(AI đang chọn)")}${job.styled.autoApprove ? " (tự duyệt)" : ""} · ` : ""}${job.sceneGraphics === "hyperframes" ? "Sơ đồ HyperFrames · " : ""}${job.reference ? "Theo video mẫu · " : ""}${esc(VID_FMT[job.format] ?? job.format)} · ${esc(VID_DUR[vidDuration(job)])}${job.audience ? ` · ${esc(VID_AUDIENCE[job.audience])}` : ""}${job.sources ? " · có tài liệu" : ""}${job.words ? ` · ${job.words} từ` : ""} · ${esc(new Date(job.createdAt).toLocaleString("vi-VN"))}</div>
+      <div class="muted small">${series ? "" : "Giải thích · "}${job.language === "en" ? "Tiếng Anh · " : ""}${job.lumreels ? `LumReels ${esc(job.lumreels.templateId)} · ` : ""}${job.engine === "collab" ? "AI phối hợp · " : ""}${job.styled ? `Phim phong cách ${esc(job.styled.name || "(AI đang chọn)")}${job.styled.autoApprove ? " (tự duyệt)" : ""}${job.sourcePhotos?.on ? " · ảnh thật" : ""} · ` : ""}${job.sceneGraphics === "hyperframes" ? "Sơ đồ HyperFrames · " : ""}${job.reference ? "Theo video mẫu · " : ""}${esc(VID_FMT[job.format] ?? job.format)} · ${esc(VID_DUR[vidDuration(job)])}${job.audience ? ` · ${esc(VID_AUDIENCE[job.audience])}` : ""}${job.sources ? " · có tài liệu" : ""}${job.words ? ` · ${job.words} từ` : ""} · ${esc(new Date(job.createdAt).toLocaleString("vi-VN"))}</div>
       ${renderSteps(job)}
       ${where || etaText ? `<div class="small">${esc([where + work, etaText].filter(Boolean).join(" · "))}</div>` : ""}
       <div class="vid-actions">
@@ -1546,7 +1547,7 @@ function renderReview() {
 }
 
 // ---------- the explainer form remembers your last choices & drafts ----------
-const FORM_KEYS = ["vid-lang", "vid-engine", "vid-aspect", "vid-duration", "vid-audience", "vid-hook", "vid-voice", "vid-music", "vid-graphics", "vid-clips", "vid-style", "vid-auto-approve", "vid-lr-template", "vid-lr-model"];
+const FORM_KEYS = ["vid-lang", "vid-engine", "vid-aspect", "vid-duration", "vid-audience", "vid-hook", "vid-voice", "vid-music", "vid-graphics", "vid-clips", "vid-style", "vid-auto-approve", "vid-source-photos", "vid-lr-template", "vid-lr-model"];
 const DRAFT_KEYS = ["vid-topic", "vid-notes", "vid-sources", "vid-premise"];
 function saveDrafts() {
   const data = {};
@@ -1588,6 +1589,7 @@ function applyTrendHandoff() {
   for (const p of box.querySelectorAll("[data-create]")) p.hidden = p.dataset.create !== "explainer";
   $("#vid-topic").value = h.topic;
   $("#vid-sources").value = String(h.sources ?? "");
+  $("#vid-source-photos").checked = true;
   saveDrafts();
   box.scrollIntoView({ block: "start" });
   toast("Đã điền chủ đề và tin gốc từ tab Xu hướng. Chọn khung, độ dài rồi bấm tạo.");
@@ -1771,6 +1773,7 @@ async function videoAction(action, ds) {
       clips: $("#vid-clips-wrap").hidden ? undefined : $("#vid-clips").value,
       style: engine === "styled" ? $("#vid-style").value : undefined,
       autoApprove: engine === "styled" && $("#vid-auto-approve").checked ? true : undefined,
+      sourcePhotos: engine === "styled" && $("#vid-source-photos").checked ? true : undefined,
     };
     if (engine === "lumreels") Object.assign(base, { templateId: $("#vid-lr-template").value, model: $("#vid-lr-model").value });
     saveFormChoices();

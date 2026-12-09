@@ -2,7 +2,7 @@ import type { Agent } from "../../types.js";
 import { looksBlock, motionIssues, AGE_RULE_VI, MOTION_CAMERA, MOTION_LITERAL, MOTION_PEOPLE, MOTION_REALISM, MOTION_SIMPLE, NO_TEXT_VI, REALISM_AVOID, REALISM_GUIDE, REALISM_STYLE_VI, SINGLE_FRAME_VI } from "./realism.js";
 import { HOLD_SEC, MAX_HOLDS, SHOT_SEC, autoShots, normalizeShots } from "./shots.js";
 import { briefControls, referenceBlock } from "./brief.js";
-import { COMPARE_EXCEPTION_VI, ONE_SUBJECT_VI, bibleText, lengthOf, extractJson, fieldResearchPrompt, parseScript, researchPrompt, scriptPrompt, styledOf, withLanguage, withSetting } from "./script.js";
+import { COMPARE_EXCEPTION_VI, ONE_SUBJECT_VI, bibleText, lengthOf, extractJson, fieldResearchPrompt, filmPhotoRule, parseScript, photosOf, researchPrompt, scriptPrompt, styledOf, withLanguage, withSetting } from "./script.js";
 import { langOf, type ClipFlag, type Script, type Series, type Shot, type VideoFormat, type VideoJob } from "./types.js";
 
 /**
@@ -367,16 +367,16 @@ The last line must be exactly VERDICT: APPROVE or VERDICT: REJECT.`);
 // A film drawn in code (styledFilm.ts): none of the photograph rules apply — words can be drawn, a scene can hold several things.
 
 function styledCritiquePrompt(job: VideoJob, film: { name: string; idea?: string }, brief: string, script: Script, reviewerNotes?: string): string {
-  return withLanguage(job, `SCRIPT CRITIQUE: Bạn là biên kịch thứ hai của một kênh video giải thích kiến thức bằng tiếng Việt. Gemini viết kịch bản dưới đây từ bản nghiên cứu. Phim được vẽ hoàn toàn bằng code (hoạt hình đồ hoạ, không có ảnh chụp hay cảnh quay) theo phong cách "${film.name}".
+  return withLanguage(job, `SCRIPT CRITIQUE: Bạn là biên kịch thứ hai của một kênh video giải thích kiến thức bằng tiếng Việt. Gemini viết kịch bản dưới đây từ bản nghiên cứu. Phim được vẽ bằng code (hoạt hình đồ hoạ) theo phong cách "${film.name}"${photosOf(job) ? ", chen ảnh thật từ nguồn ở cảnh nói đúng về ảnh đó" : ", không có ảnh chụp hay cảnh quay"}.
 Chủ đề: ${job.topic}
 Độ dài yêu cầu: ${lengthOf(job)}
-${briefControls(job, "review")}${film.idea ? `--- Hướng hình đã thống nhất ---\n${film.idea}\n` : ""}--- Bản nghiên cứu ---
+${briefControls(job, "review")}${film.idea ? `--- Hướng hình đã thống nhất ---\n${film.idea}\n` : ""}${photosOf(job) ? `--- Ảnh thật của phim ---\n${filmPhotoRule(photosOf(job)!, "vi")}` : ""}--- Bản nghiên cứu ---
 ${brief}
 --- Kịch bản (JSON) ---
 ${JSON.stringify(script)}
 
 Góp ý bằng tiếng Việt, chia hai phần. Không viết lại cả kịch bản.
-PHẢI SỬA (đánh số; chỉ những điều làm video sai hoặc không dùng được): câu nói khác hoặc nói quá bản nghiên cứu; điều gây hiểu lầm; "visual" không cho biết vẽ gì, hoặc đòi thứ code không vẽ được (ảnh chụp, người thật, cảnh quay); "visual" vẽ một ý khác với lời đọc của cảnh; "triggerWord" không gọi tên thứ hình đang vẽ; độ dài lệch xa mục tiêu; câu tiếng Việt đọc lên bị sai hoặc vấp; cảnh 1 chào hỏi hay giới thiệu chủ đề.
+PHẢI SỬA (đánh số; chỉ những điều làm video sai hoặc không dùng được): câu nói khác hoặc nói quá bản nghiên cứu; điều gây hiểu lầm; "visual" không cho biết vẽ gì, hoặc đòi thứ code không vẽ được (${photosOf(job) ? "cảnh quay, hoặc ảnh không có trong danh sách ảnh và không phải tìm trên Commons" : "ảnh chụp, người thật, cảnh quay"}); "visual" vẽ một ý khác với lời đọc của cảnh; "triggerWord" không gọi tên thứ hình đang vẽ; độ dài lệch xa mục tiêu; câu tiếng Việt đọc lên bị sai hoặc vấp; cảnh 1 chào hỏi hay giới thiệu chủ đề.
 GỢI Ý (tối đa 4 điều, người viết được nhận hoặc bỏ): phần tay nghề — xét kết quả khi nghe, không dò theo luật: câu mở có cho người xem lý do ở lại trong khoảng 3 giây không; lời đọc có giống người đang nói chuyện thật không; người xem có phải chờ lâu mà không có gì mới không; hình có giúp hiểu ý nhanh hơn chỉ nghe không; các cảnh có khác nhau về cách hiện (dựng dần, so sánh, phóng to, số đếm lên) hay lặp một bố cục như trình chiếu ảnh, chữ trên màn hình có chỉ để ghi nhãn cho hình không; câu cuối có đọng lại không — thường là khép lại câu hỏi mở đầu (lời dặn, lưu ý an toàn đứng trước nó). Một kịch bản có thể phá một mẹo quen thuộc mà vẫn hay.
 Hình của phim này được có chữ và số tiếng Việt (code vẽ chữ đúng): không góp ý đòi bỏ chữ khỏi hình, không đòi mỗi cảnh chỉ có một vật.
 "onScreenText" là con số hoặc từ khoá nổi bật duy nhất của cảnh, được vẽ liền vào hình (không phải thẻ chữ đè lên trên); nhãn nhỏ của sơ đồ nằm trong "visual". Cảnh đã có "onScreenText" thì "visual" không chép lại đúng những chữ đó. "beat" ("turn" hoặc "peak", nhiều nhất hai cảnh, không đặt ở cảnh 1) là chỗ giọng đọc ngừng gần một giây trước cú ngoặt hoặc lời giải: chỉ góp ý khi nó đặt sai chỗ.
@@ -386,15 +386,15 @@ Dòng cuối cùng phải đúng là AGREE: YES (không còn mục PHẢI SỬA 
 }
 
 function styledReviewPrompt(job: VideoJob, film: { name: string; idea?: string }, brief: string, script: Script): string {
-  return withLanguage(job, `SCRIPT REVIEW: You give the final approval of a Vietnamese explainer script before the channel owner reads it. Gemini wrote it and Muse critiqued it, both from your research brief. The film is drawn entirely in code (animated graphics — no photographs, no footage) in the "${film.name}" style.
+  return withLanguage(job, `SCRIPT REVIEW: You give the final approval of a Vietnamese explainer script before the channel owner reads it. Gemini wrote it and Muse critiqued it, both from your research brief. The film is drawn in code (animated graphics${photosOf(job) ? ", with real photographs from the sources where a scene is about them" : " — no photographs, no footage"}) in the "${film.name}" style.
 Topic: ${job.topic}
 Required length: ${lengthOf(job)}
-${briefControls(job, "review")}${film.idea ? `--- Visual direction agreed for the film ---\n${film.idea}\n` : ""}--- Your research brief ---
+${briefControls(job, "review")}${film.idea ? `--- Visual direction agreed for the film ---\n${film.idea}\n` : ""}${photosOf(job) ? `--- Real photographs of the film ---\n${filmPhotoRule(photosOf(job)!)}` : ""}--- Your research brief ---
 ${brief}
 --- Script (JSON) ---
 ${JSON.stringify(script)}
 
-Two tiers. REJECT only for what would make the video wrong or unusable: a claim that does not match the brief (a new fact, uncertainty dropped), something misleading or unsafe, a title that promises more than the video delivers, a "visual" that does not say what is drawn or asks for what code cannot draw (a photograph, a real person, filmed footage), a "visual" that draws another idea than its scene's lines or goes against the agreed visual direction, a "triggerWord" that does not name what the picture shows, a length far from the target, Vietnamese that reads wrong aloud${job.hook && job.hook !== "auto" ? ", an opening that is not the kind the owner chose" : ""}. Words and numbers drawn in the picture are fine, and so is a scene that holds several things.
+Two tiers. REJECT only for what would make the video wrong or unusable: a claim that does not match the brief (a new fact, uncertainty dropped), something misleading or unsafe, a title that promises more than the video delivers, a "visual" that does not say what is drawn or asks for what code cannot draw (${photosOf(job) ? "filmed footage, or a photograph that is not in the photo list and not a Commons search" : "a photograph, a real person, filmed footage"}), a "visual" that draws another idea than its scene's lines or goes against the agreed visual direction, a "triggerWord" that does not name what the picture shows, a length far from the target, Vietnamese that reads wrong aloud${job.hook && job.hook !== "auto" ? ", an opening that is not the kind the owner chose" : ""}. Words and numbers drawn in the picture are fine, and so is a scene that holds several things.
 "onScreenText" is the scene's one hero number or key term, drawn into the picture rather than laid over it as a card; smaller labels of a diagram live in "visual", and a scene with an "onScreenText" does not quote the same words again in "visual". "beat" ("turn" or "peak", on at most two scenes and never on scene 1) puts a short silence into the narration before the scene where the story turns or the answer lands. Both are craft: a repeated label or a misplaced beat goes under "GỢI Ý", not into a rejection.
 Everything else is craft, and a matter of judgement rather than a checklist — does the opening give a reason to stay within about 3 seconds (no greeting), do the lines sound like someone talking, does the pace hold, do the words fit the audience, does the picture make the idea quicker to grasp than the words alone, does the film feel directed rather than slides (the pictures vary what they do, each motion reveals, compares or points, the on-screen words only label what is drawn), does the ending stay with the viewer (most often it closes the loop on the opening; cautions and tips come before the last line). A script can break a rule of thumb and still be good: judge the result, not the rule. Craft alone is never a reason to reject.
 When you reject: list the required changes in Vietnamese, numbered, blocking ones only. With either verdict you may add, under "GỢI Ý:", up to 4 craft suggestions the retention editor can take or leave.

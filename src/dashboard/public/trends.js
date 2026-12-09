@@ -456,7 +456,7 @@ function renderRuns() {
 
 // ---------- copying ----------
 function ideaText(t) {
-  const links = t.items.slice(0, 3).map((i) => i.url).join(", ");
+  const links = t.items.slice(0, 5).map((i) => i.url).join(", ");
   return [`Chủ đề: ${t.title}`, t.summary && `Tóm tắt: ${t.summary}`, t.angles.length && `Góc khai thác:\n${t.angles.map((a) => `- ${a}`).join("\n")}`, links && `Nguồn: ${links}`].filter(Boolean).join("\n");
 }
 /** The topic's own news as the "tài liệu tham khảo" of an Auto Video, so the script can cite them. */

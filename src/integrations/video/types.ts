@@ -244,6 +244,35 @@ export interface SeoPack {
   at: string;
 }
 
+/** A picture taken from a news page the owner gave as a source, or found on Wikimedia Commons, for a styled film to use. */
+export interface SourcePhoto {
+  /** File name inside film/sources (relative to that folder). */
+  file: string;
+  /** Where the picture itself was fetched from. */
+  url: string;
+  /** The page it appears on (the article, or the Commons file page). */
+  page: string;
+  /** Who published it: the news site, or "Wikimedia Commons". */
+  site: string;
+  caption?: string;
+  alt?: string;
+  kind: "og" | "figure" | "img" | "commons";
+  width?: number;
+  height?: number;
+  /** Commons only: the author, the licence ("CC BY-SA 4.0"…) and its page. */
+  author?: string;
+  license?: string;
+  licenseUrl?: string;
+}
+
+/** An image a page offers, before it is downloaded. */
+export interface PhotoCandidate {
+  url: string;
+  caption?: string;
+  alt?: string;
+  kind: "og" | "figure" | "img";
+}
+
 export interface VideoJob {
   id: string;
   niche: Niche;
@@ -260,7 +289,9 @@ export interface VideoJob {
   /** Reference material pasted by the CEO: text, notes or links. */
   sources?: string;
   /** Text read from the links in `sources` (once, at research). */
-  sourceDocs?: { url: string; text?: string; error?: string }[];
+  sourceDocs?: { url: string; text?: string; error?: string; photos?: PhotoCandidate[] }[];
+  /** Styled films: use real photographs and logos from the sources (and Wikimedia Commons). `items` are the ones downloaded. */
+  sourcePhotos?: { on: true; fetched?: boolean; items?: SourcePhoto[] };
   /** The CEO's wish for the background music's mood (any language); the writer must follow it. */
   musicMood?: string;
   /** Background music: "auto" (a track from the music folder), "none", or a file name there. */

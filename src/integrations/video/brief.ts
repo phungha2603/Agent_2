@@ -1,6 +1,7 @@
 import { lookup } from "node:dns/promises";
 import { isIP } from "node:net";
-import type { Audience, Hook, VideoJob } from "./types.js";
+import { photoCandidates } from "./sourcePhotos.js";
+import type { Audience, Hook, PhotoCandidate, VideoJob } from "./types.js";
 
 /**
  * The CEO's quick controls for an explainer — who it is for, how it opens,
@@ -34,10 +35,10 @@ export const parseAudience = (v: unknown): Audience | undefined => (typeof v ===
 export const parseHook = (v: unknown): Hook | undefined => (typeof v === "string" && v in HOOK ? (v as Hook) : undefined);
 
 export const MAX_SOURCES = 20_000;
-const MAX_LINKS = 3;
-const MAX_DOC = 6000;
+const MAX_LINKS = 5;
+const MAX_DOC = 5000;
 /** All reference text that goes into one prompt. */
-const MAX_IN_PROMPT = 14_000;
+const MAX_IN_PROMPT = 22_000;
 const MAX_BODY_BYTES = 2 * 1024 * 1024;
 const MAX_REDIRECTS = 5;
 
@@ -111,7 +112,7 @@ function isPrivateIpv6(raw: string): boolean {
   return false;
 }
 
-async function assertPublicUrl(rawUrl: string, resolveDns: boolean): Promise<URL> {
+export async function assertPublicUrl(rawUrl: string, resolveDns: boolean): Promise<URL> {
   const parsed = new URL(rawUrl);
   if (parsed.protocol !== "http:" && parsed.protocol !== "https:") {
     throw new Error("chỉ hỗ trợ đường dẫn http/https");
@@ -198,7 +199,7 @@ export function htmlText(html: string): string {
 }
 
 /** Reads each link in the pasted material; a link that fails is listed with its error and the writers are told. */
-export async function fetchSources(text: string, fetchImpl: typeof fetch = fetch): Promise<{ url: string; text?: string; error?: string }[]> {
+export async function fetchSources(text: string, fetchImpl: typeof fetch = fetch): Promise<{ url: string; text?: string; error?: string; photos?: PhotoCandidate[] }[]> {
   const resolveDns = fetchImpl === fetch;
   return Promise.all(
     linksIn(text).map(async (url) => {
@@ -224,7 +225,9 @@ export async function fetchSources(text: string, fetchImpl: typeof fetch = fetch
         if (!/text\/(html|plain)|xhtml/.test(type)) return { url, error: `không đọc được loại ${type || "không rõ"}` };
         const body = await readTextLimited(res, MAX_BODY_BYTES);
         const plain = (type.includes("html") ? htmlText(body) : body.trim()).slice(0, MAX_DOC);
-        return plain.length < 200 ? { url, error: "trang gần như không có chữ (có thể cần đăng nhập hoặc chạy JavaScript)" } : { url, text: plain };
+        if (plain.length < 200) return { url, error: "trang gần như không có chữ (có thể cần đăng nhập hoặc chạy JavaScript)" };
+        const photos = type.includes("html") ? photoCandidates(body, currentUrl) : [];
+        return { url, text: plain, ...(photos.length ? { photos } : {}) };
       } catch (e) {
         return { url, error: (e as Error).name === "TimeoutError" ? "quá 15 giây" : (e as Error).message };
       }

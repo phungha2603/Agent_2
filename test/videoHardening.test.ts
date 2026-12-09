@@ -7,7 +7,7 @@ import { VideoStore } from "../src/integrations/video/store.js";
 import { childEnv, safeVoiceName } from "../src/integrations/video/env.js";
 import { claudeWorkSandboxProfile } from "../src/integrations/video/sandbox.js";
 import { createHeavyLock } from "../src/integrations/video/heavy.js";
-import { fetchSources } from "../src/integrations/video/brief.js";
+import { fetchSources, linksIn } from "../src/integrations/video/brief.js";
 import { createPublisher, youtubeMetadata } from "../src/integrations/video/publish.js";
 import { buildChapters, clickbaitIssues, mockSeo, parseSeo, planChapters, publishText, rightsChecks, seoChecks, seoPrompt, stamp } from "../src/integrations/video/seo.js";
 import { alignWordsToWav } from "../src/integrations/video/align.js";
@@ -74,6 +74,14 @@ describe("Auto Video hardening & security (Batches 1–4)", () => {
       if (prevYt === undefined) delete process.env.YOUTUBE_CLIENT_SECRET;
       else process.env.YOUTUBE_CLIENT_SECRET = prevYt;
     }
+  });
+
+  it("reads at most 5 distinct links from the reference text", () => {
+    const text = [1, 2, 3, 4, 5, 6, 7].map((n) => `https://example.com/a${n}.`).join(" ") + " https://example.com/a1";
+    const links = linksIn(text);
+    expect(links).toHaveLength(5);
+    expect(links[0]).toBe("https://example.com/a1");
+    expect(links[4]).toBe("https://example.com/a5");
   });
 
   it("blocks SSRF private/loopback URLs and handles invalid HTML code points in fetchSources", async () => {
