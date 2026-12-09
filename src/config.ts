@@ -39,6 +39,7 @@ import { createHeavyLock, heavy } from "./integrations/video/heavy.js";
 import { createReaVideo } from "./integrations/video/aiLook.js";
 import { createAcestepMusic, createOpenverseMusic } from "./integrations/video/music.js";
 import { createLumreels } from "./integrations/video/lumreels.js";
+import { browseSources } from "./integrations/video/newsShots.js";
 import { parseSlots } from "./integrations/trendSlots.js";
 
 function provider(name: string): "real" | "mock" {
@@ -93,6 +94,15 @@ function geminiWebImages(): GeminiWebImages | undefined {
     model,
     timeoutSec: num("GEMINI_WEB_TIMEOUT_SEC", 360),
   });
+}
+
+/**
+ * The headless Chrome of the news-source step (newsShots.ts): the machine's own Chrome, a fresh temporary profile each time,
+ * so it never shares a profile with the Gemini web one and can run at the same time. Unset when that Chrome is not there.
+ */
+function newsBrowser(): NonNullable<VideoDeps["newsBrowser"]> | undefined {
+  const chrome = process.env.GEMINI_WEB_CHROME || "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome";
+  return existsSync(chrome) ? (docs, opts) => browseSources(docs, { ...opts, chrome }) : undefined;
 }
 
 /**
@@ -467,6 +477,7 @@ export function buildVideoDeps(muse?: MuseAgent): VideoDeps {
     aiFixModels: { review: process.env.VIDEO_AIFIX_REVIEW_MODEL || "gemini-4-hydrogen-medium", propose: process.env.VIDEO_AIFIX_MODEL || "gemini-4-neon-high" },
     geminiWeb: geminiWebImages(),
     filmWatch: filmWatcher(),
+    newsBrowser: newsBrowser(),
     geminiWebAttempts: num("GEMINI_WEB_ATTEMPTS", 5),
     claude,
     tts,

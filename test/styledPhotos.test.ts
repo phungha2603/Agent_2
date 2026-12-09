@@ -1,4 +1,4 @@
-import { mkdtemp, readFile, readdir } from "node:fs/promises";
+import { mkdtemp, readFile, readdir, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { describe, expect, it } from "vitest";
@@ -78,6 +78,21 @@ describe("downloadSourcePhotos", () => {
   });
 });
 
+describe("downloadSourcePhotos and headline screenshots", () => {
+  it("keeps a headline screenshot already in photos.json, next to Commons pictures", async () => {
+    const dir = await mkdtemp(path.join(os.tmpdir(), "photos-"));
+    const head = { file: "headline-1.png", url: "https://dantri.com.vn/a", page: "https://dantri.com.vn/a", site: "Dân trí", kind: "headline", caption: "Haaland ghi bàn" };
+    const commons = { file: "commons-1.jpg", url: "https://upload.example/c.jpg", page: "https://commons.example/c", site: "Wikimedia Commons", kind: "commons" };
+    await writeFile(path.join(dir, "photos.json"), JSON.stringify([head, { file: "src-1-1.jpg", url: "u", page: "p", site: "s", kind: "og" }, commons]));
+    const fetchImpl = (async () => new Response(png(800, 600), { headers: { "content-type": "image/png" } })) as typeof fetch;
+    const out = await downloadSourcePhotos([{ url: "https://news.example/a", photos: [{ url: "https://cdn.example/p.png", kind: "og" }] }], dir, { fetchImpl });
+    expect(out).toHaveLength(1);
+    const json = JSON.parse(await readFile(path.join(dir, "photos.json"), "utf8"));
+    expect(json.map((p: { kind: string }) => p.kind)).toEqual(["og", "headline", "commons"]);
+    expect(json[1]).toMatchObject(head);
+  });
+});
+
 describe("commons-photo.mjs", () => {
   it("takes CC0, public domain, CC BY and CC BY-SA only", async () => {
     const { allowedLicense } = await import("../src/integrations/video/commonsPhoto.mjs");
@@ -140,6 +155,20 @@ describe("prompts of a styled film with real photographs", () => {
     expect(p).toContain("except in the photographs below");
   });
 
+  it("headline screenshots: the four script prompts and the builder hear about them, and only when there are some", () => {
+    const head = { file: "headline-1.png", url: "https://dantri.com.vn/a", page: "https://dantri.com.vn/a", site: "Dân trí", kind: "headline" as const, caption: "Haaland ghi bàn", published: "2026-12-09 05:46" };
+    const on = { ...job(true), sourcePhotos: { on: true, fetched: true, items: [item, head] } };
+    for (const p of [scriptPrompt({ job: on, brief: "b" }), polishPrompt(on, script, "b", []), scriptCritiquePrompt(on, "b", script), scriptReviewPrompt(on, "b", script)]) {
+      expect(p).toContain(p.startsWith("SCRIPT CRITIQUE") ? "Ảnh chụp tiêu đề các bài báo nguồn" : "Headline screenshots of the source articles");
+      expect(p).toContain('headline-1.png · Dân trí · "Haaland ghi bàn" · ');
+    }
+    expect(scriptPrompt({ job: job(true), brief: "b" })).not.toContain("Headline screenshots");
+    const p = styledFilmPrompt({ lib: "/lib", style, project: "/p", script, format: "short", seconds: 60, photos: { items: [item, head], commons: true } } as any);
+    expect(p).toContain("Headline screenshots (sources/headline-*.png");
+    expect(p).toContain("ảnh chụp tiêu đề, trích dẫn tin tức");
+    expect(film(true)).not.toContain("Headline screenshots");
+  });
+
   it("tells the picker and the reviewers that a photograph is not a fault", () => {
     expect(stylePickPrompt({ job: job(true), brief: "b", styles: [style], who: "claude" })).not.toContain("— no photographs");
     expect(stylePickPrompt({ job: job(false), brief: "b", styles: [style], who: "claude" })).toContain("— no photographs");
@@ -179,5 +208,38 @@ describe("credits of the photographs", () => {
     expect(out.description).toContain("Nguồn ảnh:\n• Ibex73 / Wikimedia Commons — CC BY 4.0");
     expect(publishText(script, undefined, undefined, "en", photoCreditLines(credits)).description).toContain("Photo credits:");
     expect(publishText(script).description).toBe("d");
+  });
+
+  const headCredit = "photo: sources/headline-1.png | Dân trí | © Dân trí, ảnh chụp tiêu đề, trích dẫn tin tức | https://dantri.com.vn/a";
+
+  it("keeps screenshots of headlines apart from the news photographs", () => {
+    const c = photoCredits(`${credits}\n${headCredit}`);
+    expect(c.headlines).toEqual([headCredit]);
+    expect(c.news).toHaveLength(1);
+    expect(c.open).toHaveLength(1);
+    const lines = photoCreditLines(`${credits}\n${headCredit}`);
+    expect(lines[lines.length - 1]).toContain("Dân trí");
+  });
+
+  it("a film with only headline screenshots passes the rights check; a news photograph still does not", () => {
+    const job = { engine: "styled" } as any;
+    const only = rightsChecks(job, { clonedVoices: [], voicesUsed: [], filmCredits: `- Be Vietnam Pro — OFL-1.1\n${headCredit}` });
+    expect(only.find((c) => /^Ảnh chụp tiêu đề: 1 bài báo/.test(c.text))?.ok).toBe(true);
+    expect(only.some((c) => /^Ảnh thật/.test(c.text))).toBe(false);
+    expect(only.some((c) => !c.ok && /Ảnh/.test(c.text))).toBe(false);
+    expect(only.some((c) => /có ảnh chụp tiêu đề bài báo làm nguồn/.test(c.text))).toBe(true);
+    const both = rightsChecks(job, { clonedVoices: [], voicesUsed: [], filmCredits: `${credits}\n${headCredit}` });
+    expect(both.some((c) => !c.ok && /Ảnh thật: 1 ảnh của báo/.test(c.text))).toBe(true);
+    expect(both.find((c) => /^Ảnh chụp tiêu đề/.test(c.text))?.ok).toBe(true);
+  });
+
+  it("lists the articles as 'Nguồn tin' ahead of 'Nguồn ảnh'", () => {
+    const script = { title: "t", description: "d", tags: [], thumbnailText: "x", scenes: [] } as any;
+    const sources = ["Dân trí — Haaland ghi bàn (09/12/2026) — https://dantri.com.vn/a"];
+    const out = publishText(script, undefined, undefined, "vi", photoCreditLines(credits), sources).description;
+    expect(out).toContain("Nguồn tin:\n• Dân trí — Haaland ghi bàn (09/12/2026)");
+    expect(out.indexOf("Nguồn tin:")).toBeLessThan(out.indexOf("Nguồn ảnh:"));
+    expect(publishText(script, undefined, undefined, "en", [], sources).description).toContain("Sources:\n• Dân trí");
+    expect(publishText(script, undefined, undefined, "vi", [], []).description).toBe("d");
   });
 });

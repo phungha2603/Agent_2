@@ -165,7 +165,7 @@ function renderVideo() {
               <label class="panel-sub">Phong cách <select id="vid-style"><option value="">Đang tải phong cách…</option></select></label>
               <div id="vid-style-blurb" class="muted small"></div>
               <label class="panel-sub vid-check"><input type="checkbox" id="vid-auto-approve" /> Tự duyệt: không dừng ở bước duyệt kịch bản, chạy thẳng tới bước xem video. Dừng báo lỗi nếu Claude chưa duyệt kịch bản hoặc hai AI chưa thống nhất phong cách.</label>
-              <label class="panel-sub vid-check"><input type="checkbox" id="vid-source-photos" checked /> Dùng ảnh thật: ảnh và logo từ các link nguồn, ảnh giấy phép mở từ Wikimedia Commons. Ảnh báo có bản quyền: phim chỉ trích dẫn và ghi nguồn trên hình, YouTube vẫn có thể báo vi phạm.</label>
+              <label class="panel-sub vid-check"><input type="checkbox" id="vid-source-photos" checked /> Dùng ảnh thật: ảnh và logo từ các link nguồn, ảnh chụp tiêu đề bài báo, ảnh giấy phép mở từ Wikimedia Commons. Ảnh báo có bản quyền: phim chỉ trích dẫn và ghi nguồn trên hình, YouTube vẫn có thể báo vi phạm.</label>
               <div class="muted small">Hình, nhạc, phụ đề đều do code vẽ, trên kịch bản bạn duyệt và giọng VieNeu; tốn nhiều hạn mức Claude. Không dùng ảnh hay video do AI tạo. Xem mẫu: <a href="https://lemomo-ai.github.io/lemo-opuscar/" target="_blank" rel="noopener">thư viện Lemo-Opuscar</a>.</div>
             </div>
             <div id="vid-lr" class="vid-lr" hidden>

@@ -1,7 +1,8 @@
 import { lookup } from "node:dns/promises";
 import { isIP } from "node:net";
+import { articleMeta, formatDate, outletName } from "./newsSources.js";
 import { photoCandidates } from "./sourcePhotos.js";
-import type { Audience, Hook, PhotoCandidate, VideoJob } from "./types.js";
+import { langOf, type ArticleMeta, type Audience, type Hook, type PhotoCandidate, type VideoJob } from "./types.js";
 
 /**
  * The CEO's quick controls for an explainer — who it is for, how it opens,
@@ -199,7 +200,7 @@ export function htmlText(html: string): string {
 }
 
 /** Reads each link in the pasted material; a link that fails is listed with its error and the writers are told. */
-export async function fetchSources(text: string, fetchImpl: typeof fetch = fetch): Promise<{ url: string; text?: string; error?: string; photos?: PhotoCandidate[] }[]> {
+export async function fetchSources(text: string, fetchImpl: typeof fetch = fetch): Promise<{ url: string; text?: string; error?: string; photos?: PhotoCandidate[]; meta?: ArticleMeta }[]> {
   const resolveDns = fetchImpl === fetch;
   return Promise.all(
     linksIn(text).map(async (url) => {
@@ -227,7 +228,7 @@ export async function fetchSources(text: string, fetchImpl: typeof fetch = fetch
         const plain = (type.includes("html") ? htmlText(body) : body.trim()).slice(0, MAX_DOC);
         if (plain.length < 200) return { url, error: "trang gần như không có chữ (có thể cần đăng nhập hoặc chạy JavaScript)" };
         const photos = type.includes("html") ? photoCandidates(body, currentUrl) : [];
-        return { url, text: plain, ...(photos.length ? { photos } : {}) };
+        return { url, text: plain, ...(photos.length ? { photos } : {}), ...(type.includes("html") ? { meta: articleMeta(body, currentUrl) } : {}) };
       } catch (e) {
         return { url, error: (e as Error).name === "TimeoutError" ? "quá 15 giây" : (e as Error).message };
       }
@@ -268,6 +269,15 @@ export function referenceBlock(brief: string, use: "write" | "review" | "edit"):
 
 function sourceBlock(job: VideoJob): string {
   if (!job.sources?.trim()) return "";
-  const docs = (job.sourceDocs ?? []).map((d) => (d.text ? `[Linked page ${d.url}]\n${d.text}` : `[Linked page ${d.url} could not be read: ${d.error}. Do not guess what it says.]`));
+  // A styled film names its sources aloud and on screen, so each page carries an id the writers can cite and the outlet, headline and date it was published with.
+  const styled = (job as { engine?: string }).engine === "styled";
+  const docs = (job.sourceDocs ?? []).map((d, i) => {
+    if (styled && i < 5) {
+      if (!d.text) return `[S${i + 1} ${d.url} could not be read: ${d.error}. Do not guess what it says.]`;
+      const date = formatDate(d.meta?.published, langOf(job));
+      return `[S${i + 1}${[d.meta?.site || outletName(d.url), d.meta?.title && `"${d.meta.title}"`, date, d.url].filter(Boolean).map((x) => ` · ${x}`).join("")}]\n${d.text}`;
+    }
+    return d.text ? `[Linked page ${d.url}]\n${d.text}` : `[Linked page ${d.url} could not be read: ${d.error}. Do not guess what it says.]`;
+  });
   return ["=== Reference material ===", job.sources.trim(), ...docs, "=== End of reference material ==="].join("\n").slice(0, MAX_IN_PROMPT);
 }
