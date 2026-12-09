@@ -11,7 +11,7 @@
       "url": "https://github.com/phungha2603/Agent_2.git",
       "provider": "github",
       "link_mode": "local-only",
-      "revision": "b7d9fe69f6fdd128824aca7beb80156249a3fb9c"
+      "revision": "7012b430f29ec5b3bcb157c28813fbd25a4a6681"
     },
     "translations": {
       "page.title": "{title}",
@@ -125,12 +125,12 @@
       "sources": [
         {
           "path": "src/integrations/video/service.ts",
-          "line": 1187,
+          "line": 1244,
           "label": "decideScript"
         },
         {
           "path": "src/integrations/video/service.ts",
-          "line": 1921,
+          "line": 2058,
           "label": "setFilmStyle"
         }
       ]
@@ -145,7 +145,7 @@
       "sources": [
         {
           "path": "src/integrations/video/service.ts",
-          "line": 1948,
+          "line": 2075,
           "label": "produceStyled"
         }
       ]
@@ -156,11 +156,11 @@
       "col": 2,
       "type": "backend",
       "label": "Dựng cả phim bằng code",
-      "sublabel": "vùng an toàn · 24 khung/giây · 30–90 phút",
+      "sublabel": "an toàn · 24 fps · đuôi phim 3 giây",
       "sources": [
         {
           "path": "src/integrations/video/styledFilm.ts",
-          "line": 711,
+          "line": 771,
           "label": "buildStyledFilm"
         }
       ]
@@ -174,13 +174,13 @@
       "sublabel": "giọng, nhạc, tiếng bút · 0 token",
       "sources": [
         {
-          "path": "src/integrations/video/service.ts",
-          "line": 2157,
+          "path": "src/integrations/video/styledRun.ts",
+          "line": 277,
           "label": "measureStems"
         },
         {
           "path": "src/integrations/video/styledFilm.ts",
-          "line": 555,
+          "line": 595,
           "label": "stemProblems"
         }
       ]
@@ -191,12 +191,17 @@
       "col": 3,
       "type": "security",
       "label": "Máy đo bản dựng",
-      "sublabel": "chữ, khung đen, độ ồn tổng · 0 token",
+      "sublabel": "chữ, khung đen, độ ồn, đuôi phim · 0 token",
       "sources": [
         {
-          "path": "src/integrations/video/service.ts",
-          "line": 2127,
+          "path": "src/integrations/video/styledRun.ts",
+          "line": 228,
           "label": "measureStyledFilm"
+        },
+        {
+          "path": "src/integrations/video/styledRun.ts",
+          "line": 261,
+          "label": "measureEnding"
         }
       ]
     },
@@ -206,11 +211,11 @@
       "col": 3,
       "type": "security",
       "label": "Gemini xem bản dựng",
-      "sublabel": "cả phim (Gemini web) hoặc khung hình",
+      "sublabel": "cả phim hoặc khung hình · cả đuôi phim",
       "sources": [
         {
-          "path": "src/integrations/video/service.ts",
-          "line": 2209,
+          "path": "src/integrations/video/styledRun.ts",
+          "line": 331,
           "label": "reviewStyledFilm"
         }
       ]
@@ -225,7 +230,7 @@
       "sources": [
         {
           "path": "src/integrations/video/styledFilm.ts",
-          "line": 985,
+          "line": 1049,
           "label": "fixStyledFilm"
         }
       ]
@@ -236,11 +241,11 @@
       "col": 5,
       "type": "cloud",
       "label": "SEO",
-      "sublabel": "model nhẹ: tiêu đề, mô tả, ảnh bìa",
+      "sublabel": "tiêu đề, mô tả có Nguồn tin, ảnh bìa",
       "sources": [
         {
           "path": "src/integrations/video/service.ts",
-          "line": 2828,
+          "line": 2570,
           "label": "seoJob"
         }
       ]
@@ -255,7 +260,7 @@
       "sources": [
         {
           "path": "src/integrations/video/service.ts",
-          "line": 1209,
+          "line": 1266,
           "label": "decideFinal"
         }
       ]
@@ -333,7 +338,7 @@
       "dot": "cyan",
       "title": "Soát bản dựng",
       "items": [
-        "Máy đo (vòng 1): đọc vị trí mọi khối chữ của trang phim suốt thời lượng, tìm chữ ngoài vùng an toàn, bị phụ đề đè, đè nhau; tìm quãng đen; đo độ ồn tổng và độ ồn từng lớp (stems) so với giọng: tiếng bút/phấn phải thấp hơn giọng 20–24 LU, nhạc 14–18 LU; thiếu stems cũng là lỗi",
+        "Máy đo (vòng 1): đọc vị trí mọi khối chữ của trang phim suốt thời lượng, tìm chữ ngoài vùng an toàn, bị phụ đề đè, đè nhau; tìm quãng đen; đo độ ồn tổng và độ ồn từng lớp (stems) so với giọng: tiếng bút/phấn phải thấp hơn giọng 20–24 LU, nhạc 14–18 LU; thiếu stems cũng là lỗi; đuôi phim: phim phải kéo dài 3 giây sau chữ cuối và nhạc tắt dần tới khung cuối, không bị cắt hay im lặng",
         "Gemini xem cả phim có tiếng trên Gemini web khi bật; không được thì xem khung hình qua agy: mỗi cảnh một khung 0,85 giây sau từ khớp hình và một khung gần cuối cảnh",
         "Có lỗi: Claude sửa cả ghi chú máy đo lẫn ghi chú Gemini, dựng lại, Gemini xem lại; dừng khi một lần xem không còn lỗi, tối đa 4 vòng",
         "Hết 4 vòng: lần sửa cuối chưa được xem lại, các giây có lỗi hiện ở màn xem video",
@@ -346,8 +351,9 @@
       "title": "Claude dựng phim nhận gì",
       "items": [
         "Kịch bản đã duyệt, phong cách và hướng hình đã thống nhất, ghi chú và đối tượng người xem bạn đặt lúc tạo",
-        "Giọng đọc đã thu, mốc giây từng chữ, đầu/cuối từng cảnh, giây đọc tới từ khớp hình, phụ đề đã gom sẵn, quãng lặng trước cú ngoặt",
+        "Giọng đọc đã thu, mốc giây từng chữ, đầu/cuối từng cảnh, giây đọc tới từ khớp hình, phụ đề đã gom sẵn, quãng lặng trước cú ngoặt và trước cảnh cuối, mốc đuôi phim",
         "Mô tả vật thật từ bản nghiên cứu (mục 6), font tiếng Việt có sẵn trên máy",
+        "Nguồn tin: tên báo, tiêu đề, ngày của từng link, nhãn nguồn từng cảnh, dòng nguồn cho đuôi phim, ảnh chụp tiêu đề bài báo (hoặc chỉ dẫn vẽ thẻ tiêu đề khi chụp lỗi)",
         "Hướng dẫn của Lemo-Opuscar và STYLE.md của phong cách (đọc từ bản clone trên máy); brief của ta đứng trên: bản đồ theo Việt Nam, 24 khung/giây, mức âm thanh (đo bằng LU, ghi stems), vùng an toàn; có ảnh thật từ nguồn tin thì kèm danh sách ảnh, công cụ Commons và luật ghi nguồn trên hình",
         "Giao nộp: phim, phụ đề, danh sách nguồn nhạc cụ và font, ảnh bìa không phụ đề"
       ]

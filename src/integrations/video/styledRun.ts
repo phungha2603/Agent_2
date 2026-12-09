@@ -1,3 +1,4 @@
+import { agyNeedsCeo } from "../../agents/antigravity.js";
 import { copyFile, mkdir, readdir, rm, stat, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { saidAt } from "./shots.js";
@@ -5,7 +6,8 @@ import { measureMix, shortTermLoudness } from "./music.js";
 import { run } from "./clipTools.js";
 import { spawn } from "node:child_process";
 import { childEnv } from "./env.js";
-import { FILM_CHECK, FILM_REVIEW_ROUNDS, MIX_KIT, SCENES_SHEET, sceneSheet, FRAME, buildStyledFilm, checkIssues, cuesSrt, filmCues, isStyleChange, mixProblem, stemProblems, STEM_RULES, filmReviewPrompt, filmWatchPrompt, fixStyledFilm, parseBlack, parseFilmCheck, parseFilmReview, parseFilmWatch, realitySection, reviewTimes, safeArg, type FilmBrief, type FilmCue, type FilmFrame, type FilmIssue, type FilmStyle, type FixMode } from "./styledFilm.js";
+import { outroSourceLine, sourceRefs, sourceTag } from "./newsSources.js";
+import { FILM_CHECK, FILM_REVIEW_ROUNDS, MIX_KIT, OUTRO_SEC, SCENES_SHEET, sceneSheet, FRAME, buildStyledFilm, checkIssues, cuesSrt, filmCues, isStyleChange, mixProblem, stemProblems, STEM_RULES, filmReviewPrompt, filmWatchPrompt, fixStyledFilm, endingProblem, parseBlack, parseFilmCheck, parseRmsSeries, parseFilmReview, parseFilmWatch, realitySection, reviewTimes, safeArg, type FilmBrief, type FilmCue, type FilmFrame, type FilmIssue, type FilmStyle, type FixMode } from "./styledFilm.js";
 import { langOf } from "./types.js";
 import type { SceneAsset } from "./types.js";
 import { COMMONS_PHOTO_SRC, MIX_KIT_SRC, FILM_CHECK_SRC, exists, hash, now, type FilmSpan, type JobWithSource, type VideoService } from "./service.js";
@@ -72,7 +74,11 @@ export async function produceStyled(
     at += a.durationSec;
   }
   const cues = filmCues(lines, at, job.format);
-  await writeFile(path.join(project, "narration.json"), JSON.stringify({ seconds: +at.toFixed(3), scenes: spans, cues, lines, words }, null, 1));
+  // Films made under the ending rules hold their closing picture after the last word; the narration's own length stays `seconds`.
+  const refs = sourceRefs(job);
+  const sourceLine = job.styled?.ending ? outroSourceLine(refs, langOf(job)) : undefined;
+  const outro = job.styled?.ending ? { start: +at.toFixed(3), end: +(at + OUTRO_SEC).toFixed(3), ...(sourceLine ? { sourceLine } : {}) } : undefined;
+  await writeFile(path.join(project, "narration.json"), JSON.stringify({ seconds: +at.toFixed(3), scenes: spans, ...(outro ? { outro: { start: outro.start, end: outro.end } } : {}), cues, lines, words }, null, 1));
   const st = job.styled!;
   st.spans = spans.map(({ scene, start, end }) => ({ scene, start, end }));
   const style = (await host.filmStyles()).find((s) => s.slug === st.slug);
@@ -91,7 +97,7 @@ export async function produceStyled(
   }
   const check = await copyFile(FILM_CHECK_SRC, path.join(project, FILM_CHECK)).then(() => true, () => false);
   // What every build would otherwise write or read again: the scenes as one page, the mixing plumbing.
-  await writeFile(path.join(project, SCENES_SHEET), sceneSheet(script, spans, at));
+  await writeFile(path.join(project, SCENES_SHEET), sceneSheet(script, spans, at, outro, { refs, lang: langOf(job) }));
   const kit = await copyFile(MIX_KIT_SRC, path.join(project, MIX_KIT)).then(() => true, () => false);
   const brief: FilmBrief & { model?: string } = {
     language: job.language,
@@ -101,6 +107,9 @@ export async function produceStyled(
     script,
     format: job.format,
     seconds: at,
+    outro: outro ? OUTRO_SEC : undefined,
+    sources: refs,
+    sourceLine,
     idea: st.idea,
     notes: [...requests, ...(st.filmNotes ?? [])],
     ownerNotes: job.notes,
@@ -245,7 +254,24 @@ async function measureStyledFilm(
   const mixBad = mixProblem(await measureMix(film, host.deps.ffmpeg).catch(() => undefined));
   if (mixBad) issues.push({ scene: 1, at: 0, problem: `Âm thanh cả phim lệch mục tiêu: ${mixBad}`, fix: "Hạ hoặc nâng bản mix, xử lý đỉnh âm, rồi mux lại bằng mux.sh", source: "check" });
   issues.push(...(await measureStems(host, job, brief.project, sceneAt)));
+  if (brief.outro) issues.push(...(await measureEnding(host, job, film, brief.outro, spans, signal)));
   return issues;
+}
+
+/** The outro of a film made under the ending rules: held after the last word, the music resolving to silence by the last frame. */
+async function measureEnding(host: StyledHost, job: JobWithSource, film: string, outro: number, spans: FilmSpan[], signal: AbortSignal): Promise<FilmIssue[]> {
+  const voiceEnd = spans[spans.length - 1]?.end ?? 0;
+  const duration = await host.clipTools().duration(film);
+  const out = await outputOf(host.deps.ffmpeg ?? "ffmpeg", ["-hide_banner", "-nostats", "-ss", String(voiceEnd), "-i", film, "-vn", "-af", "aresample=48000,asetnsamples=n=4800:p=0,astats=metadata=1:reset=1,ametadata=mode=print:key=lavfi.astats.Overall.RMS_level:file=-", "-f", "null", "-"], signal, 120_000);
+  if (signal.aborted) return [];
+  const rms = parseRmsSeries(out);
+  if (duration === undefined || !rms.length) {
+    host.log(job, "⚠ Máy chưa đo được đuôi phim (ffmpeg không đọc được âm thanh sau chữ cuối).");
+    return [];
+  }
+  const problem = endingProblem({ duration, voiceEnd, outro, rms });
+  host.log(job, `Máy đo đuôi phim: ${(duration - voiceEnd).toFixed(1)} giây sau chữ cuối, tiếng ở khung cuối ${rms[rms.length - 1].toFixed(0)} dBFS.`);
+  return problem ? [{ scene: spans.length, at: +voiceEnd.toFixed(1), problem, fix: 'Kéo dài phim tới hết đuôi phim (narration.json "outro"), giữ hình kết, cho nhạc đi tới nốt kết rồi tắt dần tới khung cuối; mux lại', source: "check" }] : [];
 }
 
 /** The layers the builder wrote to out/stems against the voice: notes for the builder when the pen, chalk or music sits too close to it. */
@@ -339,6 +365,17 @@ async function reviewStyledFilm(
       const heard = cues.find((c) => t.at >= c.start && t.at <= c.end) ?? cues.filter((c) => c.start <= t.at).pop();
       frames.push({ file, scene: t.scene, at: t.at, said: heard?.text ?? "", trigger: t.trigger ? spans[t.scene - 1].trigger?.words : undefined, picture: job.script!.scenes[t.scene - 1].visual });
     }
+    // A film with an outro: one more look at the closing picture, after the last word.
+    if (job.styled?.ending && spans.length) {
+      const start = spans[spans.length - 1].end;
+      const at = +(start + OUTRO_SEC * 0.7).toFixed(1);
+      const total = await host.clipTools().duration(film);
+      const file = path.join(out, `frame-${String(frames.length + 1).padStart(2, "0")}.jpg`);
+      const line = outroSourceLine(sourceRefs(job), langOf(job));
+      if (total !== undefined && at <= total - 0.2 && (await host.frameAt(film, file, at, signal))) {
+        frames.push({ file, scene: spans.length, at, said: "", outro: true, picture: `the outro: the closing picture of the film, complete and holding; nothing new arrives${line ? `; a small line reads "${line}"` : ""}` });
+      }
+    }
     if (!frames.length) throw new Error("không lấy được khung hình nào từ film.mp4");
     host.log(job, `Vòng ${earlier.length + 1}/${cap}: Gemini ${model} xem ${frames.length} khung hình của phim${earlier.length ? " sau khi Claude sửa" : ""}: chữ tiếng Việt, phụ đề, hình có khớp lời…`);
     // The groups go to agy together; its own queue (ANTIGRAVITY_CONCURRENCY) decides how many run at once.
@@ -368,7 +405,7 @@ async function reviewStyledFilm(
     for (const r of settled) {
       if (r.status === "fulfilled") found.push(r.value);
       else {
-        if ((r.reason as Error)?.name === "AntigravitySignedOut") throw r.reason;
+        if (agyNeedsCeo(r.reason)) throw r.reason;
         failedGroups++;
         if (!signal.aborted) host.log(job, `⚠ Một nhóm khung hình không xem được (${(r.reason as Error)?.message?.slice(0, 160) ?? "lỗi"}) — tiếp tục với các nhóm còn lại.`);
       }
@@ -379,7 +416,7 @@ async function reviewStyledFilm(
     return { issues, via: "frames" };
   } catch (e) {
     if (signal.aborted) return undefined;
-    if ((e as Error).name === "AntigravitySignedOut") throw e;
+    if (agyNeedsCeo(e)) throw e;
     host.log(job, `⚠ Gemini không xem được bản dựng (${(e as Error).message.slice(0, 200)}) — dùng phim như Claude đã dựng.`);
     return undefined;
   }
@@ -409,6 +446,7 @@ async function watchStyledFilm(
   const small = path.join(out, "film-watch.mp4");
   await run(host.deps.ffmpeg ?? "ffmpeg", ["-v", "error", "-y", "-i", film, "-vf", "scale='if(gt(iw,ih),-2,720)':'if(gt(iw,ih),720,-2)'", "-c:v", "libx264", "-preset", "veryfast", "-crf", "28", "-c:a", "aac", "-b:a", "64k", "-ac", "1", "-movflags", "+faststart", small], 800, { signal, timeoutMs: 600_000 });
   const seconds = (await host.clipTools().duration(small)) ?? spans[spans.length - 1]?.end ?? 0;
+  const refs = sourceRefs(job);
   const scenes = spans.map((sp, i) => ({
     scene: sp.scene,
     start: sp.start,
@@ -416,8 +454,11 @@ async function watchStyledFilm(
     said: cues.filter((c) => c.scene === sp.scene).map((c) => c.text).join(" "),
     picture: job.script!.scenes[i].visual,
     trigger: sp.trigger,
+    sourceTag: sourceTag(job.script!.scenes[i].source, refs, langOf(job)),
   }));
-  const prompt = filmWatchPrompt({ language: job.language, photos: !!job.sourcePhotos?.on, title: job.script!.title, style, format: job.format, idea: job.styled?.idea, seconds, scenes, earlier });
+  const voiceEnd = spans[spans.length - 1]?.end ?? 0;
+  const outro = job.styled?.ending ? { start: voiceEnd, end: voiceEnd + OUTRO_SEC, sourceLine: outroSourceLine(refs, langOf(job)) } : undefined;
+  const prompt = filmWatchPrompt({ outro, language: job.language, photos: !!job.sourcePhotos?.on, title: job.script!.title, style, format: job.format, idea: job.styled?.idea, seconds, scenes, earlier });
   host.log(job, `Vòng ${earlier.length + 1}/${cap}: Gemini ${model} xem cả phim (${Math.round(seconds)} giây) trên gemini.google.com${earlier.length ? " sau khi Claude sửa" : ""}: chữ tiếng Việt, phụ đề, hình khớp lời, chuyển động và âm thanh…`);
   const text = await watch(prompt, [small], signal);
   let issues: FilmIssue[];

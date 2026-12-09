@@ -79,6 +79,8 @@ export interface Scene {
   callout?: Callout;
   /** Styled films, at most two scenes of a script: a short silence is put into the narration before this scene. */
   beat?: SceneBeat;
+  /** Styled films: ids ("S1"…"S5", at most two) of the owner's sources this scene's facts come from; the film shows a small credit for them. */
+  source?: string[];
 }
 
 export interface Script {
@@ -257,13 +259,23 @@ export interface SourcePhoto {
   site: string;
   caption?: string;
   alt?: string;
-  kind: "og" | "figure" | "img" | "commons";
+  kind: "og" | "figure" | "img" | "commons" | "headline";
+  /** Headline screenshots only: the article's publication date as the page gives it. */
+  published?: string;
   width?: number;
   height?: number;
   /** Commons only: the author, the licence ("CC BY-SA 4.0"…) and its page. */
   author?: string;
   license?: string;
   licenseUrl?: string;
+}
+
+/** What a news page says about itself: outlet, headline, publication time and author. */
+export interface ArticleMeta {
+  site: string;
+  title?: string;
+  published?: string;
+  author?: string;
 }
 
 /** An image a page offers, before it is downloaded. */
@@ -290,7 +302,9 @@ export interface VideoJob {
   /** Reference material pasted by the CEO: text, notes or links. */
   sources?: string;
   /** Text read from the links in `sources` (once, at research). */
-  sourceDocs?: { url: string; text?: string; error?: string; photos?: PhotoCandidate[] }[];
+  sourceDocs?: { url: string; text?: string; error?: string; photos?: PhotoCandidate[]; meta?: ArticleMeta; /** The link the owner gave when `url` is the article it opened onto (a Google News link). */ via?: string }[];
+  /** Styled films: unreadable links were reopened in a headless Chrome and headlines screenshotted (done once). */
+  sourcesBrowsed?: true;
   /** Styled films: use real photographs and logos from the sources (and Wikimedia Commons). `items` are the ones downloaded. */
   sourcePhotos?: { on: true; fetched?: boolean; items?: SourcePhoto[] };
   /** The CEO's wish for the background music's mood (any language); the writer must follow it. */

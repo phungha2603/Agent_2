@@ -9,7 +9,7 @@ import type { ProjectConfig } from "./types.js";
 import type { Agents } from "./orchestrator/pipeline.js";
 import type { PipelineConfig, VisualConfig } from "./orchestrator/pipeline.js";
 import { createMockAgent } from "./agents/mock.js";
-import { createAntigravityRunner, type StrongGemini } from "./agents/antigravity.js";
+import { createAntigravityRunner, type AntigravityBlocked, type StrongGemini } from "./agents/antigravity.js";
 import { createGeminiAgent } from "./agents/gemini.js";
 import { createGeminiWebImages, type GeminiWebImages } from "./integrations/video/geminiWeb.js";
 import { createGeminiWebMcp } from "./integrations/video/geminiWebMcp.js";
@@ -39,6 +39,7 @@ import { createHeavyLock, heavy } from "./integrations/video/heavy.js";
 import { createReaVideo } from "./integrations/video/aiLook.js";
 import { createAcestepMusic, createOpenverseMusic } from "./integrations/video/music.js";
 import { createLumreels } from "./integrations/video/lumreels.js";
+import { browseSources } from "./integrations/video/newsShots.js";
 import { parseSlots } from "./integrations/trendSlots.js";
 
 function provider(name: string): "real" | "mock" {
@@ -96,6 +97,15 @@ function geminiWebImages(): GeminiWebImages | undefined {
 }
 
 /**
+ * The headless Chrome of the news-source step (newsShots.ts): the machine's own Chrome, a fresh temporary profile each time,
+ * so it never shares a profile with the Gemini web one and can run at the same time. Unset when that Chrome is not there.
+ */
+function newsBrowser(): NonNullable<VideoDeps["newsBrowser"]> | undefined {
+  const chrome = process.env.GEMINI_WEB_CHROME || "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome";
+  return existsSync(chrome) ? (docs, opts) => browseSources(docs, { ...opts, chrome }) : undefined;
+}
+
+/**
  * VIDEO_FILM_REVIEW_VIA=mcp|web — Gemini watches the whole styled film as a video on gemini.google.com
  * (VIDEO_FILM_WATCH_MODEL, default Hydrogen high), in the profile signed in with `npm run gemini-web:login`.
  * `mcp` drives Chrome through chrome-devtools-mcp and falls back to Playwright when that fails; `web` is Playwright alone.
@@ -133,6 +143,15 @@ function filmWatcher(): { model: string; watch: NonNullable<GeminiWebImages["wat
 }
 
 let strongGemini: StrongGemini | undefined;
+let agyBlockedHandler: ((err: AntigravityBlocked) => void) | undefined;
+/** Told once when Google blocks agy's account (the dashboard sends it to Telegram). */
+export function onAgyBlocked(fn: (err: AntigravityBlocked) => void): void {
+  agyBlockedHandler = fn;
+}
+/** The CEO reran something after verifying the account: agy calls are tried again. */
+export function unblockAgy(): void {
+  strongGemini?.unblock?.();
+}
 /**
  * GEMINI_MODEL_STRONG (e.g. gemini-4-neon-medium) runs through the
  * Antigravity CLI the CEO is signed into, not the API keys. One runner for
@@ -151,6 +170,7 @@ function geminiStrong(): StrongGemini | undefined {
     concurrency: Math.max(1, num("ANTIGRAVITY_CONCURRENCY", 1)),
     compactTokens: num("ANTIGRAVITY_COMPACT_TOKENS", 40_000),
     sessionIdleHours: num("ANTIGRAVITY_SESSION_IDLE_HOURS", 48),
+    onBlocked: (err) => agyBlockedHandler?.(err),
   });
   return strongGemini;
 }
@@ -467,6 +487,7 @@ export function buildVideoDeps(muse?: MuseAgent): VideoDeps {
     aiFixModels: { review: process.env.VIDEO_AIFIX_REVIEW_MODEL || "gemini-4-hydrogen-medium", propose: process.env.VIDEO_AIFIX_MODEL || "gemini-4-neon-high" },
     geminiWeb: geminiWebImages(),
     filmWatch: filmWatcher(),
+    newsBrowser: newsBrowser(),
     geminiWebAttempts: num("GEMINI_WEB_ATTEMPTS", 5),
     claude,
     tts,

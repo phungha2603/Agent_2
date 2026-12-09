@@ -9,7 +9,7 @@ import { pipeline } from "node:stream/promises";
 import { fileURLToPath } from "node:url";
 import express, { type NextFunction, type Request, type Response } from "express";
 import { Company, isUserError, UserError } from "../orchestrator/scheduler.js";
-import { buildAgents, buildFbPredictDeps, buildPipelineConfig, buildProjectConfigSnapshot, buildSchedulerSettings, buildTrendRadarDeps, buildVideoDeps, companyModelMap, companyRoleModels } from "../config.js";
+import { buildAgents, buildFbPredictDeps, buildPipelineConfig, buildProjectConfigSnapshot, buildSchedulerSettings, buildTrendRadarDeps, buildVideoDeps, companyModelMap, companyRoleModels, onAgyBlocked, unblockAgy } from "../config.js";
 import { createMacNotifier } from "./notify.js";
 import { batchPhone, createTelegramNotifier } from "./telegram.js";
 import { createGithubOps } from "../verify/gitProject.js";
@@ -292,6 +292,10 @@ company.on("agyQuotaExhausted", (s: { resetAt?: string }) => {
   notifier?.("Công ty AI · Gemini (agy) hết hạn mức", when);
   phone?.("Công ty AI · Gemini (agy) hết hạn mức", `${when}\n${ask}`, "/");
 });
+onAgyBlocked((err) => {
+  notifier?.("Gemini (agy) bị Google chặn", "Cần xác minh tài khoản Google. Mọi lượt agy đã dừng.");
+  phone?.("Gemini (agy) bị Google chặn — mọi lượt agy đã dừng", err.message, "/video");
+});
 contentSeo?.on("change", debounced(300, () => broadcast("contentseo", contentSeo.snapshot()), "seo"));
 video.on("change", debounced(300, () => broadcast("video", video.snapshot()), "video"));
 video.on("finished", (job) => {
@@ -366,7 +370,7 @@ app.post("/api/tasks/:id/decision", route(async (req, res) => {
   });
   ok(res);
 }));
-app.post("/api/tasks/:id/retry", route(async (req, res) => ok(res, await company.retryTask(req.params.id))));
+app.post("/api/tasks/:id/retry", route(async (req, res) => (unblockAgy(), ok(res, await company.retryTask(req.params.id)))));
 app.post("/api/tasks/:id/move", route(async (req, res) => {
   await company.moveTask(req.params.id, str(req.body?.toSlot) ?? "", req.body?.position === "top" ? "top" : "bottom");
   ok(res);
@@ -409,7 +413,7 @@ app.post("/api/rebalance/dismiss", route(async (_req, res) => ok(res, company.di
 app.get("/api/agy-quota", (_req, res) => res.json(company.agyQuotaSnapshot()));
 app.post("/api/agy-quota/decision", route(async (req, res) => ok(res, await company.decideAgyQuota(str(req.body?.choice) ?? ""))));
 app.post("/api/control/pause", route(async (_req, res) => ok(res, await company.pause())));
-app.post("/api/control/resume", route(async (_req, res) => ok(res, await company.resume())));
+app.post("/api/control/resume", route(async (_req, res) => (unblockAgy(), ok(res, await company.resume()))));
 app.post("/api/control/stop", route(async (_req, res) => ok(res, await company.stop())));
 
 /** Opens the macOS folder dialog on the machine running the dashboard and returns the chosen path ("" when cancelled). */
@@ -474,7 +478,7 @@ app.post("/api/plan/:id/project", route(async (req, res) => ok(res, await compan
 app.post("/api/plan/:id/decision", route(async (req, res) =>
   ok(res, await company.decidePlan(req.params.id, Boolean(req.body?.approved), str(req.body?.feedback), planProject(req.body), { allowMissingInputs: req.body?.allowMissingInputs === true, allowDirtyTree: req.body?.allowDirtyTree === true })),
 ));
-app.post("/api/plan/:id/retry", route(async (req, res) => ok(res, await company.retryPlan(req.params.id))));
+app.post("/api/plan/:id/retry", route(async (req, res) => (unblockAgy(), ok(res, await company.retryPlan(req.params.id)))));
 // ---------- "Xu hướng" tab (the Trend Radar tool, a project of its own) ----------
 app.get("/api/trends", (_req, res) => res.json(trends ? trends.snapshot() : null));
 const needTrends = () => {
@@ -655,9 +659,9 @@ app.post("/api/video/jobs/:id/final", route(async (req, res) => ok(res, await vi
 app.post("/api/video/jobs/:id/publish", route(async (req, res) =>
   ok(res, await video.publish(req.params.id, { youtube: req.body?.youtube === true, facebook: req.body?.facebook === true, privacy: str(req.body?.privacy), publishAt: str(req.body?.publishAt) })),
 ));
-app.post("/api/video/jobs/:id/retry", route(async (req, res) => ok(res, await video.retry(req.params.id, req.body?.scene === undefined ? undefined : Number(req.body.scene), str(req.body?.from)))));
+app.post("/api/video/jobs/:id/retry", route(async (req, res) => (unblockAgy(), ok(res, await video.retry(req.params.id, req.body?.scene === undefined ? undefined : Number(req.body.scene), str(req.body?.from))))));
 app.post("/api/video/jobs/:id/pause", route(async (req, res) => ok(res, await video.pause(req.params.id))));
-app.post("/api/video/jobs/:id/resume", route(async (req, res) => ok(res, await video.resume(req.params.id))));
+app.post("/api/video/jobs/:id/resume", route(async (req, res) => (unblockAgy(), ok(res, await video.resume(req.params.id)))));
 app.post("/api/video/jobs/:id/music", route(async (req, res) => ok(res, await video.setMusicMood(req.params.id, String(req.body?.mood ?? "")))));
 app.post("/api/video/jobs/:id/followup", route(async (req, res) => ok(res, { job: await video.createFollowUp(req.params.id, Number(req.body?.index)) })));
 app.post("/api/video/jobs/:id/seo", route(async (req, res) => ok(res, await video.updateSeo(req.params.id, req.body ?? {}))));

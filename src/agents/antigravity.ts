@@ -19,6 +19,10 @@ export interface StrongGemini {
   ask(prompt: string, signal?: AbortSignal, session?: string, extra?: AskExtra): Promise<{ text: string }>;
   /** Deletes a session's conversation (the video is done). */
   end(session: string): Promise<void>;
+  /** The block Google put on the account, while every call fails with it (see AntigravityBlocked). */
+  blocked?(): AntigravityBlocked | undefined;
+  /** The CEO says the account is verified: calls try agy again. */
+  unblock?(): void;
 }
 
 /** `agy` has no Google sign-in left: only the CEO can fix it (run `agy`, sign in). The message is shown on the dashboard. */
@@ -38,6 +42,41 @@ export class AntigravityQuotaExhausted extends Error {
     super(`Antigravity (agy) đã hết hạn mức: ${detail}`);
     this.name = "AntigravityQuotaExhausted";
   }
+}
+
+/**
+ * Google stopped the account from using Antigravity until it is verified
+ * ("Verify your account to continue", "not eligible for Antigravity"). Only
+ * the CEO can lift it in a browser, so every agy call stops (no light-model
+ * answer) until they say so with a rerun. `verifyUrl`: the link agy printed, whole.
+ */
+export class AntigravityBlocked extends Error {
+  constructor(readonly verifyUrl?: string) {
+    super(
+      "Google đã chặn tài khoản của Antigravity (agy): cần xác minh tài khoản. Mọi lượt agy đã dừng, không chạy model Gemini nhẹ thay.\n" +
+        "Cách xử lý:\n" +
+        "1. Mở Terminal, chạy `agy -p hi` để lấy link xác minh đầy đủ (link trên dashboard có thể đã cũ).\n" +
+        "2. Mở link bằng cửa sổ ẩn danh, đăng nhập đúng tài khoản Google mà agy dùng, làm các bước Google yêu cầu (số điện thoại, ngày sinh).\n" +
+        "3. Chạy lại `agy -p hi` tới khi nó trả lời bình thường.\n" +
+        "4. Bấm Chạy lại trên dashboard.\n" +
+        "Vẫn báo \"not eligible\": kiểm gói Google AI Pro còn hạn, tắt VPN/proxy, hoặc đăng nhập agy bằng tài khoản Google cá nhân khác." +
+        (verifyUrl ? `\nLink agy đưa: ${verifyUrl}` : ""),
+    );
+    this.name = "AntigravityBlocked";
+  }
+}
+
+/** A stop only the CEO can fix (sign-in lost, account blocked): the video stops instead of going on without agy. */
+export function agyNeedsCeo(err: unknown): boolean {
+  const name = (err as Error | undefined)?.name;
+  return name === "AntigravitySignedOut" || name === "AntigravityBlocked";
+}
+
+/** Reads Google's block on the account out of a failed call's output; undefined for any other failure. */
+export function agyBlockedFailure(text: string): { verifyUrl?: string } | undefined {
+  if (!/Verify your account|not eligible for Antigravity|Eligibility check failed|Verification Required/i.test(text)) return undefined;
+  const url = text.match(/https:\/\/accounts\.google\.com\/\S+/)?.[0];
+  return url ? { verifyUrl: url } : {};
 }
 
 const UNIT_MS: Record<string, number> = { d: 86_400_000, h: 3_600_000, m: 60_000, s: 1000 };
@@ -135,6 +174,8 @@ export function createAntigravityRunner(opts: {
   compactTokens?: number;
   sessionIdleHours?: number;
   log?: (text: string) => void;
+  /** Called once each time Google's block is first seen. */
+  onBlocked?: (err: AntigravityBlocked) => void;
 }): StrongGemini {
   const compactTokens = opts.compactTokens ?? 40_000;
   const idleMs = (opts.sessionIdleHours ?? 48) * 3_600_000;
@@ -223,6 +264,16 @@ export function createAntigravityRunner(opts: {
   /** agy's log stopped telling the expiry (another version): no line to hold, calls run as before. */
   let blind = false;
   let signedOutAt = 0;
+  let blocked: AntigravityBlocked | undefined;
+  /** The processes running now, stopped when the account turns out blocked. */
+  const live = new Set<AbortController>();
+  const block = (err: AntigravityBlocked) => {
+    if (blocked) return;
+    blocked = err;
+    log(`Antigravity: Google blocked the account (verification required); every agy call stops until the CEO reruns.`);
+    for (const c of live) c.abort();
+    opts.onBlocked?.(err);
+  };
   let line: Promise<unknown> = Promise.resolve();
   const settled = () => blind || (expiry !== undefined && Date.now() < expiry - RENEW_MARGIN_MS);
   const learn = async (logFile: string) => {
@@ -232,7 +283,9 @@ export function createAntigravityRunner(opts: {
   };
 
   async function spawnAgy(args: string[], timeoutSec: number, signal?: AbortSignal, cwd = opts.workDir) {
+    if (blocked) throw blocked;
     const stop = new AbortController();
+    live.add(stop);
     const onAbort = () => stop.abort();
     signal?.addEventListener("abort", onAbort, { once: true });
     let signedOut = false;
@@ -264,8 +317,10 @@ export function createAntigravityRunner(opts: {
       if (SIGNED_OUT.test(proc.stdout) || SIGNED_OUT.test(proc.stderr)) signedOut = true;
       if (!signedOut) return proc;
     } catch (err) {
+      if (blocked && !signal?.aborted) throw blocked;
       if (!signedOut || signal?.aborted) throw err;
     } finally {
+      live.delete(stop);
       signal?.removeEventListener("abort", onAbort);
     }
     signedOutAt = Date.now();
@@ -276,6 +331,7 @@ export function createAntigravityRunner(opts: {
   /** `logFile`: where this process writes its log, when it has one to learn the expiry from. */
   async function run(args: string[], timeoutSec: number, signal?: AbortSignal, cwd = opts.workDir, logFile?: string) {
     if (signal?.aborted) throw abortError();
+    if (blocked) throw blocked;
     if (Date.now() - signedOutAt < SIGNED_OUT_HOLD_MS) throw new AntigravitySignedOut();
     if (settled()) return spawnAgy(args, timeoutSec, signal, cwd);
     let free!: () => void;
@@ -305,6 +361,7 @@ export function createAntigravityRunner(opts: {
         await before;
         beforeDone = true;
       }
+      if (blocked) throw blocked;
       if (Date.now() - signedOutAt < SIGNED_OUT_HOLD_MS) throw new AntigravitySignedOut();
       if (settled() || !logFile) {
         free();
@@ -361,6 +418,11 @@ export function createAntigravityRunner(opts: {
       if (!result || result.status !== "SUCCESS" || typeof result.response !== "string") {
         if (result?.conversation_id && !conversationId) await clean(result.conversation_id);
         const output = (proc.stderr || proc.stdout).trim();
+        const denied = agyBlockedFailure(`${proc.stderr}\n${proc.stdout}`);
+        if (denied) {
+          block(new AntigravityBlocked(denied.verifyUrl));
+          throw blocked;
+        }
         const quota = agyQuotaFailure(`${proc.stderr}\n${proc.stdout}`);
         if (quota) throw new AntigravityQuotaExhausted(output.slice(0, 300), quota.resetInMs);
         throw new Error(`agy failed (exit ${proc.code}, status ${result?.status ?? "none"}): ${output.slice(0, 300)}`);
@@ -435,7 +497,7 @@ export function createAntigravityRunner(opts: {
         await save();
         log(`Antigravity: compacted ${key} (${before} tokens of context).`);
       } catch (err) {
-        if (signal?.aborted || err instanceof AntigravitySignedOut || err instanceof AntigravityQuotaExhausted) throw err;
+        if (signal?.aborted || err instanceof AntigravitySignedOut || err instanceof AntigravityBlocked || err instanceof AntigravityQuotaExhausted) throw err;
         log(`Antigravity: /compact failed for ${key} (${(err as Error).message.slice(0, 160)}); continuing.`);
       }
     }
@@ -443,7 +505,7 @@ export function createAntigravityRunner(opts: {
     try {
       r = await call(prompt, s?.conversationId, signal);
     } catch (err) {
-      if (!s || signal?.aborted || err instanceof AntigravitySignedOut || err instanceof AntigravityQuotaExhausted) throw err;
+      if (!s || signal?.aborted || err instanceof AntigravitySignedOut || err instanceof AntigravityBlocked || err instanceof AntigravityQuotaExhausted) throw err;
       // The conversation may be gone (deleted in the app): start this session over once.
       log(`Antigravity: ${key} could not continue (${(err as Error).message.slice(0, 160)}); starting a new conversation.`);
       await forget(key);
@@ -486,6 +548,11 @@ export function createAntigravityRunner(opts: {
     },
     end(session) {
       return serial(session, () => forget(session));
+    },
+    blocked: () => blocked,
+    unblock() {
+      if (blocked) log("Antigravity: the CEO reran; trying agy again.");
+      blocked = undefined;
     },
   };
 }

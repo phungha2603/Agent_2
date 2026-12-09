@@ -95,7 +95,8 @@ export function createGeminiAgent(opts: { apiKeys: string[]; model?: string; str
           onChunk?.(text);
           return { role: "gemini", content: text, verdict: verdictFor(prompt, text) };
         } catch (err) {
-          if (sendOpts?.signal?.aborted || (opts.stopWhenSignedOut && (err as Error).name === "AntigravitySignedOut")) throw err;
+          // Google's block on the account stops the call everywhere: the CEO must verify it, not get light-model answers meanwhile.
+          if (sendOpts?.signal?.aborted || (err as Error).name === "AntigravityBlocked" || (opts.stopWhenSignedOut && (err as Error).name === "AntigravitySignedOut")) throw err;
           if (sendOpts?.strongQuota === "throw" && (err as Error).name === "AntigravityQuotaExhausted") throw err;
           console.warn(`Gemini ${strong.model} unavailable (${(err as Error).message}); answering with ${model}.`);
           onChunk?.(`\n…(${strong.model} unavailable, switching to ${model})…\n`);

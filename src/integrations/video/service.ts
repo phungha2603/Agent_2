@@ -23,6 +23,9 @@ import { estimates, FLOW, type Engine } from "./eta.js";
 import { buildChapters, chapterBriefs, keyPointsBlock, mergeSeo, mockSeo, parseSeo, photoCreditLines, planChapters, publishText, rightsChecks, seoChecks, seoPrompt, type SeoPart } from "./seo.js";
 import { applyFx, cleanFx, NO_FX, isPlain, type VoiceFx } from "./voiceFx.js";
 import { downloadSourcePhotos } from "./sourcePhotos.js";
+import { mergeBrowsed, type BrowseOptions, type BrowsedDoc } from "./newsShots.js";
+import { writeFileAtomic } from "../../store/atomicWrite.js";
+import { newsSourceLines } from "./newsSources.js";
 import { MAX_SOURCES, fetchSources, linksIn, parseAudience, parseHook } from "./brief.js";
 import type { TextCheck, TextVerdict } from "./textCheck.js";
 import type { Locate } from "./locate.js";
@@ -35,18 +38,18 @@ import { VideoStore } from "./store.js";
 import { BED_LUFS, BED_UNDER_VOICE_DB, SPOT_MEAN_DB, SPOT_UNDER_VOICE_DB, gainUnder, voiceDb, type SfxKind, type SfxLibrary } from "./sfx.js";
 import { parseBreakdown, referenceBrief, type ReaVideo } from "./aiLook.js";
 import type { ModelRow } from "./modelMap.js";
-import type { StrongGemini } from "../../agents/antigravity.js";
+import { agyNeedsCeo, type StrongGemini } from "../../agents/antigravity.js";
 import { cutFlags, FIX_KINDS, fixedScenes, parseProposal, parseReview, proposePrompt, reviewPrompt, shotFrames, type AiFixState, type ShotReview } from "./aiFix.js";
 import { renderHyperframesScene } from "./hyperframes.js";
 import { loadPromptLibrary, type PromptLibrary } from "./promptLibrary.js";
 import { produceStyled, type StyledHost } from "./styledRun.js";
-import { STYLE_CHANGE, isStyleChange, countingClaude, listStyles, styleDebate, type FilmStyle, type StyledState } from "./styledFilm.js";
+import { CLOSE_PAUSE_SEC, STYLE_CHANGE, isStyleChange, countingClaude, listStyles, styleDebate, type FilmStyle, type StyledState } from "./styledFilm.js";
 import { fileURLToPath } from "node:url";
 import { langOf, type Language } from "./types.js";
 import { spokenScores } from "./spokenText.js";
 import type { HighlightJob } from "./highlights.js";
 import type { ShareTarget } from "./share.js";
-import type { Callout, Character, ClipFlag, RenderInput, SceneAsset, Script, Series, VideoDuration, VideoFormat, VideoJob, VideoStage } from "./types.js";
+import type { Callout, Character, ClipFlag, RenderInput, SceneAsset, Script, Series, SourcePhoto, VideoDuration, VideoFormat, VideoJob, VideoStage } from "./types.js";
 
 /**
  * The Auto Video tab. One job at a time moves through
@@ -77,6 +80,8 @@ export interface VideoDeps {
   geminiWebRetrySec?: number;
   /** Gemini on gemini.google.com watching the whole built film as a video (VIDEO_FILM_REVIEW_VIA=web). Unset = single frames through `strong`. */
   filmWatch?: { model: string; watch: NonNullable<GeminiWebImages["watch"]>; close?(): Promise<void> };
+  /** A headless Chrome that rereads the links of a styled film that could not be read and screenshots the headlines of its sources (unset = the step is skipped). */
+  newsBrowser?: (docs: { url: string; text?: string; error?: string }[], opts: Omit<BrowseOptions, "chrome">) => Promise<BrowsedDoc[]>;
   /** The plan's Gemini through Antigravity, called directly for the AI-look review (other models of the plan, frames attached). */
   strong?: StrongGemini;
   /** Models of the AI-look fix: the one that looks at the frames, the one that plans the fixes. */
@@ -1086,7 +1091,7 @@ export class VideoService extends EventEmitter {
         voice: input.voice?.trim() || undefined,
         language,
         engine: "styled",
-        styled: { ...(style ? { slug: style.slug, name: style.name, by: "ceo" as const } : { slug: "", name: "", by: "ai" as const }), ...(input.autoApprove === true || String(input.autoApprove) === "true" ? { autoApprove: true } : {}) },
+        styled: { ...(style ? { slug: style.slug, name: style.name, by: "ceo" as const } : { slug: "", name: "", by: "ai" as const }), ...(input.autoApprove === true || String(input.autoApprove) === "true" ? { autoApprove: true } : {}), ending: 1 as const },
         ...(input.sourcePhotos === true || String(input.sourcePhotos) === "true" ? { sourcePhotos: { on: true as const } } : {}),
         collab: { scenes: [], debate: [] },
         ...controls,
@@ -1440,7 +1445,7 @@ export class VideoService extends EventEmitter {
     const job = this.needJob(id);
     if (!job.script || !job.seo) throw new UserError("Video này chưa có gói xuất bản.");
     const photoLines = job.engine === "styled" ? photoCreditLines(await readFile(path.join(this.jobDir(job.id), "film", "CREDITS"), "utf8").catch(() => "")) : [];
-    const t = publishText(job.script, job.seo, job.musicCredit, langOf(job), photoLines);
+    const t = publishText(job.script, job.seo, job.musicCredit, langOf(job), photoLines, job.engine === "styled" ? newsSourceLines(job) : undefined);
     return { name: `${fileSlug(job.script.title)}-noi-dung-dang.txt`, text: [t.title, "", t.description, "", `Từ khoá: ${t.tags.join(", ")}`].join("\n") };
   }
 
@@ -1460,7 +1465,8 @@ export class VideoService extends EventEmitter {
 
   /** Seconds of silence before each scene of the narration: a styled film pauses before its turn and its peak, every other video nowhere. */
   beatPauses(job: JobWithSource): number[] {
-    return (job.scenes ?? []).map((_, i) => (job.engine === "styled" && i > 0 && job.script?.scenes[i]?.beat ? BEAT_PAUSE_SEC : 0));
+    const n = (job.scenes ?? []).length;
+    return (job.scenes ?? []).map((_, i) => (job.engine !== "styled" || i === 0 ? 0 : job.styled?.ending && i === n - 1 && n >= 2 ? CLOSE_PAUSE_SEC : job.script?.scenes[i]?.beat ? BEAT_PAUSE_SEC : 0));
   }
 
   private recordViews(post: { views?: number; statsAt?: string; viewsLog?: { at: string; views: number }[] }, views: number | undefined): void {
@@ -1643,6 +1649,11 @@ export class VideoService extends EventEmitter {
       for (const d of job.sourceDocs) this.log(job, d.text ? `Đã đọc ${d.url} (${d.text.length.toLocaleString("vi-VN")} ký tự).` : `⚠ Không đọc được ${d.url}: ${d.error}. AI sẽ chỉ dùng phần chữ bạn dán.`);
       if (signal.aborted) return;
     }
+    // Before the photographs: a link reread here may bring its own pictures, and the headline screenshots join photos.json.
+    if (job.engine === "styled" && this.deps.newsBrowser && !job.sourcesBrowsed && job.sourceDocs?.length && (job.sourceDocs.some((d) => d.error) || job.sourcePhotos?.on)) {
+      await this.browseNews(job, signal);
+      if (signal.aborted) return;
+    }
     if (job.engine === "styled" && job.sourcePhotos?.on && !job.sourcePhotos.fetched && job.sourceDocs?.some((d) => d.photos?.length)) {
       job.sourcePhotos.items = await downloadSourcePhotos(job.sourceDocs, path.join(this.jobDir(job.id), "film", "sources"), { fetchImpl: this.deps.fetch, signal, log: (t) => this.log(job, t) });
       if (signal.aborted) return;
@@ -1650,6 +1661,7 @@ export class VideoService extends EventEmitter {
       await this.save();
       this.log(job, `Đã lấy ${job.sourcePhotos.items.length} ảnh từ các trang nguồn (giữ cả logo).`);
     }
+    await this.addHeadlineShots(job);
     // An episode's outline needs no fact-check debate: Gemini writes it from the bible and the episodes before.
     if ((job.engine === "collab" && !series) || job.engine === "styled") {
       const res = await researchDebate(job, this.collabCtx(job, signal));
@@ -1670,6 +1682,52 @@ export class VideoService extends EventEmitter {
     }
     if (signal.aborted) return;
     this.setStage(job, "writing", series ? "Xong dàn ý." : "Xong bản nghiên cứu.");
+  }
+
+  /**
+   * Opens the unreadable links and screenshots the headlines in a headless Chrome (newsShots.ts). It only adds: a failure of the whole
+   * step leaves the film to be made as before, from the sources that were read and the pasted text.
+   */
+  private async browseNews(job: JobWithSource, signal: AbortSignal): Promise<void> {
+    const docs = job.sourceDocs!;
+    const sources = path.join(this.jobDir(job.id), "film", "sources");
+    const shotsDir = job.sourcePhotos?.on ? sources : undefined;
+    let browsed;
+    try {
+      browsed = await this.deps.newsBrowser!(docs, { shotsDir, signal, log: (t) => this.log(job, t) });
+    } catch (e) {
+      if (signal.aborted) return;
+      this.log(job, `⚠ Không mở được Chrome để đọc nguồn/chụp tiêu đề (${(e as Error).message.slice(0, 160)}) — làm tiếp như cũ.`);
+      return;
+    }
+    if (signal.aborted) return;
+    const failedBefore = docs.map((d, i) => (d.error ? i : -1)).filter((i) => i >= 0);
+    job.sourceDocs = mergeBrowsed(docs, browsed);
+    const read = failedBefore.filter((i) => job.sourceDocs![i].text);
+    const shots = browsed.filter((b) => b.shot);
+    if (shots.length) {
+      const file = path.join(sources, "photos.json");
+      await mkdir(sources, { recursive: true });
+      const old = (await readFile(file, "utf8").then((t) => JSON.parse(t) as { kind?: string }[]).catch(() => [])).filter((p) => p.kind !== "headline");
+      const items = shots.map((b) => ({ file: b.shot!.file, url: b.finalUrl, page: b.finalUrl, site: b.meta?.site ?? "", ...(b.meta?.title ? { caption: b.meta.title } : {}), kind: "headline" as const, ...(b.meta?.published ? { published: b.meta.published } : {}), width: b.shot!.width, height: b.shot!.height }));
+      await writeFileAtomic(file, JSON.stringify([...items, ...old], null, 1));
+    }
+    job.sourcesBrowsed = true;
+    await this.save();
+    this.log(job, `Mở lại bằng Chrome: đọc được ${read.length}/${failedBefore.length} link lỗi${read.length ? ` (${read.map((i) => job.sourceDocs![i].url.slice(0, 60)).join(", ")})` : ""}, chụp ${shots.length} tiêu đề bài báo.`);
+    for (const i of failedBefore) if (!job.sourceDocs![i].text) this.log(job, `⚠ Vẫn không đọc được ${job.sourceDocs![i].url}: ${browsed.find((b) => b.index === i)?.error ?? job.sourceDocs![i].error}`);
+  }
+
+  /** The headline screenshots in film/sources/photos.json belong to the photographs the film may show (they are counted apart). */
+  private async addHeadlineShots(job: JobWithSource): Promise<void> {
+    if (job.engine !== "styled" || !job.sourcePhotos?.on) return;
+    const all = await readFile(path.join(this.jobDir(job.id), "film", "sources", "photos.json"), "utf8").then((t) => JSON.parse(t) as SourcePhoto[], () => [] as SourcePhoto[]);
+    const heads = all.filter((p) => p.kind === "headline");
+    const items = (job.sourcePhotos.items ?? []).filter((p) => p.kind !== "headline");
+    if (heads.length || items.length !== (job.sourcePhotos.items ?? []).length) {
+      job.sourcePhotos.items = [...items, ...heads];
+      await this.save();
+    }
   }
 
   private async write(job: JobWithSource, signal: AbortSignal): Promise<void> {
@@ -2005,7 +2063,7 @@ export class VideoService extends EventEmitter {
     if (job.stage !== "script_review") throw new UserError("Video này không còn ở bước duyệt kịch bản.");
     if (!style) throw new UserError("Chọn một phong cách phim.");
     if (style.slug === job.styled?.slug) throw new UserError("Phim đang dùng phong cách này.");
-    job.styled = { slug: style.slug, name: style.name, by: "ceo", autoApprove: job.styled?.autoApprove, usage: job.styled?.usage };
+    job.styled = { slug: style.slug, name: style.name, by: "ceo", autoApprove: job.styled?.autoApprove, usage: job.styled?.usage, ending: job.styled?.ending };
     // Only the last change of style stands: an earlier one would tell the writers to draw for a style the film no longer has.
     job.feedback = job.feedback.filter((f) => !isStyleChange(f));
     job.feedback.push(`${STYLE_CHANGE}"${style.name}": giữ lời đọc, viết lại phần hình ("visual") của từng cảnh cho hợp phong cách và hướng hình mới.`);
@@ -2625,7 +2683,7 @@ export class VideoService extends EventEmitter {
     const video = path.join(this.jobDir(job.id), job.output!);
     const thumb = job.thumbnail ? path.join(this.jobDir(job.id), job.thumbnail) : undefined;
     const photoLines = job.engine === "styled" ? photoCreditLines(await readFile(path.join(this.jobDir(job.id), "film", "CREDITS"), "utf8").catch(() => "")) : [];
-    const meta = { script: publishText(job.script!, job.seo, job.musicCredit, langOf(job), photoLines), niche: job.niche, privacy: pending.privacy, publishAt: pending.publishAt, language: langOf(job) };
+    const meta = { script: publishText(job.script!, job.seo, job.musicCredit, langOf(job), photoLines, job.engine === "styled" ? newsSourceLines(job) : undefined), niche: job.niche, privacy: pending.privacy, publishAt: pending.publishAt, language: langOf(job) };
     const errors: string[] = [];
     if (pending.youtube && !job.publish.youtube?.id) {
       if (signal.aborted || !this.jobs.includes(job)) return;
@@ -3322,7 +3380,7 @@ export class VideoService extends EventEmitter {
         seen[file] = await watch(path.join(this.jobDir(job.id), file), request, signal);
       } catch (e) {
         // Unwatched clips must not reach the cut unnoticed: the stage stops, and a retry watches the clips still unseen.
-        if ((e as Error).name === "AntigravitySignedOut") throw new DrawerDown(`${(e as Error).message}. Đã ngưng ở bước xem clip — clip đã làm được giữ nguyên.`);
+        if (agyNeedsCeo(e)) throw new DrawerDown(`${(e as Error).message}. Đã ngưng ở bước xem clip — clip đã làm được giữ nguyên.`);
         if (!signal.aborted) this.log(job, `⚠ Gemini không xem được clip ${label} (${(e as Error).message.slice(0, 160)}) — clip vẫn dùng, chỉ kiểm theo khung hình.`);
         return [];
       }

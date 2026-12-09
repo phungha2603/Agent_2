@@ -11,7 +11,7 @@ import { BED_LUFS, createSfxLibrary, gainUnder, pickSound, voiceDb } from "../sr
 import { parseEditPlan } from "../src/integrations/video/collab.js";
 import { loadPromptLibrary } from "../src/integrations/video/promptLibrary.js";
 import { hyperframesScenePrompt } from "../src/integrations/video/hyperframes.js";
-import { FILM_REVIEW_ROUNDS, FOOTAGE_CATEGORY, SAME_STYLE_TURNS, STYLE_TURNS, autoStyles, checkIssues, cuesSrt, filmCues, filmFixPrompt, filmReviewPrompt, filmWatchPrompt, guideExcerpt, isStyleChange, listStyles, mixProblem, parseBlack, parseFilmCheck, parseFilmReview, parseFilmWatch, parseProposal, realitySection, reviewTimes, safeArg, safeZone, styleDebate, styledFilmPrompt } from "../src/integrations/video/styledFilm.js";
+import { CLOSE_PAUSE_SEC, FILM_REVIEW_ROUNDS, FOOTAGE_CATEGORY, OUTRO_SEC, SAME_STYLE_TURNS, STYLE_TURNS, autoStyles, checkIssues, cuesSrt, filmCues, filmFixPrompt, filmReviewPrompt, filmWatchPrompt, guideExcerpt, isStyleChange, listStyles, mixProblem, parseBlack, parseFilmCheck, parseFilmReview, parseFilmWatch, parseProposal, realitySection, reviewTimes, safeArg, safeZone, styleDebate, styledFilmPrompt } from "../src/integrations/video/styledFilm.js";
 import { rightsChecks } from "../src/integrations/video/seo.js";
 import { filmMetrics, formatFilmMetrics } from "../src/integrations/video/filmMetrics.js";
 import { scriptCritiquePrompt, scriptReviewPrompt } from "../src/integrations/video/collab.js";
@@ -974,11 +974,14 @@ export function closeServer() {}
 
     // The narration pauses before the turn: the silence closes scene 1, and scene 2 says how long it was.
     const [one, two] = built.timings.scenes;
-    expect(two.pauseBefore).toBe(0.8);
+    expect(two.pauseBefore).toBe(CLOSE_PAUSE_SEC);
     expect(one.pauseBefore).toBeUndefined();
     expect(one.end).toBe(two.start);
     expect(built.timings.lines.find((l: any) => l.scene === 2).start).toBeGreaterThanOrEqual(two.start);
-    expect(built.timings.seconds).toBeCloseTo(job.scenes.reduce((n: number, a: any) => n + a.durationSec, 0) + 0.8, 1);
+    expect(built.timings.seconds).toBeCloseTo(job.scenes.reduce((n: number, a: any) => n + a.durationSec, 0) + CLOSE_PAUSE_SEC, 1);
+    // The film holds its closing picture after the last word.
+    expect(built.timings.outro.end - built.timings.outro.start).toBeCloseTo(OUTRO_SEC, 2);
+    expect(built.timings.outro.start).toBeCloseTo(built.timings.seconds, 2);
     expect(job.styled.spans[1].start).toBe(two.start);
     // Its subtitles come grouped, as cues and as a file to start from.
     expect([...new Set(built.timings.cues.map((c: any) => c.scene))]).toEqual([1, 2]);
@@ -1069,5 +1072,34 @@ export function closeServer() {}
     expect(job.styled.review).toMatchObject({ clean: false, done: true });
     expect(job.styled.review.rounds.length).toBe(FILM_REVIEW_ROUNDS);
     expect(job.progress.map((x: any) => x.text).join("\n")).toContain("lần sửa cuối chưa được Gemini xem lại");
+  });
+
+  it("reopens the links that could not be read in a headless Chrome and keeps the headline screenshots beside the photographs", async () => {
+    const dataDir = await tmp();
+    const calls: any[] = [];
+    const newsBrowser: NonNullable<VideoDeps["newsBrowser"]> = async (docs, opts) => {
+      calls.push({ n: docs.length, shotsDir: opts.shotsDir });
+      return [
+        { index: 0, finalUrl: "https://dantri.com.vn/a", meta: { site: "Dân trí", title: "Haaland ghi bàn", published: "2026-12-09 05:46" }, shot: { file: "headline-1.png", width: 1290, height: 429 } },
+        { index: 1, finalUrl: "https://znews.vn/goc-post1.html", meta: { site: "Znews", title: "Gốc" }, text: "x".repeat(300), html: '<meta property="og:image" content="https://cdn.example/lead.jpg">' },
+      ];
+    };
+    const svc: any = new VideoService(deps({ newsBrowser }, dataDir));
+    await svc.init();
+    const job: any = { id: "vid-news", engine: "styled", styled: { slug: "s", name: "S" }, sourcePhotos: { on: true }, sourceDocs: [{ url: "https://dantri.com.vn/a", text: "bài một" }, { url: "https://news.google.com/rss/articles/x", error: "HTTP 400" }], progress: [] };
+    svc.jobs.push(job);
+    await svc.browseNews(job, new AbortController().signal);
+    expect(calls).toEqual([{ n: 2, shotsDir: path.join(svc.jobDir("vid-news"), "film", "sources") }]);
+    expect(job.sourcesBrowsed).toBe(true);
+    expect(job.progress.map((p: any) => p.text)).toContain("Mở lại bằng Chrome: đọc được 1/1 link lỗi (https://znews.vn/goc-post1.html), chụp 1 tiêu đề bài báo.");
+    expect(job.sourceDocs[1]).toMatchObject({ url: "https://znews.vn/goc-post1.html", via: "https://news.google.com/rss/articles/x" });
+    expect(job.sourceDocs[1]).not.toHaveProperty("error");
+    expect(job.sourceDocs[1].photos[0].url).toBe("https://cdn.example/lead.jpg");
+    const photos = JSON.parse(await readFile(path.join(svc.jobDir("vid-news"), "film", "sources", "photos.json"), "utf8"));
+    expect(photos).toEqual([{ file: "headline-1.png", url: "https://dantri.com.vn/a", page: "https://dantri.com.vn/a", site: "Dân trí", caption: "Haaland ghi bàn", kind: "headline", published: "2026-12-09 05:46", width: 1290, height: 429 }]);
+    // The headline screenshot joins the photographs the film may use, once.
+    await svc.addHeadlineShots(job);
+    await svc.addHeadlineShots(job);
+    expect(job.sourcePhotos.items.map((p: any) => p.file)).toEqual(["headline-1.png"]);
   });
 });

@@ -34,4 +34,15 @@ print(round(mk.rms(ducked[int(1*mk.SR):int(2*mk.SR)]) / mk.rms(music[int(1*mk.SR
     for (const f of ["voice", "music", "foley", "accents"]) expect(existsSync(path.join(dir, "out", "stems", `${f}.wav`))).toBe(true);
     expect(existsSync(path.join(dir, "out", "mix.wav"))).toBe(true);
   });
+
+  it.skipIf(!ready)("pads the voice with silence to the end of the outro", () => {
+    const dir = mkdtempSync(path.join(os.tmpdir(), "mixkit-"));
+    copyFileSync(path.resolve("src/integrations/video/mixKit.py"), path.join(dir, "mixkit.py"));
+    execFileSync("ffmpeg", ["-loglevel", "error", "-f", "lavfi", "-i", "sine=f=220:d=6", "-ar", "48000", "-ac", "2", path.join(dir, "narration.wav")]);
+    writeFileSync(path.join(dir, "narration.json"), JSON.stringify({ lines: [], scenes: [], outro: { start: 6, end: 9 } }));
+    writeFileSync(path.join(dir, "len.py"), "import mixkit as mk\nprint(len(mk.load_voice()) / mk.SR)\n");
+    expect(Number(execFileSync(python, ["len.py"], { cwd: dir, encoding: "utf8" }).trim())).toBeCloseTo(9, 2);
+    writeFileSync(path.join(dir, "narration.json"), JSON.stringify({ lines: [], scenes: [] }));
+    expect(Number(execFileSync(python, ["len.py"], { cwd: dir, encoding: "utf8" }).trim())).toBeCloseTo(6, 2);
+  });
 });

@@ -5,7 +5,7 @@ Needs numpy, scipy and soundfile (the Lemo-Opuscar python environment has them).
     import mixkit as mk
     nar = mk.load_narration()                  # narration.json
     voice = mk.load_voice()                    # narration.wav, stereo float, mk.SR
-    n = len(voice)
+    n = len(voice)                             # covers the outro too (narration.json "outro"): the score resolves there
     spoken = mk.spoken_mask(nar, n)            # 1.0 while a phrase is read, 0.0 between
     quiet = mk.quiet_mask(nar, n)              # 1.0 over each pauseBefore (and a little around it)
     music = ...; foley = ...; accents = ...    # your own synthesis: stereo float arrays of length n
@@ -43,11 +43,17 @@ def load_narration():
 
 
 def load_voice():
-    """narration.wav as stereo float32 at SR."""
+    """narration.wav as stereo float32 at SR, padded with silence to the end of the outro when narration.json has one."""
     x, sr = sf.read(os.path.join(HERE, "narration.wav"), dtype="float32", always_2d=True)
     if sr != SR:
         x = resample_poly(x, SR, sr, axis=0).astype("float32")
-    return x if x.shape[1] == 2 else np.repeat(x[:, :1], 2, axis=1)
+    x = x if x.shape[1] == 2 else np.repeat(x[:, :1], 2, axis=1)
+    outro = load_narration().get("outro")
+    if outro:
+        want = int(round(float(outro["end"]) * SR))
+        if len(x) < want:
+            x = np.concatenate([x, np.zeros((want - len(x), 2), dtype="float32")])
+    return x
 
 
 def _sos(kind, f, order=2):

@@ -11,7 +11,7 @@
       "url": "https://github.com/phungha2603/Agent_2.git",
       "provider": "github",
       "link_mode": "local-only",
-      "revision": "b7d9fe69f6fdd128824aca7beb80156249a3fb9c"
+      "revision": "7012b430f29ec5b3bcb157c28813fbd25a4a6681"
     },
     "translations": {
       "page.title": "{title}",
@@ -134,7 +134,7 @@
       "sources": [
         {
           "path": "src/integrations/video/script.ts",
-          "line": 340,
+          "line": 388,
           "label": "fieldResearchPrompt"
         }
       ]
@@ -144,18 +144,23 @@
       "lane": "local",
       "col": 1,
       "type": "database",
-      "label": "Lấy ảnh nguồn",
-      "sublabel": "ảnh, logo từ 5 link · Commons",
+      "label": "Đọc nguồn, Chrome, ảnh",
+      "sublabel": "mã S1–S5 · Chrome · tiêu đề · ảnh",
       "sources": [
+        {
+          "path": "src/integrations/video/service.ts",
+          "line": 1691,
+          "label": "browseNews"
+        },
+        {
+          "path": "src/integrations/video/newsShots.ts",
+          "line": 112,
+          "label": "browseSources"
+        },
         {
           "path": "src/integrations/video/sourcePhotos.ts",
           "line": 130,
           "label": "downloadSourcePhotos"
-        },
-        {
-          "path": "src/integrations/video/sourcePhotos.ts",
-          "line": 54,
-          "label": "photoCandidates"
         }
       ]
     },
@@ -169,7 +174,7 @@
       "sources": [
         {
           "path": "src/integrations/video/collab.ts",
-          "line": 282,
+          "line": 283,
           "label": "researchDebate"
         }
       ]
@@ -192,7 +197,7 @@
       "sources": [
         {
           "path": "src/integrations/video/styledFilm.ts",
-          "line": 354,
+          "line": 365,
           "label": "styleDebate"
         }
       ]
@@ -207,7 +212,7 @@
       "sources": [
         {
           "path": "src/integrations/video/service.ts",
-          "line": 1907,
+          "line": 2044,
           "label": "chooseStyle"
         }
       ]
@@ -222,7 +227,7 @@
       "sources": [
         {
           "path": "src/integrations/video/styledFilm.ts",
-          "line": 296,
+          "line": 307,
           "label": "styleRulingPrompt"
         }
       ]
@@ -233,11 +238,11 @@
       "col": 4,
       "type": "cloud",
       "label": "Viết kịch bản",
-      "sublabel": "phong cách · từ khớp hình · chỗ ngừng",
+      "sublabel": "phong cách · từ khớp hình · nguồn · câu kết",
       "sources": [
         {
           "path": "src/integrations/video/collab.ts",
-          "line": 455,
+          "line": 460,
           "label": "scriptDebate"
         }
       ]
@@ -252,7 +257,7 @@
       "sources": [
         {
           "path": "src/integrations/video/collab.ts",
-          "line": 369,
+          "line": 370,
           "label": "styledCritiquePrompt"
         }
       ]
@@ -267,7 +272,7 @@
       "sources": [
         {
           "path": "src/integrations/video/collab.ts",
-          "line": 388,
+          "line": 391,
           "label": "styledReviewPrompt"
         }
       ]
@@ -282,7 +287,7 @@
       "sources": [
         {
           "path": "src/integrations/video/service.ts",
-          "line": 1671,
+          "line": 1807,
           "label": "polishScript"
         }
       ]
@@ -297,12 +302,12 @@
       "sources": [
         {
           "path": "src/integrations/video/service.ts",
-          "line": 1187,
+          "line": 1244,
           "label": "decideScript"
         },
         {
           "path": "src/integrations/video/service.ts",
-          "line": 1921,
+          "line": 2058,
           "label": "setFilmStyle"
         }
       ]
@@ -434,10 +439,13 @@
       "items": [
         "Kịch bản không mang luật ảnh chụp: hình được có chữ và số tiếng Việt, một cảnh được vẽ nhiều vật",
         "Mỗi cảnh ghi từ khớp hình; chữ trên màn hình là con số hoặc từ khoá chính duy nhất của cảnh, vẽ liền vào hình",
-        "Nhiều nhất hai cảnh được đánh dấu chỗ ngừng (cú ngoặt, lời giải): giọng đọc lặng gần một giây trước cảnh đó",
+        "Nhiều nhất hai cảnh được đánh dấu chỗ ngừng (cú ngoặt, lời giải): giọng đọc lặng gần một giây trước cảnh đó; trước cảnh cuối luôn lặng 1 giây (phim làm từ 09/12/2026)",
         "Không có cách làm clip/ảnh tĩnh, không có mục vật thật; bản nghiên cứu tả thêm mặt cắt và tỉ lệ thật để code vẽ",
         "Muse góp ý bằng tài khoản không làm được video, các tài khoản còn lại rảnh cho ảnh và clip của video khác",
-        "Ô \"Dùng ảnh thật\" (mặc định bật): tải ảnh và logo từ các link nguồn, bỏ lệnh cấm ảnh ở mọi prompt; kịch bản ghi cảnh nào dùng ảnh nào, ảnh không có trong danh sách thì không được bịa"
+        "Ô \"Dùng ảnh thật\" (mặc định bật): tải ảnh và logo từ các link nguồn, bỏ lệnh cấm ảnh ở mọi prompt; kịch bản ghi cảnh nào dùng ảnh nào, ảnh không có trong danh sách thì không được bịa",
+        "Cái kết: cảnh \"peak\" nằm gần cuối, cảnh cuối 1–2 câu khoảng 25 từ trao điều mang về; máy soát báo kết bị kéo dài sau lời giải",
+        "Nguồn tin: mỗi link có mã S1–S5 kèm tên báo, tiêu đề, ngày; lời đọc phải nêu đúng tên báo, tổ chức hay người, không nói \"theo báo Anh\"; cảnh ghi mã nguồn để phim hiện nhãn \"Nguồn: …\"",
+        "Link đọc lỗi (Google News…) được Chrome chạy ngầm mở lại; ảnh chụp tiêu đề bài báo (tối đa 2 mỗi phim) là một loại ảnh thật"
       ]
     }
   ]

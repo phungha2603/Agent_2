@@ -1,4 +1,5 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { AntigravityBlocked } from "../src/agents/antigravity.js";
 import { createGeminiAgent, parseGoogleRetryDelayMs } from "../src/agents/gemini.js";
 import type { StrongGemini } from "../src/agents/antigravity.js";
 import type { TaskContext } from "../src/types.js";
@@ -119,5 +120,14 @@ describe("createGeminiAgent strong model", () => {
     });
     expect((await gemini.send("hello", {} as TaskContext, { model: "neon" })).content).toBe("lite");
     expect(light).toEqual(["lite"]);
+  });
+
+  it("does not answer with the light model when Google blocked agy's account", async () => {
+    const light = recordLight();
+    const { gemini } = make(async () => {
+      throw new AntigravityBlocked();
+    });
+    await expect(gemini.send("hello", {} as TaskContext, { tier: "strong" })).rejects.toBeInstanceOf(AntigravityBlocked);
+    expect(light).toEqual([]);
   });
 });
