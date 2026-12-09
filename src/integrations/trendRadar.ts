@@ -23,7 +23,8 @@ export interface TrendTopic {
   summary: string;
   category: string;
   keywords: string[];
-  items: { source: string; url: string; title: string; publishedAt: string | null }[];
+  /** `publisher`: the newspaper behind a Google News or Google Trends item (`source` is then the feed). */
+  items: { source: string; url: string; title: string; publishedAt: string | null; publisher?: string }[];
   sources: string[];
   firstSeenAt: string;
   lastSeenAt: string;
@@ -160,7 +161,10 @@ export function sanitizeTopics(raw: unknown): TrendTopic[] {
     if (!/^[A-Za-z0-9_-]+$/.test(id) || !title) continue;
     const items = (Array.isArray(t.items) ? (t.items as Record<string, unknown>[]) : [])
       .filter((i) => i && typeof i === "object")
-      .map((i) => ({ source: text(i.source, 60), url: httpsUrl(i.url), title: text(i.title, 200), publishedAt: text(i.publishedAt, 30) || null }))
+      .map((i) => {
+        const publisher = text(i.publisher, 60);
+        return { source: text(i.source, 60), url: httpsUrl(i.url), title: text(i.title, 200), publishedAt: text(i.publishedAt, 30) || null, ...(publisher ? { publisher } : {}) };
+      })
       .filter((i) => i.url && i.title)
       .slice(0, 20);
     const fit = typeof t.audienceFit === "number" && t.audienceFit >= 0 && t.audienceFit <= 3 ? t.audienceFit : null;
