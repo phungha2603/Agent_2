@@ -422,6 +422,53 @@ describe("VideoService flow", () => {
     const other = await plain.createSeries({ premise: "Một chú mèo đi tìm đường về nhà qua thành phố", genre: "phiêu lưu" });
     await expect(plain.createEpisode(other.id, {})).rejects.toThrow(/AI phối hợp/);
   });
+  it("keeps the research and the AIs' talk out of the list, and hands them over per video", async () => {
+    const { svc } = await collabService();
+    const job: any = await svc.createExplainer({ topic: "Trời xanh", engine: "collab" });
+    await until(() => job.stage === "script_review");
+    const listed: any = svc.snapshot().jobs.find((j: any) => j.id === job.id);
+    expect(listed.research).toBeUndefined();
+    expect(listed.sourceDocs).toBeUndefined();
+    expect(listed.collab.debate).toBeUndefined();
+    expect(listed.collab.debateCount).toBe(job.collab.debate.length);
+    expect(listed.collab.debateCount).toBeGreaterThan(0);
+    const detail = svc.jobDetail(job.id);
+    expect(detail.research).toBe(job.research);
+    expect(detail.debate).toHaveLength(listed.collab.debateCount);
+    expect(() => svc.jobDetail("nope")).toThrow();
+  });
+
+  it("lets the owner approve a finished video without posting it, and posts it later", async () => {
+    const { svc } = await collabService();
+    const job: any = await svc.createExplainer({ topic: "Trời xanh", engine: "collab" });
+    await approveToFinal(svc, job);
+    await svc.decideFinal(job.id, "approve");
+    expect(job.stage).toBe("approved");
+    await expect(svc.stop(job.id)).rejects.toThrow(/đã kết thúc/);
+    await expect(svc.decideFinal(job.id, "approve")).rejects.toThrow(/không ở bước duyệt/);
+    // A downloadable post text once the publishing pack exists.
+    expect((await svc.postText(job.id)).text).toContain(job.seo.title.slice(0, 20));
+    // Not final: it can still be posted afterwards.
+    await svc.publish(job.id, { youtube: true });
+    await until(() => job.stage === "published");
+  });
+
+  it("marks an earlier stopped video that had its final review as approved, but not one that never got a cut", async () => {
+    const { svc } = await collabService();
+    const job: any = await svc.createExplainer({ topic: "Trời xanh", engine: "collab" });
+    await approveToFinal(svc, job);
+    await svc.stop(job.id).catch(() => undefined);
+    if (job.stage !== "stopped") await svc.decideFinal(job.id, "reject");
+    expect(job.stage).toBe("stopped");
+    await svc.decideFinal(job.id, "approve");
+    expect(job.stage).toBe("approved");
+    const bare: any = await svc.createExplainer({ topic: "Biển mặn", engine: "collab" });
+    await until(() => bare.stage === "script_review");
+    await svc.decideScript(bare.id, "reject");
+    expect(bare.stage).toBe("stopped");
+    await expect(svc.decideFinal(bare.id, "approve")).rejects.toThrow(/không ở bước duyệt/);
+  });
+
   it("serves only known files with safe names", async () => {
     const { svc } = await service({ lumreels: fakeLumreels().client });
     const job = await lumreelsExplainer(svc, { topic: "Trời xanh" });

@@ -2,7 +2,7 @@ import { mkdir, mkdtemp, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { describe, expect, it } from "vitest";
-import { VideoService } from "../src/integrations/video/service.js";
+import { measureStems } from "../src/integrations/video/styledRun.js";
 import { parseShortTerm } from "../src/integrations/video/music.js";
 import { STEM_RULES, stemProblems } from "../src/integrations/video/styledFilm.js";
 
@@ -68,10 +68,8 @@ describe("measureStems (the stems a builder leaves in out/stems)", () => {
     return project;
   };
   const measure = (project: string) => {
-    const svc: any = Object.create(VideoService.prototype);
-    svc.deps = {};
-    svc.log = () => {};
-    return svc.measureStems({}, project, () => 1) as Promise<{ scene: number; problem: string; source: string }[]>;
+    const host: any = { deps: {}, log: () => {} };
+    return measureStems(host, {} as any, project, () => 1) as Promise<{ scene: number; problem: string; source: string }[]>;
   };
 
   it("reports missing stems as a fault of the build", async () => {

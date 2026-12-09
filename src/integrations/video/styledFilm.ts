@@ -486,6 +486,24 @@ export const safeArg = (format: VideoFormat): string => {
 /** The id the page gives the subtitle box in window.TEXTS, and the name of the geometry check copied into each project. */
 export const SUBTITLE_ID = "__subtitle__";
 export const FILM_CHECK = "film-check.mjs";
+/** What the pipeline hands every build so the builder need not read narration.json or write the mixing plumbing again: a sheet of the scenes, and numpy helpers for the mix (mixKit.py). */
+export const SCENES_SHEET = "SCENES.md";
+export const MIX_KIT = "mixkit.py";
+
+/** The scenes of the approved script with the seconds the narration gives them, as one page to read instead of parsing narration.json. */
+export function sceneSheet(script: Script, spans: { scene: number; start: number; end: number; pauseBefore?: number; trigger?: { words: string; at: number } }[], seconds: number): string {
+  const out = [`# Scenes of the film (${seconds.toFixed(1)} s)`, "", "Written by the pipeline from the approved script and narration.json; the seconds are from the start of the narration. Do not edit.", ""];
+  for (const [i, sc] of script.scenes.entries()) {
+    const sp = spans.find((x) => x.scene === i + 1);
+    out.push(`## Scene ${i + 1} · ${sp ? `${sp.start.toFixed(2)}–${sp.end.toFixed(2)} s` : "?"}${sc.beat ? ` · ${sc.beat}` : ""}`);
+    if (sp?.pauseBefore) out.push(`- silence before: ${sp.pauseBefore} s (music and foley fall near-silent)`);
+    out.push(`- said: ${sc.lines.map((l) => l.text).join(" ")}`);
+    if (sp?.trigger) out.push(`- trigger: "${sp.trigger.words}" is said at ${sp.trigger.at.toFixed(2)} s: it starts showing 0.25–0.45 s before and is readable by 0.4 s after`);
+    if (sc.onScreenText) out.push(`- on-screen text: ${sc.onScreenText}`);
+    out.push(`- show: ${sc.visual}`, "");
+  }
+  return out.join("\n");
+}
 
 /** The note a change of style leaves for the script writers; the builder gets the style itself, not the request to change it. */
 export const STYLE_CHANGE = "Đổi phong cách phim sang ";
@@ -519,6 +537,8 @@ export type FilmBrief = {
   fontsDir?: string;
   /** Whether the geometry check (FILM_CHECK) lies in the project folder. */
   check?: boolean;
+  /** Whether SCENES.md and mixkit.py (what the pipeline hands every build) lie in the project folder. */
+  kit?: boolean;
   library?: PromptLibrary;
   /** Real photographs the film may show: the ones downloaded from the sources (film/sources/photos.json) and Wikimedia Commons through commons-photo.mjs. */
   photos?: { items: SourcePhoto[]; commons: boolean };
@@ -670,7 +690,7 @@ Brief:
 - Story: the approved script below. Keep its scenes and the order of the narration; the picture follows what is said. Facts, numbers and names only from the script; ${o.photos ? "no logos, brands or real people except in the photographs below" : "no logos, brands or real people"}.
 ${o.audience ? `- Audience: ${AUDIENCE[o.audience].rule} It decides how many labels a drawing carries and how technical they are.\n` : ""}${o.idea ? `- Visual direction, settled with the art director before the script was written (the script's pictures were written to it — your treatment starts from it): ${o.idea}\n` : ""}${o.reality ? `- What the things really look like — section 6 of the research brief, the reference for shapes, parts, cross-sections and proportions (what is said and written on screen still comes from the script alone):\n${o.reality.split("\n").map((l) => `  ${l}`).join("\n")}\n` : ""}${o.ownerNotes ? `- The owner's notes when ordering this video (do what concerns the picture, the sound or the subtitles): ${o.ownerNotes.slice(0, 1500)}\n` : ""}${notes.length ? `- The owner's notes on earlier versions of this video (the script already follows them; do every one that concerns the picture, the sound or the subtitles):\n${notes.map((n) => `  · ${n.slice(0, 600)}`).join("\n")}\n` : ""}${o.referenceBrief ? `- ${referenceBlock(o.referenceBrief.slice(0, 6000), "edit")}\n` : ""}${langLine}
 - Voice: already recorded — ${q(`${o.project}/narration.wav`)} (${o.seconds.toFixed(1)} s). Do not synthesize another voice, do not transcribe it, do not cut or stretch it. The film lasts the narration plus about one second.
-- Timings: ${q(`${o.project}/narration.json`)}, in seconds from the start. "scenes": when each scene's narration starts and ends, for most a "trigger" — the words that name what the scene shows ("showsWhenSaid" below) and the second they are said — and, on a scene the script marks as a turn or a peak, "pauseBefore": the seconds of silence put in before it. "cues": the subtitles, already grouped (each holds at least 1.8 s and its spoken time plus 0.6 s). "lines" and "words": the same narration in short phrases and single words.
+- Timings: ${q(`${o.project}/narration.json`)}, in seconds from the start. "scenes": when each scene's narration starts and ends, for most a "trigger" — the words that name what the scene shows ("showsWhenSaid" below) and the second they are said — and, on a scene the script marks as a turn or a peak, "pauseBefore": the seconds of silence put in before it. "cues": the subtitles, already grouped (each holds at least 1.8 s and its spoken time plus 0.6 s). "lines" and "words": the same narration in short phrases and single words.${o.kit ? ` ${q(`${o.project}/${SCENES_SHEET}`)} lists every scene with its seconds, trigger, pause and what it shows: read it instead of parsing narration.json. ${q(`${o.project}/${MIX_KIT}`)} is ready-made plumbing for your mixing script (numpy, scipy, soundfile; run it with ${q(`${o.lib}/.venv/bin/python`)}): load_voice, spoken_mask, quiet_mask, duck, place, bp/lp/hp, write_stems, write_mix, gap_lu — its docstring shows the shape. The music, the foley and the accents themselves are still yours, in the instruments of the style.` : ""}
 - Trigger contract: each scene's picture runs over its own stretch, never before its scene starts. What the trigger words name — the thing itself and any word or number drawn on it — begins to appear 0.25–0.45 s BEFORE the trigger second and stands complete and readable 0.4 s after it at the latest. Nothing that belongs to a trigger is half-drawn or half-written 0.6 s after it.
 - "onScreenText" in the script is the scene's one hero number or key term: draw it once, as part of the picture and in the style's own type — not as a card or dark bar laid over the top, and not a second time beside the same words in the picture. Smaller labels on a diagram come from "picture".
 - "kind" says what a scene's picture does (concept, compare, process, example, motion); "beat" marks the turn of the story or its peak, where the silence before it is yours to use.
@@ -705,7 +725,7 @@ const filmSandbox = (o: FilmBrief) =>
   });
 
 /** What the pipeline itself puts into a project folder: anything else there is the work of an earlier run. */
-const OURS = new Set(["narration.wav", "narration.json", "subtitles_vi.srt", "subtitles_en.srt", FILM_CHECK, "sources", "commons-photo.mjs"]);
+const OURS = new Set(["narration.wav", "narration.json", "subtitles_vi.srt", "subtitles_en.srt", FILM_CHECK, "sources", "commons-photo.mjs", SCENES_SHEET, MIX_KIT]);
 
 /** Builds the film; returns its path. The project folder stays, so a retry continues from what was built. */
 export async function buildStyledFilm(claude: Agent, o: FilmBrief & { model?: string; resumed?: boolean }, signal?: AbortSignal): Promise<string> {
