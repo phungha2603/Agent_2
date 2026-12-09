@@ -1,3 +1,4 @@
+import { agyNeedsCeo } from "../../agents/antigravity.js";
 import { access, readFile, readdir, stat } from "node:fs/promises";
 import path from "node:path";
 import type { Agent, TokenUsage } from "../../types.js";
@@ -448,7 +449,7 @@ export async function styleDebate(o: {
   try {
     ruling = parseRuling(await send("gemini", prompt));
   } catch (err) {
-    if (ctx.signal?.aborted || (err as Error).name === "AntigravitySignedOut") throw err;
+    if (ctx.signal?.aborted || agyNeedsCeo(err)) throw err;
     ruling = parseRuling(await send("gemini", `${prompt}\n\nYour previous answer could not be used: ${(err as Error).message}. Answer again with only the corrected \`\`\`json block.`));
   }
   const won = ruling.choice;

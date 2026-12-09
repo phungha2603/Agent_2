@@ -1,3 +1,4 @@
+import { agyNeedsCeo } from "../../agents/antigravity.js";
 import type { Agent } from "../../types.js";
 import { looksBlock, motionIssues, AGE_RULE_VI, MOTION_CAMERA, MOTION_LITERAL, MOTION_PEOPLE, MOTION_REALISM, MOTION_SIMPLE, NO_TEXT_VI, REALISM_AVOID, REALISM_GUIDE, REALISM_STYLE_VI, SINGLE_FRAME_VI } from "./realism.js";
 import { HOLD_SEC, MAX_HOLDS, SHOT_SEC, autoShots, normalizeShots } from "./shots.js";
@@ -289,14 +290,14 @@ export async function researchDebate(job: VideoJob, ctx: CollabCtx): Promise<{ b
       // Two turns at once, one per half: each half that comes back is used.
       const parts = await Promise.allSettled((["facts", "looks"] as const).map((part) => ctx.visual!(fieldResearchPrompt(job, part))));
       if (ctx.signal?.aborted) throw new Error("aborted");
-      const signedOut = parts.find((p) => p.status === "rejected" && (p.reason as Error)?.name === "AntigravitySignedOut");
+      const signedOut = parts.find((p) => p.status === "rejected" && agyNeedsCeo(p.reason));
       if (signedOut) throw (signedOut as PromiseRejectedResult).reason;
       for (const p of parts) if (p.status === "rejected") ctx.log(`⚠ Gemini không tra cứu được một phần (${String((p.reason as Error)?.message ?? p.reason).slice(0, 160)}).`);
       field = parts.flatMap((p) => (p.status === "fulfilled" && p.value.trim() ? [p.value.trim()] : [])).join("\n\n") || undefined;
       if (field) ctx.record({ stage: "research", who: "gemini", text: field });
       else ctx.log("⚠ Gemini không tra cứu được — Claude viết bản nghiên cứu từ kiến thức sẵn có.");
     } catch (err) {
-      if (ctx.signal?.aborted || (err as Error).name === "AntigravitySignedOut") throw err;
+      if (ctx.signal?.aborted || agyNeedsCeo(err)) throw err;
       ctx.log(`⚠ Gemini không tra cứu được (${(err as Error).message.slice(0, 160)}) — Claude viết bản nghiên cứu từ kiến thức sẵn có.`);
     }
   }
@@ -679,7 +680,7 @@ export async function imageRequests(job: VideoJob, brief: string, script: Script
       ctx.record({ stage: "images", who: "gemini", text });
       return value;
     } catch (err) {
-      if (ctx.signal?.aborted || (err as Error).name === "AntigravitySignedOut") throw err;
+      if (ctx.signal?.aborted || agyNeedsCeo(err)) throw err;
       ctx.log(`⚠ Gemini ${ctx.visualModel ?? ""} không viết được yêu cầu vẽ (${(err as Error).message.slice(0, 160)}) — Gemini ${ctx.geminiModel} viết thay.`);
     }
   }

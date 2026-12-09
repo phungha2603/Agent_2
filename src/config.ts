@@ -9,7 +9,7 @@ import type { ProjectConfig } from "./types.js";
 import type { Agents } from "./orchestrator/pipeline.js";
 import type { PipelineConfig, VisualConfig } from "./orchestrator/pipeline.js";
 import { createMockAgent } from "./agents/mock.js";
-import { createAntigravityRunner, type StrongGemini } from "./agents/antigravity.js";
+import { createAntigravityRunner, type AntigravityBlocked, type StrongGemini } from "./agents/antigravity.js";
 import { createGeminiAgent } from "./agents/gemini.js";
 import { createGeminiWebImages, type GeminiWebImages } from "./integrations/video/geminiWeb.js";
 import { createGeminiWebMcp } from "./integrations/video/geminiWebMcp.js";
@@ -143,6 +143,15 @@ function filmWatcher(): { model: string; watch: NonNullable<GeminiWebImages["wat
 }
 
 let strongGemini: StrongGemini | undefined;
+let agyBlockedHandler: ((err: AntigravityBlocked) => void) | undefined;
+/** Told once when Google blocks agy's account (the dashboard sends it to Telegram). */
+export function onAgyBlocked(fn: (err: AntigravityBlocked) => void): void {
+  agyBlockedHandler = fn;
+}
+/** The CEO reran something after verifying the account: agy calls are tried again. */
+export function unblockAgy(): void {
+  strongGemini?.unblock?.();
+}
 /**
  * GEMINI_MODEL_STRONG (e.g. gemini-4-neon-medium) runs through the
  * Antigravity CLI the CEO is signed into, not the API keys. One runner for
@@ -161,6 +170,7 @@ function geminiStrong(): StrongGemini | undefined {
     concurrency: Math.max(1, num("ANTIGRAVITY_CONCURRENCY", 1)),
     compactTokens: num("ANTIGRAVITY_COMPACT_TOKENS", 40_000),
     sessionIdleHours: num("ANTIGRAVITY_SESSION_IDLE_HOURS", 48),
+    onBlocked: (err) => agyBlockedHandler?.(err),
   });
   return strongGemini;
 }

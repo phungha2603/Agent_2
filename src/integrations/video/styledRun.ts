@@ -1,3 +1,4 @@
+import { agyNeedsCeo } from "../../agents/antigravity.js";
 import { copyFile, mkdir, readdir, rm, stat, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { saidAt } from "./shots.js";
@@ -404,7 +405,7 @@ async function reviewStyledFilm(
     for (const r of settled) {
       if (r.status === "fulfilled") found.push(r.value);
       else {
-        if ((r.reason as Error)?.name === "AntigravitySignedOut") throw r.reason;
+        if (agyNeedsCeo(r.reason)) throw r.reason;
         failedGroups++;
         if (!signal.aborted) host.log(job, `⚠ Một nhóm khung hình không xem được (${(r.reason as Error)?.message?.slice(0, 160) ?? "lỗi"}) — tiếp tục với các nhóm còn lại.`);
       }
@@ -415,7 +416,7 @@ async function reviewStyledFilm(
     return { issues, via: "frames" };
   } catch (e) {
     if (signal.aborted) return undefined;
-    if ((e as Error).name === "AntigravitySignedOut") throw e;
+    if (agyNeedsCeo(e)) throw e;
     host.log(job, `⚠ Gemini không xem được bản dựng (${(e as Error).message.slice(0, 200)}) — dùng phim như Claude đã dựng.`);
     return undefined;
   }

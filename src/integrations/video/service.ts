@@ -38,7 +38,7 @@ import { VideoStore } from "./store.js";
 import { BED_LUFS, BED_UNDER_VOICE_DB, SPOT_MEAN_DB, SPOT_UNDER_VOICE_DB, gainUnder, voiceDb, type SfxKind, type SfxLibrary } from "./sfx.js";
 import { parseBreakdown, referenceBrief, type ReaVideo } from "./aiLook.js";
 import type { ModelRow } from "./modelMap.js";
-import type { StrongGemini } from "../../agents/antigravity.js";
+import { agyNeedsCeo, type StrongGemini } from "../../agents/antigravity.js";
 import { cutFlags, FIX_KINDS, fixedScenes, parseProposal, parseReview, proposePrompt, reviewPrompt, shotFrames, type AiFixState, type ShotReview } from "./aiFix.js";
 import { renderHyperframesScene } from "./hyperframes.js";
 import { loadPromptLibrary, type PromptLibrary } from "./promptLibrary.js";
@@ -3380,7 +3380,7 @@ export class VideoService extends EventEmitter {
         seen[file] = await watch(path.join(this.jobDir(job.id), file), request, signal);
       } catch (e) {
         // Unwatched clips must not reach the cut unnoticed: the stage stops, and a retry watches the clips still unseen.
-        if ((e as Error).name === "AntigravitySignedOut") throw new DrawerDown(`${(e as Error).message}. Đã ngưng ở bước xem clip — clip đã làm được giữ nguyên.`);
+        if (agyNeedsCeo(e)) throw new DrawerDown(`${(e as Error).message}. Đã ngưng ở bước xem clip — clip đã làm được giữ nguyên.`);
         if (!signal.aborted) this.log(job, `⚠ Gemini không xem được clip ${label} (${(e as Error).message.slice(0, 160)}) — clip vẫn dùng, chỉ kiểm theo khung hình.`);
         return [];
       }

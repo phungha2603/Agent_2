@@ -3,7 +3,7 @@ import { existsSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { describe, expect, it } from "vitest";
-import { AntigravitySignedOut, createAntigravityRunner, parsePrintResult, servedModel, tokenExpiry } from "../src/agents/antigravity.js";
+import { AntigravityBlocked, AntigravitySignedOut, agyBlockedFailure, createAntigravityRunner, parsePrintResult, servedModel, tokenExpiry } from "../src/agents/antigravity.js";
 
 /** A stand-in for `agy`: logs its args, writes the log the real one writes, prints the JSON result. */
 async function fakeAgy(dir: string, opts: { logModel: string; status?: string }) {
@@ -175,6 +175,37 @@ describe("Antigravity sign-in", () => {
     await expect(runner.ask("again")).rejects.toBeInstanceOf(AntigravitySignedOut);
     expect(Date.now() - t).toBeLessThan(10_000);
     expect((await readFile(path.join(dir, "calls.txt"), "utf8")).trim().split("\n")).toHaveLength(1);
+  });
+
+  it("stops every call once Google blocks the account, until unblock", async () => {
+    const dir = await mkdtemp(path.join(os.tmpdir(), "agy-"));
+    const bin = path.join(dir, "agy");
+    const url = "https://accounts.google.com/v3/signin/continue?plt=AKg" + "x".repeat(400);
+    await writeFile(
+      bin,
+      `#!/bin/sh\necho "$*" >> "${dir}/calls.txt"\nif [ "$1" = "conversations" ]; then exit 0; fi\necho 'error: Eligibility check failed: Your current account is not eligible for Antigravity. Verify your account to continue.' >&2\necho '${url}' >&2\nexit 1\n`,
+    );
+    await chmod(bin, 0o755);
+    const told: AntigravityBlocked[] = [];
+    const runner = createAntigravityRunner({ bin, model: "m", workDir: path.join(dir, "work"), timeoutSec: 30, concurrency: 2, onBlocked: (e) => told.push(e), log: () => {} });
+    const err = await runner.ask("hi", undefined, "video-1").catch((e) => e);
+    expect(err).toBeInstanceOf(AntigravityBlocked);
+    expect(err.verifyUrl).toBe(url);
+    expect(err.message).toContain(url);
+    await expect(runner.ask("again")).rejects.toBeInstanceOf(AntigravityBlocked);
+    expect(told).toHaveLength(1);
+    expect(runner.blocked?.()).toBe(err);
+    expect((await readFile(path.join(dir, "calls.txt"), "utf8")).trim().split("\n")).toHaveLength(1);
+
+    runner.unblock?.();
+    expect(runner.blocked?.()).toBeUndefined();
+    await expect(runner.ask("after")).rejects.toBeInstanceOf(AntigravityBlocked);
+    expect(told).toHaveLength(2);
+  });
+
+  it("reads Google's block from agy's output, and nothing else", () => {
+    expect(agyBlockedFailure('error: Verification Required\nAGY_ERROR: {"short_error":"PERMISSION_DENIED (code 403): Verify your account to continue."}')).toEqual({});
+    expect(agyBlockedFailure("quota exceeded, resets in 2h")).toBeUndefined();
   });
 
   it("does not take a reply that quotes the sign-in words for a sign-out", async () => {

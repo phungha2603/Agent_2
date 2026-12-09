@@ -18,11 +18,11 @@ Trạng thái: `Chờ chốt` (cần mày quyết định) · `Chờ yêu cầu`
 
 ## Đã xong gần đây
 
+- `agy` bị Google chặn tài khoản (2026-12-09): lỗi riêng `AntigravityBlocked` dừng mọi lượt `agy`, không chạy Gemini nhẹ thay, Telegram báo cách xử lý kèm link đầy đủ; gỡ chặn khi bấm Chạy lại. Chi tiết: [docs/operations.md](docs/operations.md).
 - Auto Video, đọc tỉ số và link chia sẻ (2026-12-09; việc 14, 15; 714 test qua): `spokenScores` đổi "1-2" thành "một hai", "4-3-3" thành "bốn ba ba", khoảng số có đơn vị thành "đến" (phụ đề giữ chữ gốc, chỉ tiếng Việt, luật `NUMBER_RULE` ở 4 prompt); link `…/v/<mã>` qua cổng riêng `VIDEO_SHARE_PORT` (`share.ts`), cách bật Funnel ở [docs/operations.md](docs/operations.md). Chi tiết: [docs/plan-video-score-reading.md](docs/plan-video-score-reading.md), [docs/plan-video-share-link.md](docs/plan-video-share-link.md).
 - Auto Video sau việc 12 (2026-12-09; việc 13): CEO xác nhận đã bấm "Dọn", khởi động lại dashboard và dựng phim thử khung dựng sẵn. Chi tiết: [docs/plan-video-upgrade.md](docs/plan-video-upgrade.md).
 - Auto Video, nâng cấp kỹ thuật + giao diện (2026-12-09; việc 12): snapshot 2,0 → 0,52 MB, dữ liệu nặng tải khi mở, dọn dữ liệu, `approved`, chặng con, biểu mẫu ba thẻ, `styledRun.ts`, khung dựng sẵn `SCENES.md` + `mixkit.py`. Còn của mày: bấm "Dọn" (Cài đặt → Dung lượng, xem trước 2,69 GB), khởi động lại dashboard khi không có video chạy, dựng một phim để đo số lượt (K4). Chi tiết: [docs/plan-video-upgrade.md](docs/plan-video-upgrade.md).
 - Auto Video, phim phong cách: tiếng động dưới giọng + ảnh thật (2026-12-09; 666 test qua, đã commit và merge): luật tiếng bút/nhạc đo bằng LU, người dựng xuất `out/stems`, `measureStems` báo lỗi vào vòng sửa; ô "Dùng ảnh thật" (mặc định bật) lấy ảnh và logo từ tối đa 5 link nguồn và Wikimedia Commons, ghi nguồn trên hình, trong `CREDITS` và mô tả; hai sơ đồ `lemo-opuscar-*` đã gắn bước mới. Chưa thử trên phim thật: khởi động lại dashboard, dựng một phim từ chủ đề Xu hướng có ≥ 4 link, nghe trên điện thoại, rồi chốt hai ngưỡng 20–24 LU và 12 LU (`STEM_RULES`). Chi tiết: [docs/plan-video-sound-photos.md](docs/plan-video-sound-photos.md).
-- FbPredict (2026-12-09): Goal 1–8, tab, `api-pull` + backtest thật, hẹn giờ lấy đội hình chính thức; CEO xác nhận đã xử lý xong. Chưa làm: hiện kèo Pinnacle (T3 là việc 4). Chi tiết: [docs/plan-fbpredict.md](docs/plan-fbpredict.md).
 
 ## Cách cập nhật
 
