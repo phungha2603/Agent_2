@@ -52,6 +52,7 @@ Kiểm tra bằng `curl` ngày 2026-12-04. Tần suất chung: **6 giờ/lần (
 | Tiền Phong | `https://tienphong.vn/rss/home.rss` | 200; gửi kèm gzip |
 | VietnamNet | `https://vietnamnet.vn/tin-nong.rss`, `https://vietnamnet.vn/thoi-su.rss` | 200; ~1.1MB mỗi file; `/rss/tin-moi-nhat.rss` và `/rss/home.rss` là 404 |
 | Zing/Znews | `https://znews.vn/rss/xa-hoi.rss` (theo chuyên mục) | `/rss` và `zingnews.vn/rss` trả 403; chưa có danh sách chuyên mục đầy đủ |
+| Thể thao, bóng đá (thêm 2026-12-09) | `https://bongda.com.vn/feed.rss`, `https://thethao247.vn/bong-da.rss`, mục thể thao của VnExpress (`/rss/the-thao.rss`), Tuổi Trẻ (`/rss/the-thao.rss`), Thanh Niên (`/rss/the-thao.rss`), Dân trí (`/rss/the-thao.rss`), VietnamNet (`/the-thao.rss`) | 200; không dùng được: `bongdaplus.vn` (trả trang HTML), `webthethao.vn` (404), `24h.com.vn` (403), `tienphong.vn/rss/the-thao-11.rss` và `laodong.vn` (rỗng) |
 | Google News | `https://news.google.com/rss?hl=vi&gl=VN&ceid=VN:vi`; tìm: `.../rss/search?q=<từ khoá>&hl=vi&gl=VN&ceid=VN:vi`; chủ đề: `.../rss/headlines/section/topic/TECHNOLOGY?hl=vi&gl=VN&ceid=VN:vi` | 200 |
 | Google Trends VN | `https://trends.google.com/trending/rss?geo=VN` | 200; 10 mục, có `ht:approx_traffic` và tin kèm; URL cũ `/trends/trendingsearches/daily/rss` là 404 |
 | YouTube | `GET https://www.googleapis.com/youtube/v3/videos?part=snippet,statistics&chart=mostPopular&regionCode=VN&maxResults=50&key=<KEY>` | **Chưa gọi thử** (cần key) |

@@ -26,7 +26,7 @@ import { downloadSourcePhotos } from "./sourcePhotos.js";
 import { mergeBrowsed, type BrowseOptions, type BrowsedDoc } from "./newsShots.js";
 import { writeFileAtomic } from "../../store/atomicWrite.js";
 import { newsSourceLines } from "./newsSources.js";
-import { MAX_SOURCES, fetchSources, linksIn, parseAudience, parseHook } from "./brief.js";
+import { MAX_SOURCES, fetchSources, isGoogleNewsLink, linksIn, parseAudience, parseHook } from "./brief.js";
 import type { TextCheck, TextVerdict } from "./textCheck.js";
 import type { Locate } from "./locate.js";
 import type { ClipWatch } from "./clipWatch.js";
@@ -1646,11 +1646,18 @@ export class VideoService extends EventEmitter {
     if (job.sources && !job.sourceDocs && linksIn(job.sources).length) {
       this.log(job, `Đọc ${linksIn(job.sources).length} link trong tài liệu tham khảo…`);
       job.sourceDocs = await fetchSources(job.sources, this.deps.fetch);
-      for (const d of job.sourceDocs) this.log(job, d.text ? `Đã đọc ${d.url} (${d.text.length.toLocaleString("vi-VN")} ký tự).` : `⚠ Không đọc được ${d.url}: ${d.error}. AI sẽ chỉ dùng phần chữ bạn dán.`);
+      const reopen = !!this.deps.newsBrowser && !job.sourcesBrowsed;
+      for (const d of job.sourceDocs) {
+        if (d.text) this.log(job, `Đã đọc ${d.url} (${d.text.length.toLocaleString("vi-VN")} ký tự).`);
+        else if (reopen && isGoogleNewsLink(d.url)) this.log(job, `Link Google News ${d.url}: mở bằng Chrome để tới bài gốc.`);
+        else if (reopen) this.log(job, `⚠ Chưa đọc được ${d.url}: ${d.error}. Sẽ thử mở lại bằng Chrome.`);
+        else this.log(job, `⚠ Không đọc được ${d.url}: ${d.error}. AI sẽ chỉ dùng phần chữ bạn dán.`);
+      }
       if (signal.aborted) return;
     }
     // Before the photographs: a link reread here may bring its own pictures, and the headline screenshots join photos.json.
-    if (job.engine === "styled" && this.deps.newsBrowser && !job.sourcesBrowsed && job.sourceDocs?.length && (job.sourceDocs.some((d) => d.error) || job.sourcePhotos?.on)) {
+    // Every engine rereads the failed links; only a styled film with real photos also screenshots the headlines.
+    if (this.deps.newsBrowser && !job.sourcesBrowsed && job.sourceDocs?.length && (job.sourceDocs.some((d) => d.error) || (job.engine === "styled" && job.sourcePhotos?.on))) {
       await this.browseNews(job, signal);
       if (signal.aborted) return;
     }
@@ -1691,13 +1698,13 @@ export class VideoService extends EventEmitter {
   private async browseNews(job: JobWithSource, signal: AbortSignal): Promise<void> {
     const docs = job.sourceDocs!;
     const sources = path.join(this.jobDir(job.id), "film", "sources");
-    const shotsDir = job.sourcePhotos?.on ? sources : undefined;
+    const shotsDir = job.engine === "styled" && job.sourcePhotos?.on ? sources : undefined;
     let browsed;
     try {
       browsed = await this.deps.newsBrowser!(docs, { shotsDir, signal, log: (t) => this.log(job, t) });
     } catch (e) {
       if (signal.aborted) return;
-      this.log(job, `⚠ Không mở được Chrome để đọc nguồn/chụp tiêu đề (${(e as Error).message.slice(0, 160)}) — làm tiếp như cũ.`);
+      this.log(job, `⚠ Không mở được Chrome để đọc nguồn/chụp tiêu đề (${(e as Error).message.slice(0, 160)}) — làm tiếp, các link chưa đọc được thì AI chỉ dùng phần chữ bạn dán.`);
       return;
     }
     if (signal.aborted) return;
@@ -1715,7 +1722,7 @@ export class VideoService extends EventEmitter {
     job.sourcesBrowsed = true;
     await this.save();
     this.log(job, `Mở lại bằng Chrome: đọc được ${read.length}/${failedBefore.length} link lỗi${read.length ? ` (${read.map((i) => job.sourceDocs![i].url.slice(0, 60)).join(", ")})` : ""}, chụp ${shots.length} tiêu đề bài báo.`);
-    for (const i of failedBefore) if (!job.sourceDocs![i].text) this.log(job, `⚠ Vẫn không đọc được ${job.sourceDocs![i].url}: ${browsed.find((b) => b.index === i)?.error ?? job.sourceDocs![i].error}`);
+    for (const i of failedBefore) if (!job.sourceDocs![i].text) this.log(job, `⚠ Vẫn không đọc được ${job.sourceDocs![i].url}: ${browsed.find((b) => b.index === i)?.error ?? job.sourceDocs![i].error}. AI sẽ chỉ dùng phần chữ bạn dán.`);
   }
 
   /** The headline screenshots in film/sources/photos.json belong to the photographs the film may show (they are counted apart). */

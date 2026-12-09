@@ -199,11 +199,24 @@ export function htmlText(html: string): string {
     .trim();
 }
 
+/** The error of a Google News link, which is never fetched: the page only forwards to the article by running JavaScript. */
+export const GOOGLE_NEWS_ERROR = "link Google News chỉ chuyển sang bài gốc khi chạy JavaScript";
+
+export function isGoogleNewsLink(url: string): boolean {
+  try {
+    const u = new URL(url);
+    return /(^|\.)news\.google\.com$/i.test(u.hostname) && /^\/(rss\/)?(articles|read)\//.test(u.pathname);
+  } catch {
+    return false;
+  }
+}
+
 /** Reads each link in the pasted material; a link that fails is listed with its error and the writers are told. */
 export async function fetchSources(text: string, fetchImpl: typeof fetch = fetch): Promise<{ url: string; text?: string; error?: string; photos?: PhotoCandidate[]; meta?: ArticleMeta }[]> {
   const resolveDns = fetchImpl === fetch;
   return Promise.all(
     linksIn(text).map(async (url) => {
+      if (isGoogleNewsLink(url)) return { url, error: GOOGLE_NEWS_ERROR };
       try {
         const signal = AbortSignal.timeout(15_000);
         let currentUrl = url;

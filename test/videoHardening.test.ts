@@ -7,7 +7,7 @@ import { VideoStore } from "../src/integrations/video/store.js";
 import { childEnv, safeVoiceName } from "../src/integrations/video/env.js";
 import { claudeWorkSandboxProfile } from "../src/integrations/video/sandbox.js";
 import { createHeavyLock } from "../src/integrations/video/heavy.js";
-import { fetchSources, linksIn } from "../src/integrations/video/brief.js";
+import { GOOGLE_NEWS_ERROR, fetchSources, isGoogleNewsLink, linksIn } from "../src/integrations/video/brief.js";
 import { createPublisher, youtubeMetadata } from "../src/integrations/video/publish.js";
 import { buildChapters, clickbaitIssues, mockSeo, parseSeo, planChapters, publishText, rightsChecks, seoChecks, seoPrompt, stamp } from "../src/integrations/video/seo.js";
 import { alignWordsToWav } from "../src/integrations/video/align.js";
@@ -104,6 +104,19 @@ describe("Auto Video hardening & security (Batches 1–4)", () => {
     expect(links).toHaveLength(5);
     expect(links[0]).toBe("https://example.com/a1");
     expect(links[4]).toBe("https://example.com/a5");
+  });
+
+  it("leaves Google News article links to the browser instead of fetching them", async () => {
+    const seen: string[] = [];
+    const fetchImpl = (async (url: string) => (seen.push(url), new Response(`<p>${"chữ ".repeat(100)}</p>`, { headers: { "content-type": "text/html" } }))) as typeof fetch;
+    const gn = "https://news.google.com/rss/articles/CBMiqwFBVV95cUxQ?oc=5";
+    const docs = await fetchSources(`${gn}\nhttps://example.com/bai`, fetchImpl);
+    expect(seen).toEqual(["https://example.com/bai"]);
+    expect(docs[0]).toEqual({ url: gn, error: GOOGLE_NEWS_ERROR });
+    expect(docs[1].text).toContain("chữ");
+    expect(isGoogleNewsLink("https://news.google.com/articles/CBMi?hl=vi")).toBe(true);
+    expect(isGoogleNewsLink("https://news.google.com/rss?hl=vi")).toBe(false);
+    expect(isGoogleNewsLink("https://news.google.com.evil.example/rss/articles/x")).toBe(false);
   });
 
   it("blocks SSRF private/loopback URLs and handles invalid HTML code points in fetchSources", async () => {
