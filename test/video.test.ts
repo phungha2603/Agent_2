@@ -257,6 +257,28 @@ async function approveToFinal(svc: VideoService, job: any) {
 /** A LumReels explainer: the shortest real engine, for what does not depend on how the video is made. */
 const lumreelsExplainer = (svc: VideoService, input: Parameters<VideoService["createExplainer"]>[0] = {}) => svc.createExplainer({ engine: "lumreels", templateId: "011", ...input });
 
+describe("voiceScene spoken scores", () => {
+  const scene = { lines: [{ speaker: "narrator", text: "Man City vẫn thua Barcelona 1-2." }], visual: "stadium" };
+  const run = async (job: any) => {
+    const texts: string[] = [];
+    const base = createMockTts();
+    const tts = { ...base, synthesize: async (text: string, voice: string, out: string) => (texts.push(text), base.synthesize(text, voice, out)) };
+    const { svc } = await collabService({ tts });
+    const dir = await mkdtemp(path.join(os.tmpdir(), "voice-"));
+    const asset = await svc.voiceScene({ id: "v1", format: "short", ...job }, scene as any, 0, dir);
+    return { texts, asset };
+  };
+  it("sends the voice the spoken form but keeps the written score in captions", async () => {
+    const { texts, asset } = await run({});
+    expect(texts).toEqual(["Man City vẫn thua Barcelona 1 2."]);
+    expect(asset.captions.map((c: any) => c.text).join(" ")).toContain("1-2.");
+  });
+  it("leaves English text untouched", async () => {
+    const { texts } = await run({ language: "en" });
+    expect(texts).toEqual(["Man City vẫn thua Barcelona 1-2."]);
+  });
+});
+
 describe("VideoService flow", () => {
   it("stops for the CEO at the script, then produces and renders up to the final review", async () => {
     const { svc } = await collabService();

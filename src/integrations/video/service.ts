@@ -43,6 +43,8 @@ import { produceStyled, type StyledHost } from "./styledRun.js";
 import { STYLE_CHANGE, isStyleChange, countingClaude, listStyles, styleDebate, type FilmStyle, type StyledState } from "./styledFilm.js";
 import { fileURLToPath } from "node:url";
 import { langOf, type Language } from "./types.js";
+import { spokenScores } from "./spokenText.js";
+import type { ShareTarget } from "./share.js";
 import type { Callout, Character, ClipFlag, RenderInput, SceneAsset, Script, Series, VideoDuration, VideoFormat, VideoJob, VideoStage } from "./types.js";
 
 /**
@@ -373,6 +375,20 @@ export class VideoService extends EventEmitter {
     if (!FILE_RE.test(name) || !/^[\w-]+$/.test(id)) return undefined;
     const known = kind === "job" ? this.jobs.some((j) => j.id === id) : this.series.some((s) => s.id === id);
     return known ? path.join(kind === "job" ? this.jobDir(id) : this.seriesDir(id), name) : undefined;
+  }
+
+  /** What a share link shows of a job; undefined when the job is unknown. */
+  shareTarget(id: string): ShareTarget | undefined {
+    const job = this.jobs.find((j) => j.id === id);
+    if (!job) return undefined;
+    return {
+      title: job.seo?.title || job.script?.title || job.topic,
+      description: job.seo?.description || job.script?.description || "",
+      stage: job.stage,
+      output: job.output,
+      thumbnail: job.thumbnail,
+      format: job.format,
+    };
   }
 
   // ---------------- reference videos and the AI-look check (rea-video) ----------------
@@ -1904,16 +1920,17 @@ export class VideoService extends EventEmitter {
       if (!stamps.has(voice)) stamps.set(voice, await this.voiceStamp(voice));
       const stamp = stamps.get(voice)!;
       const base = this.fxFor(voice);
+      const said = langOf(job) === "vi" ? spokenScores(line.text) : line.text;
       const lower = line.text.toLowerCase();
       const key = /\d/.test(line.text) || takeaway.some((w) => lower.includes(w));
       const fx = key ? { ...base, speed: Math.round(base.speed * KEY_LINE_SPEED * 1000) / 1000 } : base;
       // The plain voice keeps its old name, so lines read before speed/pitch existed are reused.
-      const name = `line-${isPlain(fx) && base.expr === undefined ? hash(this.deps.tts.kind, voice, line.text, ...stamp) : hash(this.deps.tts.kind, voice, line.text, String(fx.speed), String(fx.pitch), String(base.expr ?? ""), ...stamp)}.wav`;
+      const name = `line-${isPlain(fx) && base.expr === undefined ? hash(this.deps.tts.kind, voice, said, ...stamp) : hash(this.deps.tts.kind, voice, said, String(fx.speed), String(fx.pitch), String(base.expr ?? ""), ...stamp)}.wav`;
       const file = path.join(dir, name);
       if (!(await exists(file))) {
         const tmp = `${file}.part.wav`;
         try {
-          await this.deps.tts.synthesize(line.text, voice, tmp, { temperature: base.expr, signal });
+          await this.deps.tts.synthesize(said, voice, tmp, { temperature: base.expr, signal });
           await applyFx(tmp, fx, this.deps.ffmpeg);
           await rename(tmp, file);
         } finally {

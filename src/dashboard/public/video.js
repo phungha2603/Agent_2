@@ -399,6 +399,7 @@ function renderVideo() {
       const kept = [...card.querySelectorAll("textarea, select, input")].map((x) => [x.dataset.k, x.type === "checkbox" ? x.checked : x.value]);
       card.innerHTML = renderJobCard(job, d);
       fillOpenLazy(card);
+      fillOpenShare(card);
       for (const [k, v] of kept) {
         const x = card.querySelector(`[data-k="${CSS.escape(k ?? "")}"]`);
         if (x && k) x.type === "checkbox" ? (x.checked = v) : (x.value = v);
@@ -922,6 +923,45 @@ document.addEventListener(
 /** After a card or the review screen is drawn again, the blocks that were open load their text again. */
 const fillOpenLazy = (root) => root.querySelectorAll("details[data-lazy][open]").forEach(fillLazy);
 
+// Share links of an approved video (served by the separate share port; see docs/operations.md).
+const shareOpen = new Set();
+const shareText = (l) => (l.state === "revoked" ? "Đã thu hồi" : l.state === "expired" ? "Đã hết hạn" : l.expiresAt ? `hết hạn ${new Date(l.expiresAt).toLocaleString("vi-VN", { day: "2-digit", month: "2-digit", hour: "2-digit", minute: "2-digit" })}` : "Không hạn");
+function shareBlock(job) {
+  if ((job.stage !== "approved" && job.stage !== "published") || !job.output) return "";
+  return `<details class="small vid-share" data-share data-job="${esc(job.id)}" ${shareOpen.has(job.id) ? "open" : ""}><summary>Chia sẻ đường dẫn</summary><div data-share-body>${shareOpen.has(job.id) ? "Đang tải…" : ""}</div></details>`;
+}
+async function fillShare(det) {
+  const body = det.querySelector("[data-share-body]");
+  if (!det.open || !body) return;
+  const job = det.dataset.job;
+  const res = await fetch(`/api/video/jobs/${encodeURIComponent(job)}/shares`).catch(() => null);
+  if (!res?.ok) return void (body.textContent = "Không tải được. Đóng rồi mở lại để thử lần nữa.");
+  const data = await res.json();
+  if (!data.configured) return void (body.textContent = "Chưa bật chia sẻ: đặt VIDEO_SHARE_PORT và VIDEO_SHARE_PUBLIC_URL trong .env, khởi động lại dashboard, rồi bật Tailscale Funnel (docs/operations.md).");
+  body.innerHTML = `<div class="vid-share-row"><select data-k="share-days"><option value="1">1 ngày</option><option value="7" selected>7 ngày</option><option value="30">30 ngày</option><option value="0">Không hạn</option></select>
+      <button class="btn btn-small" data-action="vid-share-create" data-job="${esc(job)}">Tạo đường dẫn</button></div>
+    ${data.links.map((l) => `<div class="vid-share-row"><input class="feedback-input" readonly value="${esc(l.url ?? "")}" data-k="share-url-${esc(l.token)}" /><button class="btn btn-small" data-action="vid-share-copy" data-job="${esc(job)}" data-token="${esc(l.token)}">Chép</button><span class="muted">${esc(shareText(l))}</span>${l.state === "active" ? `<button class="btn btn-ghost btn-small" data-action="vid-share-revoke" data-job="${esc(job)}" data-token="${esc(l.token)}">Thu hồi</button>` : ""}</div>`).join("")}`;
+}
+const fillOpenShare = (root) => root.querySelectorAll("details[data-share][open]").forEach(fillShare);
+document.addEventListener(
+  "toggle",
+  (e) => {
+    const det = e.target;
+    if (!det.matches?.("details[data-share]")) return;
+    det.open ? shareOpen.add(det.dataset.job) : shareOpen.delete(det.dataset.job);
+    fillShare(det);
+  },
+  true,
+);
+async function copyShare(input) {
+  try {
+    await navigator.clipboard.writeText(input.value);
+    toast("Đã chép đường dẫn.");
+  } catch {
+    input.select();
+  }
+}
+
 /** The publishing pack: editable; the keys carry its time so a fresh AI version replaces what was typed. */
 function renderVidSeo(job, d) {
   const seo = job.seo;
@@ -1114,6 +1154,7 @@ function jobBody(job, d) {
           ${yt || fb ? `<button class="btn btn-small" data-action="vid-stats" data-job="${id}">Cập nhật lượt xem</button>` : ""}
         </div>
       </div>
+      ${shareBlock(job)}
       ${renderVidSeo(job, d)}
       ${job.script ? `<details class="small"><summary>Kịch bản</summary>${renderScript(job.script)}</details>` : ""}
       ${publishBlock(job, d)}
@@ -1669,6 +1710,7 @@ function renderReview() {
     <div class="vid-rv-body ${esc(job.format)}">${content}</div>
     <footer class="vid-rv-foot">${reviewFooter(job)}</footer>`;
   fillOpenLazy(box);
+  fillOpenShare(box);
   const aiLookSlot = box.querySelector('[data-rv-slot="ailook"]');
   if (aiLookSlot) aiLookSlot.dataset.slotKey = aiLookKey;
   const aiFixSlot = box.querySelector('[data-rv-slot="aifix"]');
@@ -1831,6 +1873,21 @@ async function videoAction(action, ds) {
     p.pause();
     fb.value = `${fb.value ? `${fb.value.replace(/\s*$/, "")}\n` : ""}[${mmss(p.currentTime)}] `;
     fb.focus();
+    return;
+  }
+  if (action === "vid-share-create" || action === "vid-share-revoke" || action === "vid-share-copy") {
+    const det = document.querySelector(`details[data-share][data-job="${CSS.escape(ds.job)}"]`);
+    if (action === "vid-share-copy") return void (await copyShare(det.querySelector(`[data-k="share-url-${CSS.escape(ds.token)}"]`)));
+    if (action === "vid-share-revoke") {
+      if (!confirm("Thu hồi đường dẫn này? Người đã có link sẽ không xem được nữa.")) return;
+      if (await post(`/api/video/shares/${encodeURIComponent(ds.token)}/revoke`)) await fillShare(det);
+      return;
+    }
+    const res = await post(jobUrl("shares"), { days: Number(det.querySelector('[data-k="share-days"]').value) });
+    if (!res) return;
+    await fillShare(det);
+    const input = det.querySelector(`[data-k="share-url-${CSS.escape(res.link.token)}"]`);
+    if (input) await copyShare(input);
     return;
   }
   if (action === "vid-stats-all") {

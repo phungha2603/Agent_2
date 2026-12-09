@@ -1346,6 +1346,8 @@ pre.live { font-size: 12px; border-radius: var(--radius-sm); }
 .vid-pre { white-space: pre-wrap; }
 .vid-script { display: flex; flex-direction: column; gap: 4px; }
 .vid-scenes { margin: 4px 0 0; padding-left: 20px; display: flex; flex-direction: column; gap: 8px; font-size: 13px; }
+.vid-share-row { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; margin-top: 6px; }
+.vid-share-row input { flex: 1 1 260px; min-width: 0; }
 .vid-media { display: flex; gap: 12px; align-items: flex-start; flex-wrap: wrap; }
 .vid-media video { border-radius: 8px; background: #000; max-width: 100%; }
 .vid-media.short video { height: 420px; }

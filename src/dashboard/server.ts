@@ -15,6 +15,7 @@ import { batchPhone, createTelegramNotifier } from "./telegram.js";
 import { createGithubOps } from "../verify/gitProject.js";
 import { ContentSeoService } from "../integrations/contentSeo.js";
 import { VideoService } from "../integrations/video/service.js";
+import { SHARE_DEFAULT_DAYS, ShareLinks, createShareApp, shareUrl } from "../integrations/video/share.js";
 import { TrendRadarService, type TrendRun, type TrendTopic } from "../integrations/trendRadar.js";
 import type { TrendReport } from "../integrations/trendReport.js";
 import { FbPredictService, type FbRun } from "../integrations/fbPredict.js";
@@ -77,6 +78,10 @@ const company = new Company({
 
 const contentSeo = process.env.CONTENTSEO_DIR?.trim() ? new ContentSeoService(process.env.CONTENTSEO_DIR.trim()) : undefined;
 const video = new VideoService(buildVideoDeps(agents.muse));
+const shareLinks = new ShareLinks(path.join(video.dataDir, "shares.json"), (id) => video.shareTarget(id));
+const SHARE_PORT = Number(process.env.VIDEO_SHARE_PORT) || 0;
+const SHARE_URL = shareUrl(process.env.VIDEO_SHARE_PUBLIC_URL); // "" unless a valid https:// URL
+const shareOn = Boolean(SHARE_PORT && SHARE_URL);
 const trendDeps = buildTrendRadarDeps();
 const trends = trendDeps ? new TrendRadarService(trendDeps) : undefined;
 const fbDeps = buildFbPredictDeps();
@@ -593,6 +598,18 @@ app.get("/api/video/cleanup", route(async (_req, res) => {
   res.json({ totalBytes: plan.totalBytes, items: plan.items.map((x) => ({ bytes: x.bytes, reason: x.reason, what: path.basename(x.path), title: x.jobId ? jobs.get(x.jobId) ?? x.jobId : "Thư mục không còn video" })) });
 }));
 app.post("/api/video/cleanup", route(async (_req, res) => ok(res, { freed: await video.cleanup() })));
+app.get("/api/video/jobs/:id/shares", route(async (req, res) => {
+  res.json({ configured: shareOn, links: shareLinks.list(req.params.id).map((l) => ({ ...l, url: shareOn ? `${SHARE_URL}/v/${l.token}` : undefined })) });
+}));
+app.post("/api/video/jobs/:id/shares", route(async (req, res) => {
+  if (!shareOn) throw new UserError("Chưa bật chia sẻ: đặt VIDEO_SHARE_PORT và VIDEO_SHARE_PUBLIC_URL trong .env, khởi động lại dashboard, rồi bật Tailscale Funnel (docs/operations.md).");
+  const link = await shareLinks.create(req.params.id, req.body?.days === undefined ? SHARE_DEFAULT_DAYS : Number(req.body.days));
+  res.json({ link, url: `${SHARE_URL}/v/${link.token}` });
+}));
+app.post("/api/video/shares/:token/revoke", route(async (req, res) => {
+  await shareLinks.revoke(req.params.token);
+  res.json({ ok: true });
+}));
 app.get("/api/video/jobs/:id/detail", route(async (req, res) => res.json(video.jobDetail(req.params.id))));
 app.get("/api/video/jobs/:id/subtitles.srt", route(async (req, res) => {
   const f = await video.subtitlesFile(req.params.id);
@@ -655,9 +672,14 @@ await contentSeo?.init();
 await trends?.init();
 await fbPredict?.init();
 await video.init();
+await shareLinks.init();
 const server = app.listen(PORT, HOST, () => {
   console.log(`AI Company dashboard: http://${isLoopback(HOST) ? "localhost" : HOST}:${PORT}${AUTH_ENABLED ? " (login required)" : ""}`);
 });
+// Own port, loopback only (Tailscale Funnel points here): nothing of the dashboard is reachable through it.
+const shareServer = shareOn
+  ? createShareApp({ links: shareLinks, filePath: (id, name) => video.filePath("job", id, name), publicUrl: SHARE_URL }).listen(SHARE_PORT, "127.0.0.1", () => console.log(`Video share server: http://127.0.0.1:${SHARE_PORT} → ${SHARE_URL}`))
+  : undefined;
 
 let shuttingDown = false;
 const shutdown = async () => {
@@ -666,6 +688,7 @@ const shutdown = async () => {
   await companyPhone?.flush?.().catch(() => {});
   await phone?.flush?.().catch(() => {});
   server.close();
+  shareServer?.close();
   for (const c of clients.keys()) {
     try {
       c.end();

@@ -4,8 +4,9 @@ import path from "node:path";
 import { describe, expect, it } from "vitest";
 import { createBilingualTts, createEnglishTts, exaggerationOf, type SpeakRequest } from "../src/integrations/video/englishTts.js";
 import { createMockTts } from "../src/integrations/video/providers.js";
+import { polishPrompt } from "../src/integrations/video/script.js";
 import { biblePrompt, fieldResearchPrompt, lengthOf, researchPrompt, scriptLint, scriptPrompt, withLanguage, wordsFor } from "../src/integrations/video/script.js";
-import { imageRequestsPrompt, scriptCritiquePrompt } from "../src/integrations/video/collab.js";
+import { imageRequestsPrompt, scriptCritiquePrompt, scriptReviewPrompt } from "../src/integrations/video/collab.js";
 import { publishText, seoPrompt } from "../src/integrations/video/seo.js";
 import { youtubeMetadata } from "../src/integrations/video/publish.js";
 import { VideoService, type VideoDeps } from "../src/integrations/video/service.js";
@@ -56,6 +57,21 @@ describe("English voices", () => {
     expect(voices.find((v) => v.name === "af_heart")?.lang).toBe("en");
     expect(tts.langs?.()).toEqual(["vi", "en"]);
     expect(tts.kind).toBe("mock"); // file names of Vietnamese lines already read do not change
+  });
+});
+
+describe("number rule in the four script prompts", () => {
+  const styled = (over: object = {}) => job({ engine: "styled", styled: { name: "Marker on Paper", slug: "marker-on-paper", idea: "a page" }, ...over });
+  const prompts = (j: any) => [scriptPrompt({ job: j, brief: "b" }), polishPrompt(j, script, "b", []), scriptCritiquePrompt(j, "b", script), scriptReviewPrompt(j, "b", script)];
+  it("is there for a Vietnamese video, as a rule for the writers and a hint for the reviewers", () => {
+    const [write, polish, critique, review] = prompts(styled());
+    expect(write).toContain('never "2:1"');
+    expect(polish).toContain('never "2:1"');
+    expect(critique).toContain('không viết "2:1"');
+    expect(review).toContain('never "2:1"');
+  });
+  it("is left out of an English video", () => {
+    for (const p of prompts(styled({ language: "en" }))) expect(p).not.toMatch(/2:1/);
   });
 });
 
