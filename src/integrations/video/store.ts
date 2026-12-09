@@ -10,8 +10,13 @@ import { writeFileAtomic } from "../../store/atomicWrite.js";
  */
 export class VideoStore {
   private saving: Promise<void> = Promise.resolve();
+  /** A write that has not started yet: later saves join it, since it serializes the data as it is when it starts. */
+  private queued?: { done: Promise<void>; afters: (() => void)[] };
 
-  constructor(readonly dataDir: string) {}
+  constructor(
+    readonly dataDir: string,
+    private readonly write: (file: string, data: string) => Promise<void> = writeFileAtomic,
+  ) {}
 
   async readJson<T>(name: string, fallback: T): Promise<T> {
     const file = path.join(this.dataDir, name);
@@ -31,16 +36,24 @@ export class VideoStore {
     }
   }
 
-  saveAll(files: Record<string, unknown>, after?: () => void): Promise<void> {
-    const next = this.saving.then(async () => {
+  saveAll(files: () => Record<string, unknown>, after?: () => void): Promise<void> {
+    // `files` is read when the write starts (the service may have replaced its arrays since), so one queued write serves every save before it.
+    if (this.queued) {
+      if (after) this.queued.afters.push(after);
+      return this.queued.done;
+    }
+    const q: { done: Promise<void>; afters: (() => void)[] } = { done: undefined as unknown as Promise<void>, afters: after ? [after] : [] };
+    q.done = this.saving.then(async () => {
+      this.queued = undefined;
       await mkdir(this.dataDir, { recursive: true });
-      for (const [name, data] of Object.entries(files)) {
-        await writeFileAtomic(path.join(this.dataDir, name), JSON.stringify(data, null, 2));
+      for (const [name, data] of Object.entries(files())) {
+        await this.write(path.join(this.dataDir, name), JSON.stringify(data));
       }
-      after?.();
+      for (const fn of q.afters) fn();
     });
-    this.saving = next.catch(() => {});
-    return next;
+    this.queued = q;
+    this.saving = q.done.catch(() => {});
+    return q.done;
   }
 
   async flush(): Promise<void> {

@@ -587,6 +587,21 @@ app.get("/api/video/jobs/:id/script.txt", route(async (req, res) => {
   const { name, text } = video.scriptText(req.params.id);
   res.attachment(name).type("text/plain; charset=utf-8").send(text);
 }));
+app.get("/api/video/cleanup", route(async (_req, res) => {
+  const plan = await video.cleanupPlan();
+  const jobs = new Map(video.snapshot().jobs.map((j) => [j.id, j.script?.title ?? j.topic]));
+  res.json({ totalBytes: plan.totalBytes, items: plan.items.map((x) => ({ bytes: x.bytes, reason: x.reason, what: path.basename(x.path), title: x.jobId ? jobs.get(x.jobId) ?? x.jobId : "Thư mục không còn video" })) });
+}));
+app.post("/api/video/cleanup", route(async (_req, res) => ok(res, { freed: await video.cleanup() })));
+app.get("/api/video/jobs/:id/detail", route(async (req, res) => res.json(video.jobDetail(req.params.id))));
+app.get("/api/video/jobs/:id/subtitles.srt", route(async (req, res) => {
+  const f = await video.subtitlesFile(req.params.id);
+  res.download(f.path, f.name);
+}));
+app.get("/api/video/jobs/:id/post.txt", route(async (req, res) => {
+  const { name, text } = await video.postText(req.params.id);
+  res.attachment(name).type("text/plain; charset=utf-8").send(text);
+}));
 app.get("/api/video/jobs/:id/narration.wav", route(async (req, res) => {
   const f = await video.narrationFile(req.params.id);
   res.download(f.path, f.name);

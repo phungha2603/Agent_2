@@ -610,7 +610,7 @@ describe("video tools in the pipeline", () => {
         }
         if (p.startsWith("STYLED FILM:")) {
           builds++;
-          brief = { opts: o, timings: JSON.parse(await readFile(path.join(o.cwd, "narration.json"), "utf8")), voice: await readFile(path.join(o.cwd, "narration.wav")).then((b) => b.length) };
+          brief = { opts: o, timings: JSON.parse(await readFile(path.join(o.cwd, "narration.json"), "utf8")), voice: await readFile(path.join(o.cwd, "narration.wav")).then((b) => b.length), sheet: await readFile(path.join(o.cwd, "SCENES.md"), "utf8"), kit: await readFile(path.join(o.cwd, "mixkit.py"), "utf8") };
           await writeFile(path.join(o.cwd, "film.mp4"), "film");
           await writeStems(o.cwd);
           return say("FILM: done");
@@ -659,10 +659,21 @@ describe("video tools in the pipeline", () => {
     expect(museOpts.length).toBeGreaterThan(0);
     expect(museOpts.every((o) => o?.talkOnly === true)).toBe(true);
 
+    const phases = new Set<string>();
+    svc.on("change", () => job.phase && phases.add(job.phase.text));
     await svc.decideScript(job.id, "approve");
     await until(() => job.stage === "final_review");
+    expect([...phases]).toEqual(expect.arrayContaining(["Giọng đọc", "Claude dựng phim"]));
+    expect([...phases].some((x) => x.startsWith("Gemini xem · vòng 1/"))).toBe(true);
+    expect(job.phase).toBeUndefined();
+    expect((await svc.subtitlesFile(job.id)).path).toMatch(/subtitles_vi\.srt$/);
     expect(brief.opts).toMatchObject({ permitTools: true, model: "m", tools: "Read,Write,Edit,Bash,Glob,Grep" });
     expect(brief.voice).toBeGreaterThan(44);
+    // The builder is handed the scenes as one page and the mixing helpers, and told so.
+    expect(brief.sheet).toContain("## Scene 1 ·");
+    expect(brief.sheet).toContain('"Ánh sáng xanh" is said at');
+    expect(brief.kit).toContain("def write_stems");
+    expect(prompts.find((p) => p.startsWith("STYLED FILM:"))).toContain("SCENES.md");
     expect([...new Set(brief.timings.lines.map((l: any) => l.scene))]).toEqual([1, 2]);
     expect(brief.timings.words.length).toBeGreaterThan(5);
     expect(brief.timings.scenes.map((s: any) => s.scene)).toEqual([1, 2]);

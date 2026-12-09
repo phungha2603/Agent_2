@@ -25,6 +25,7 @@ export type VideoStage =
   | "final_review" // CEO watches the video
   | "publishing"
   | "published"
+  | "approved" // CEO accepted the final cut; not posted (posting may come later)
   | "failed"
   | "paused" // CEO paused it; resumes at pausedStage
   | "stopped";
@@ -323,6 +324,8 @@ export interface VideoJob {
   stageLog?: { stage: VideoStage; at: string }[];
   /** Scenes done in the current per-scene stage. */
   work?: { done: number; total: number };
+  /** What a long stage is doing right now (styled film build: voice, Claude builds, measure, Gemini looks, Claude fixes); display only. */
+  phase?: { text: string; at: string };
   /** rea-video's look at the finished render: which shots give the AI away, and why. */
   aiLook?: AiLookReport;
   /** The AI-look check is running (it runs beside the queue once the video is ready). */

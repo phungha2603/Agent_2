@@ -2,7 +2,7 @@
 
 > Danh sách **ngắn** các việc đã được nhắc tới nhưng chưa làm hoặc đang chờ mày chốt. AI đọc file này đầu phiên để biết đang cần làm gì, nên giữ file dưới ~40 dòng.
 > Chi tiết từng hạng mục nằm ở file riêng (cột "Chi tiết"). Không ghi diễn biến phiên làm việc ở đây (nó thuộc về commit message).
-> Cập nhật lần cuối: 2026-12-09 (việc 3, 5, 9, 10 và 11 xong, đã commit và merge; còn Trend Radar bước C3, FbPredict T3 và deploy VPS)
+> Cập nhật lần cuối: 2026-12-09 (việc 12 nâng cấp Auto Video xong; còn Trend Radar bước C3, FbPredict T3 và deploy VPS)
 
 ## Đang chờ
 
@@ -16,11 +16,11 @@ Trạng thái: `Chờ chốt` (cần mày quyết định) · `Chờ yêu cầu`
 
 ## Đã xong gần đây
 
+- Auto Video, nâng cấp kỹ thuật + giao diện (2026-12-09; việc 12): snapshot 2,0 → 0,52 MB, dữ liệu nặng tải khi mở, dọn dữ liệu, `approved`, chặng con, biểu mẫu ba thẻ, `styledRun.ts`, khung dựng sẵn `SCENES.md` + `mixkit.py`. Còn của mày: bấm "Dọn" (Cài đặt → Dung lượng, xem trước 2,69 GB), khởi động lại dashboard khi không có video chạy, dựng một phim để đo số lượt (K4). Chi tiết: [docs/plan-video-upgrade.md](docs/plan-video-upgrade.md).
 - Auto Video, phim phong cách: tiếng động dưới giọng + ảnh thật (2026-12-09; 666 test qua, đã commit và merge): luật tiếng bút/nhạc đo bằng LU, người dựng xuất `out/stems`, `measureStems` báo lỗi vào vòng sửa; ô "Dùng ảnh thật" (mặc định bật) lấy ảnh và logo từ tối đa 5 link nguồn và Wikimedia Commons, ghi nguồn trên hình, trong `CREDITS` và mô tả; hai sơ đồ `lemo-opuscar-*` đã gắn bước mới. Chưa thử trên phim thật: khởi động lại dashboard, dựng một phim từ chủ đề Xu hướng có ≥ 4 link, nghe trên điện thoại, rồi chốt hai ngưỡng 20–24 LU và 12 LU (`STEM_RULES`). Chi tiết: [docs/plan-video-sound-photos.md](docs/plan-video-sound-photos.md).
 - FbPredict (2026-12-09): Goal 1–8, tab, `api-pull` + backtest thật, hẹn giờ lấy đội hình chính thức; CEO xác nhận đã xử lý xong. Chưa làm: hiện kèo Pinnacle (T3 là việc 4). Chi tiết: [docs/plan-fbpredict.md](docs/plan-fbpredict.md).
 - Auto Video, nâng cấp phim phong cách theo `PLAN2.md` (2026-12-09): mã, test, tài liệu, sơ đồ, PR #18 và phim đối chứng; CEO xác nhận đã xử lý xong. Chi tiết: [PLAN2.md](PLAN2.md), [docs/auto-video.md](docs/auto-video.md).
 - Auto Video, đọc biểu đồ giữ chân YouTube (2026-12-09): CEO xác nhận đã xử lý xong. Chi tiết: [docs/plan-video-retention.md](docs/plan-video-retention.md).
-- Auto Video + Xu hướng (2026-12-09): video đã dừng xem lại được trong chi tiết; nút "Làm video" ở tab Xu hướng chuyển chủ đề + tin gốc sang `/video` (phim phong cách), nguồn đọc tối đa 5 link (`MAX_LINKS`, nâng từ 3 ở việc 11); CEO xác nhận đã xử lý xong. Chi tiết: [docs/auto-video.md](docs/auto-video.md).
 
 ## Cách cập nhật
 

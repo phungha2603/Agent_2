@@ -55,6 +55,28 @@ describe("Auto Video hardening & security (Batches 1–4)", () => {
     expect(await store.readJson("missing.json", ["ok"])).toEqual(["ok"]);
   });
 
+  it("folds saves that pile up into few writes, the last one holding the latest data", async () => {
+    const dir = await mkdtemp(path.join(os.tmpdir(), "store-fold-"));
+    const writes: string[] = [];
+    const store = new VideoStore(dir, async (file, data) => void writes.push(`${path.basename(file)}:${data}`));
+    let jobs = [1];
+    let afters = 0;
+    const save = () => store.saveAll(() => ({ "jobs.json": jobs }), () => afters++);
+    const all = [save()];
+    jobs = [1, 2];
+    all.push(save());
+    jobs = [3];
+    all.push(save(), save(), save());
+    await Promise.all(all);
+    expect(writes.length).toBeLessThanOrEqual(2);
+    expect(writes.at(-1)).toBe("jobs.json:[3]");
+    expect(afters).toBe(5);
+    // A save after the burst is a new write.
+    jobs = [4];
+    await save();
+    expect(writes.at(-1)).toBe("jobs.json:[4]");
+  });
+
   it("strips sensitive secrets from childEnv unless explicitly kept", () => {
     const prev = process.env.FACEBOOK_PAGE_TOKEN;
     const prevYt = process.env.YOUTUBE_CLIENT_SECRET;

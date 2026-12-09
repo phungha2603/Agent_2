@@ -18,7 +18,7 @@ export const FLOW: Record<Engine, VideoStage[]> = {
   styled: ["researching", "writing", "script_review", "producing", "seo", "final_review", "publishing", "published"],
 };
 
-const GATES: VideoStage[] = ["script_review", "image_review", "final_review", "published"];
+const GATES: VideoStage[] = ["script_review", "image_review", "final_review", "approved", "published"];
 const INTERRUPTED: VideoStage[] = ["failed", "paused", "stopped"];
 /** Stages whose length grows with the number of scenes; their history is kept per scene. */
 const PER_SCENE: VideoStage[] = ["producing", "animating", "rendering"];
