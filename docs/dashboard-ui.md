@@ -7,12 +7,19 @@ Quy ước giao diện và cách kiểm tra. Tổng quan ở [AGENTS.md](../AGEN
   - font Be Vietnam Pro, số và timecode dùng JetBrains Mono (`--mono`);
   - icon chỉ qua `ico(name)` trong `common.js` (bộ Lucide; HTML tĩnh dùng `<span data-ico="…">`);
   - không emoji/ký tự làm icon, không glow, gradient màu, viền một bên, chữ in hoa giãn; chữ ≥ 12px;
-  - lớp CSS mới nằm cuối `style.css` ("Unslop pass", "Impeccable pass"), lớp sau đè lớp trước.
+  - lớp CSS mới của trang nào có file riêng thì nằm ở file đó (`company.css`, `trends.css`, `fbpredict.css`, `video.css`); các trang còn lại nằm cuối `style.css` ("Unslop pass", "Impeccable pass"), lớp sau đè lớp trước.
 - Kiểm tra giao diện: `npx impeccable detect --json src/dashboard/public/`. Với trang đã render, chụp DOM bằng Playwright rồi `detect` thư mục đó, vì kết nối SSE làm `detect <url>` treo. Các phát hiện còn lại là báo nhầm đã biết: sọc Gantt, ảnh bìa phủ kín khung, `<img>` LumReels đang ẩn.
 - Màn duyệt video là hộp thoại (`role=dialog`, giữ focus, trả focus khi đóng):
   - thanh quyết định dính đáy; phím ⌘↵ duyệt, Space phát/dừng, J/K nhảy cảnh;
   - duyệt xong tự mở việc tiếp theo;
-  - thẻ video mặc định thu gọn, duyệt chỉ làm trong màn duyệt.
+  - thẻ video không bung ra: chi tiết mở ở Ngăn chi tiết bên phải; duyệt chỉ làm trong màn duyệt.
+- Trang `/video`:
+  - CSS riêng ở `video.css`, nạp sau `style.css`; các lớp `.vid-*` cũ vẫn ở `style.css`, chưa gom (muốn đè luật cũ thì dùng selector có id hoặc thêm class, vì khối `@media` không tăng độ ưu tiên);
+  - Ngăn chi tiết `#vid-detail` có 4 tab (Tổng quan, Xuất bản & chia sẻ, Kịch bản & AI, Nhật ký), cả 4 khung nằm sẵn trong DOM, đổi tab không vẽ lại; dòng trạng thái, nhật ký và thời gian từng bước được vá tại chỗ (`renderDetail`);
+  - hộp thoại tạo video `#vid-create` ở tầng modal (z-index 70/65), nháp vẫn lưu ở `sessionStorage`;
+  - Màn duyệt: từ khổ 1101px mỗi cột cuộn riêng, cột phải có tab, ô góp ý từng cảnh thu gọn sau nút "Góp ý";
+  - nhật ký là danh sách (gộp dòng `Cảnh n/m`, cảnh báo và lỗi có icon, link rút gọn thành tên miền, 40 dòng gần nhất server gửi);
+  - lựa chọn lọc nhớ ở `localStorage` khoá `vid-prefs-v1`; "Ẩn đã dừng" bật sẵn.
 - unslop (`claude plugin install unslop@heydamir --scope local`) và Impeccable (`npx impeccable install --providers=claude --project`) cài cục bộ, không commit: `.claude/skills/impeccable`, `.claude/agents`, `.claude/settings.local.json`, `.impeccable/` nằm trong `.gitignore`. Impeccable thêm hook dò lỗi thiết kế sau mỗi lần sửa file giao diện.
 - Chụp giao diện: dùng Playwright trong `node_modules` (`chromium.launch({ executablePath: Chrome })`); `chrome --headless --screenshot` không chạy timer nên đường nối SVG không hiện.
 - Trang `/github` (Nguồn GitHub): thẻ repo lọc theo tab và tiến trình, dữ liệu tĩnh ở `public/github-sources.json`; trang cuối trong thanh chuyển trang (`PAGES` ở `common.js`).
