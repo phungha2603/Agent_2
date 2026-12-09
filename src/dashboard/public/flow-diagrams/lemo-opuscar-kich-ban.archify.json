@@ -11,7 +11,7 @@
       "url": "https://github.com/phungha2603/Agent_2.git",
       "provider": "github",
       "link_mode": "local-only",
-      "revision": "7cfda5d3ee7687f1c4e7ff9181914aa3781c4558"
+      "revision": "b7d9fe69f6fdd128824aca7beb80156249a3fb9c"
     },
     "translations": {
       "page.title": "{title}",
@@ -75,6 +75,10 @@
     {
       "id": "muse",
       "label": "Muse (tài khoản không làm video)"
+    },
+    {
+      "id": "local",
+      "label": "Trên máy"
     }
   ],
   "phases": [
@@ -130,8 +134,28 @@
       "sources": [
         {
           "path": "src/integrations/video/script.ts",
-          "line": 316,
+          "line": 340,
           "label": "fieldResearchPrompt"
+        }
+      ]
+    },
+    {
+      "id": "photos",
+      "lane": "local",
+      "col": 1,
+      "type": "database",
+      "label": "Lấy ảnh nguồn",
+      "sublabel": "ảnh, logo từ 5 link · Commons",
+      "sources": [
+        {
+          "path": "src/integrations/video/sourcePhotos.ts",
+          "line": 130,
+          "label": "downloadSourcePhotos"
+        },
+        {
+          "path": "src/integrations/video/sourcePhotos.ts",
+          "line": 54,
+          "label": "photoCandidates"
         }
       ]
     },
@@ -183,7 +207,7 @@
       "sources": [
         {
           "path": "src/integrations/video/service.ts",
-          "line": 1895,
+          "line": 1907,
           "label": "chooseStyle"
         }
       ]
@@ -258,7 +282,7 @@
       "sources": [
         {
           "path": "src/integrations/video/service.ts",
-          "line": 1659,
+          "line": 1671,
           "label": "polishScript"
         }
       ]
@@ -273,12 +297,12 @@
       "sources": [
         {
           "path": "src/integrations/video/service.ts",
-          "line": 1182,
+          "line": 1187,
           "label": "decideScript"
         },
         {
           "path": "src/integrations/video/service.ts",
-          "line": 1909,
+          "line": 1921,
           "label": "setFilmStyle"
         }
       ]
@@ -289,6 +313,13 @@
       "from": "create",
       "to": "field",
       "variant": "emphasis"
+    },
+    {
+      "from": "create",
+      "to": "photos",
+      "label": "link nguồn + ô Dùng ảnh thật",
+      "variant": "default",
+      "role": "branch"
     },
     {
       "from": "field",
@@ -365,6 +396,13 @@
       "from": "polish",
       "to": "scriptOk",
       "variant": "emphasis"
+    },
+    {
+      "from": "photos",
+      "to": "script",
+      "label": "danh sách ảnh",
+      "variant": "default",
+      "role": "branch"
     }
   ],
   "cards": [
@@ -398,7 +436,8 @@
         "Mỗi cảnh ghi từ khớp hình; chữ trên màn hình là con số hoặc từ khoá chính duy nhất của cảnh, vẽ liền vào hình",
         "Nhiều nhất hai cảnh được đánh dấu chỗ ngừng (cú ngoặt, lời giải): giọng đọc lặng gần một giây trước cảnh đó",
         "Không có cách làm clip/ảnh tĩnh, không có mục vật thật; bản nghiên cứu tả thêm mặt cắt và tỉ lệ thật để code vẽ",
-        "Muse góp ý bằng tài khoản không làm được video, các tài khoản còn lại rảnh cho ảnh và clip của video khác"
+        "Muse góp ý bằng tài khoản không làm được video, các tài khoản còn lại rảnh cho ảnh và clip của video khác",
+        "Ô \"Dùng ảnh thật\" (mặc định bật): tải ảnh và logo từ các link nguồn, bỏ lệnh cấm ảnh ở mọi prompt; kịch bản ghi cảnh nào dùng ảnh nào, ảnh không có trong danh sách thì không được bịa"
       ]
     }
   ]
