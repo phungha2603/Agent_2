@@ -4,6 +4,7 @@ import type { AddressInfo } from "node:net";
 import os from "node:os";
 import path from "node:path";
 import { describe, expect, it } from "vitest";
+import type { HighlightItem } from "../src/integrations/video/highlights.js";
 import { ShareLinks, createShareApp, shareUrl, sharePage, type ShareTarget } from "../src/integrations/video/share.js";
 
 const DAY = 86_400_000;
@@ -73,6 +74,24 @@ describe("ShareLinks", () => {
   });
 });
 
+describe("activeJobIds", () => {
+  it("lists jobs with a live link on a video that can still be shared", async () => {
+    const { links, jobs, tick } = await setup();
+    jobs.set("j2", target());
+    jobs.set("j3", target());
+    jobs.set("j4", target());
+    await links.create("j1", 7);
+    const b = await links.create("j2", 7);
+    await links.create("j3", 1);
+    await links.create("j4", 30);
+    await links.revoke(b.token);
+    jobs.get("j4")!.stage = "final_review";
+    expect(links.activeJobIds().sort()).toEqual(["j1", "j3"]);
+    tick(2 * 86_400_000);
+    expect(links.activeJobIds()).toEqual(["j1"]);
+  });
+});
+
 describe("shareUrl", () => {
   it("accepts only https and strips the trailing slash", () => {
     expect(shareUrl("https://m.ts.net:8443/")).toBe("https://m.ts.net:8443");
@@ -95,6 +114,25 @@ describe("sharePage", () => {
     const html = sharePage({ token: link.token, publicUrl: "https://m.ts.net:8443", link, target: target({ thumbnail: undefined }) });
     expect(html).not.toContain("og:image");
     expect(html).not.toContain("poster=");
+  });
+});
+
+const item = (over: Partial<HighlightItem>): HighlightItem => ({ videoId: "GS6lpBFoaK0", title: "Highlights", channelId: "UCx", channelTitle: "Arsenal", publishedAt: "2026-12-08T22:00:00Z", durationSec: 120, mode: "embed", source: "auto", addedAt: "2026-12-08T22:00:00Z", ...over });
+
+describe("sharePage highlights", () => {
+  const link = { token: "a".repeat(22), jobId: "j1", createdAt: "2026-12-09T00:00:00Z", expiresAt: null };
+  const page = (highlights?: HighlightItem[], title = "t") => sharePage({ token: link.token, publicUrl: "https://m.ts.net:8443", link, target: target({ title }), highlights });
+  it("shows a frame and a link, escaped, and skips a malformed id", () => {
+    const html = page([item({ title: "<script>x</script>" }), item({ videoId: "LINKONLY123", mode: "link", channelTitle: "Everton" }), item({ videoId: "bad id!" })]);
+    expect(html).toContain("youtube-nocookie.com/embed/GS6lpBFoaK0");
+    expect(html).toContain('referrerpolicy="strict-origin-when-cross-origin"');
+    expect(html).toContain('watch?v=LINKONLY123" target="_blank" rel="noopener noreferrer"');
+    expect(html).not.toContain("<script>x");
+    expect(html).not.toContain("bad id");
+  });
+  it("has no highlight block without highlights", () => {
+    expect(page()).not.toContain('class="hl"');
+    expect(page([])).not.toContain('class="hl"');
   });
 });
 
@@ -123,8 +161,34 @@ describe("share server", () => {
         });
       expect(await withHost("evil.example")).toBe(403);
       expect(await withHost("m.ts.net:8443")).toBe(200);
+      expect((await fetch(`${base}/v/${a.token}/highlights`)).status).toBe(404);
+      expect(page.headers.get("content-security-policy")).not.toContain("frame-src");
       tick(8 * DAY);
       expect((await fetch(`${base}/v/${a.token}`)).status).toBe(410);
+    } finally {
+      server.close();
+    }
+  });
+});
+
+describe("share server with highlights", () => {
+  it("opens frame-src for YouTube only on a page with a frame", async () => {
+    const { dir, links, jobs } = await setup();
+    await writeFile(path.join(dir, "final.mp4"), Buffer.alloc(64, 1));
+    let items: HighlightItem[] = [item({})];
+    const app = createShareApp({ links, filePath: (id, name) => (jobs.has(id) ? path.join(dir, name) : undefined), publicUrl: "https://m.ts.net:8443", highlights: () => items });
+    const server = app.listen(0, "127.0.0.1");
+    await new Promise((r) => server.once("listening", r));
+    const base = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
+    try {
+      const a = await links.create("j1", 7);
+      const withFrame = await fetch(`${base}/v/${a.token}`);
+      expect(withFrame.headers.get("content-security-policy")).toContain("frame-src https://www.youtube-nocookie.com");
+      expect(await withFrame.text()).toContain("youtube-nocookie.com/embed/");
+      items = [item({ mode: "link" })];
+      expect((await fetch(`${base}/v/${a.token}`)).headers.get("content-security-policy")).not.toContain("frame-src");
+      items = [];
+      expect((await fetch(`${base}/v/${a.token}`)).headers.get("content-security-policy")).not.toContain("frame-src");
     } finally {
       server.close();
     }

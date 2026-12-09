@@ -90,6 +90,8 @@ Rồi **dừng, chờ CEO "ok"**.
 
 ## 4. Hướng tích hợp nếu CEO ok (KHÔNG làm trong lần thử này)
 
+> CEO đã ok ngày 2026-12-09. Kế hoạch làm thật: [plan-video-highlight-embed.md](plan-video-highlight-embed.md) (thay cho phác thảo dưới đây).
+
 Cần việc 15 (trang chia sẻ) xong trước. Phác thảo để CEO hình dung, sẽ viết thành kế hoạch riêng khi được duyệt:
 - Trang chia sẻ có thêm khối "Xem pha bóng chính chủ" dưới video của mình: tối đa 2 iframe `youtube-nocookie.com`. CSP của trang thêm `frame-src https://www.youtube-nocookie.com` (và `script-src` nếu dùng IFrame API).
 - Lúc tạo link chia sẻ cho video Thể thao, code tìm trận và highlight như B1–B2 rồi lưu vào job (ví dụ `job.highlights: { videoId, channelTitle, title }[]`). Trên dashboard, CEO xem, bỏ hoặc thêm `videoId` bằng tay trước khi gửi link.
@@ -155,6 +157,17 @@ Highlightly: có API bóng đá (950+ giải, có mục Highlights và "Geo rest
 - Trận nhận diện bằng API-Football (hai đội + ngày) đã đủ chính xác cho 3/3 chủ đề thử.
 - Rủi ro: highlight chưa có lúc mới đá xong (cần tìm lại khi tạo link, hoặc bấm tìm lại tay); kênh chặn vùng VN hoặc tắt nhúng (xử lý bằng nút "Mở trên YouTube"); cần bảng tên đội có dấu và đa ngôn ngữ ("resumen"); danh sách handle kênh phải bảo trì; V.League chưa tìm được kênh chính chủ (VPF handle không ra).
 - Chưa làm: mục 4 (tích hợp thật) chờ CEO "ok" và việc 15 xong.
+
+### 5.6. Đo bổ sung (2026-12-09 12:45, thêm 18 đơn vị quota; tổng khoảng 103)
+
+- Ba trận Cúp C1 đêm 08/12, gần 10 giờ sau giờ bóng lăn (khoảng 8 giờ sau khi hết trận): kênh Man City, Barcelona, UEFA, Aston Villa, PSG, Man United đều **chưa có** video nào mang chữ highlight. Tính cả bản của Leipzig (chặn ở VN) thì Cúp C1 đang là 0/3 trận xem được ở Việt Nam.
+- Kênh của giải (bộ lọc lần đầu bỏ sót vì thiếu chữ "resumen"):
+  - LaLiga (`@LaLiga`, "LALIGA EA SPORTS"): mỗi trận một video "… | RESUMEN LALIGA EA SPORTS", đăng khoảng 2 giờ sau giờ bóng lăn (Sevilla–Málaga 22:07, Atlético–Betis 22:15 UTC), có khi đăng hai bản; 4/4 mẫu nhúng được và không chặn VN.
+  - Bundesliga (`@bundesliga`): mỗi trận một video "… | Highlights | …", đăng 23:00 UTC cùng ngày; 3/3 mẫu nhúng được, không chặn VN (thêm một bản tổng hợp cả vòng dài 28 phút, phải loại theo thời lượng).
+  - Serie A (`@seriea`): mỗi trận hai bản; bản "SERIE A ENILIVE" (tiếng Ý) chặn VN (2/2), bản "Serie A 2026/27" (tiếng Anh) nhúng được và không chặn (2/2).
+  - Ligue 1 (`@Ligue1`): 100 video gần nhất chỉ có tổng hợp theo vòng ("Résumé 13ème journée", 16 phút), không có bản từng trận.
+- Wikidata (thuộc tính P2397, mã kênh YouTube chính thức; lọc theo giải P118): có mã kênh cho 18/20 đội Ngoại hạng Anh, 17/18 Bundesliga, 18/22 LaLiga (thiếu Atlético, Málaga), 19/27 Serie A và 13/21 Ligue 1 (danh sách P118 lẫn đội cũ, không đúng mùa hiện tại). Dùng được để dựng danh sách kênh, phần thiếu phải điền bằng handle rồi kiểm qua `channels.list`.
+- Việc 15 chưa chạy thật lúc đo: Tailscale online, `tailscale serve` đang trỏ 443 → cổng 4000 trong tailnet (không phải Funnel), `.env` chưa có `VIDEO_SHARE_PORT`/`VIDEO_SHARE_PUBLIC_URL`, cổng 4100 chưa nghe, chưa có Funnel 8443.
 
 ## 6. Các cách khác đã tìm (2026-12-09), chưa chọn
 
