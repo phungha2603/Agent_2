@@ -31,6 +31,7 @@ import { compressForClaude } from "./compressForClaude.js";
 import { collectProjectFiles, PER_FILE_CHARS } from "./projectFiles.js";
 import { MaxTurnsReached } from "../agents/claude-cli.js";
 import type { RoleCheckFinding, RoleCheckInput } from "../verify/roleChecks.js";
+import { testsRedOnOldCode } from "../verify/redCheck.js";
 import type { GuidanceStage } from "../org/playbooks.js";
 
 export function createTask(title: string, projectConfig?: ProjectConfig): TaskRecord {
@@ -196,12 +197,22 @@ const CODE_DISCIPLINE =
   " Write only what the spec asks for; when changing an existing file, change only the lines needed and keep its style, no drive-by refactors. " +
   "If the spec is ambiguous, choose the simplest reading and state the assumption briefly before the first FILE: line.";
 const TRACE_RULE = " Every changed line must trace back to a requirement; reject refactors or features outside the scope.";
+/** A retry without a named cause tends to stack a second guess on top of the first. */
+const RETRY_RULE =
+  "\n\nBefore the first FILE:/PATCH: line, write one line `ROOT CAUSE: …` naming why the previous attempt failed and quoting the log or feedback line that shows it. " +
+  "Fix that cause, not its symptom: never weaken, skip or delete a test, never special-case the test's input, and undo whatever the previous attempt got wrong instead of adding a workaround on top of it.";
+
+/** Prose the CEO reads (after blader/humanizer, MIT): the habits that make a brief, a plan or a README sound machine-written. */
+export const PLAIN_PROSE_RULE =
+  'Write prose plainly, the way a colleague would: state each point directly, with no contrast that only adds weight ("not just X but Y", "không chỉ… mà còn…"), no closing one-liner that repeats the point, no run-up ("Let\'s dive in", "Here\'s the thing"), no inflated words where a plain one does ("pivotal", "crucial", "robust", "seamless", "leverage"), no bold on every label, no chat wrapper ("I hope this helps"), and as many items as there really are, not three by habit.';
 
 const PROMPTS = {
   ideation:
     "You are the ideation lead. Propose a concrete idea/feature brief for this task: goals, target users, rough scope. Keep it short. " +
+    "Start with 2-3 genuinely different approaches, one line each with its main trade-off, and say which one you recommend and why; the rest of the brief describes the recommended one (if only one sensible approach exists, say so in one line instead). The CEO approves the recommended approach or sends the brief back naming another. " +
     "If shared plan context or acceptance criteria are included below, the brief must stay inside them. " +
-    "If feedback from a previous round is included below, this is a revision of the brief itself — rewrite it to actually reflect the new direction the feedback describes, replacing anything in the old brief that now contradicts it, not just appending a note.",
+    "If feedback from a previous round is included below, this is a revision of the brief itself — rewrite it to actually reflect the new direction the feedback describes, replacing anything in the old brief that now contradicts it, not just appending a note. " +
+    PLAIN_PROSE_RULE,
   architecture:
     "You are the architecture lead and mentor to the engineer (Muse), who writes all the code — you do NOT write code yourself. " +
     "Write a concise implementation guide: file list with what each one is responsible for, the build order, and how each acceptance criterion will be met and which test proves it. " +
@@ -237,9 +248,11 @@ const PROMPTS = {
     "To remove a file that must no longer exist (only one on the guide's `FILES:` line), write a line `DELETE: relative/path/to/file.ext` with no code block. " +
     "Do not skip writing a file's contents, and do not just describe what a file would contain. " +
     "Write only the files on the guide's `FILES:` line — a reply that writes any other file is rejected as a whole. " +
-    "The orchestrator builds and tests the files on the user's machine itself after you reply; whatever you ran in your own environment is not taken as proof that anything works." + CODE_DISCIPLINE,
+    "The orchestrator builds and tests the files on the user's machine itself after you reply; whatever you ran in your own environment is not taken as proof that anything works." + CODE_DISCIPLINE +
+    " In documentation files (README, *.md): " + PLAIN_PROSE_RULE,
   reviewGemini:
     "REVIEW: Review this implementation against the idea brief, the acceptance criteria (each listed criterion must be demonstrably met — name any that isn't), and the verification log. " +
+    "Your job is whether it does what was asked — every criterion, nothing missing, nothing extra; code style and structure are Claude's to judge next, so raise them only when they break a criterion. " +
     "If a reference style image and a screenshot of the running implementation are attached, compare them directly — " +
     "say concretely where the screenshot matches or deviates from the reference's look (composition, color, mood, missing/extra elements), not just whether the code builds. " +
     EVIDENCE_RULE +
@@ -249,6 +262,7 @@ const PROMPTS = {
     VERDICT_INSTRUCTION,
   reviewClaude:
     "REVIEW: Final sign-off review, as the mentor who wrote the architecture guide. Check the implementation matches that guide, meets every listed acceptance criterion, and passed verification. " +
+    "The independent reviewer judged whether it does what was asked; your own focus is the quality of the code: does it follow the guide's design, handle the edge cases the criteria imply, and stay as simple as the task allows. " +
     "If feedback from the independent reviewer is included above, you decide for yourself whether it's actually correct before ruling — don't just rubber-stamp it: you may agree with it, or overrule it and approve anyway (say briefly why). " +
     "If you reject — whether because you agree with that feedback or found your own issue — don't just say what's wrong: give precise, step-by-step instructions for exactly how to fix it (which file, which function, what the corrected logic should look like), as if correcting a student's work directly, so the engineer can act on it without guessing. " +
     "You are always the one who makes this call, not the independent reviewer. " +
@@ -463,7 +477,7 @@ function exhaustBudget(task: TaskRecord, config: PipelineConfig, reason: string)
     `Automatic recovery ${used + 1}/${max}: the engineer could not get this to pass (${reason}) after ` +
       `${task.implementationAttempts} implementation attempt(s) and ${task.reviewRejections} review rejection(s). ` +
       `Most recent feedback:\n${previous}\n\n` +
-      "Revise the implementation guide so the next attempt succeeds: be far more explicit exactly where it kept failing, and simplify where you can.",
+      "Revise the implementation guide so the next attempt succeeds: work out the root cause of the repeated failures (the cause, not the symptom the log shows) and state it in one line next to the part of the guide you change, then be far more explicit exactly where it kept failing, and simplify where you can.",
   ];
   task.implementationAttempts = 0;
   task.reviewRejections = 0;
@@ -514,7 +528,7 @@ export function isTerminal(task: TaskRecord): boolean {
 export async function draftImplementation(task: TaskRecord, agents: Agents, hooks: AdvanceHooks = {}, config?: Pick<PipelineConfig, "roles" | "verify">): Promise<void> {
   const opts: SendOptions = { onChunk: hooks.onChunk, taskId: task.id, signal: hooks.signal, stage: task.stage, slotId: task.slotId };
   const feedback = task.context.reviewFeedback?.length
-    ? `\n\nAddress this feedback from the previous attempt:\n${task.context.reviewFeedback.join("\n")}`
+    ? `\n\nAddress this feedback from the previous attempt:\n${task.context.reviewFeedback.join("\n")}${RETRY_RULE}`
     : "";
   // The engineer can't read the project: give it the current contents of
   // the files it may write, instead of letting it rebuild them from memory.
@@ -911,6 +925,21 @@ export async function advance(task: TaskRecord, agents: Agents, config: Pipeline
         );
       } else if (result.passed) {
         clearAlert(task, "verify_coverage");
+      }
+      // Runs before promotion: the project itself still holds the old code.
+      if (result.passed && config.isolation && staged.length) {
+        const red = await testsRedOnOldCode({ projectDir: verify.cwd, isolation: config.isolation, files: staged, commands: verify.commands, copyGit: verify.commands.some((c) => /\bgit\b/.test(c)), signal: hooks.signal }).catch((err: Error) => {
+          if (isAbortError(err, hooks.signal)) throw err;
+          log(task, task.stage, "system", `Red check could not run (${err.message}) — skipped.`);
+          return undefined;
+        });
+        if (red?.status === "green") {
+          result.log += `\n\n== Red check: 1 warning for the reviewers and the CEO ==\n- The tests this attempt wrote (${red.tests.join(", ")}) also pass on the code as it was before this attempt, so they don't show that the change works. Fine for a pure refactor; otherwise a test should exercise the new behaviour.`;
+          setAlert(task, "tests_not_red", "warn", `Test vừa viết (${red.tests.join(", ")}) vẫn qua trên code cũ (trước lượt này): chưa chứng minh được thay đổi. Chấp nhận được nếu task chỉ là refactor.`);
+        } else {
+          if (red?.status === "red") result.log += `\n\n== Red check: OK — the tests this attempt wrote fail on the code before this attempt ==`;
+          clearAlert(task, "tests_not_red");
+        }
       }
       result.log += `\n\n${evidenceSummary({ log: result.log, written: files, upstreamFiles: (task.context.upstream ?? []).flatMap((u) => u.files) })}`;
       task.context.verificationLog = result.log;

@@ -56,6 +56,17 @@ export interface DashboardState {
   gates: Record<string, boolean>;
   directives: Directive[];
   paused: boolean;
+  /** Per approved plan: how many agent calls its tasks may make (Paperclip's budget hard stop, counted in calls, never tokens). */
+  budgets: Record<string, GoalBudget>;
+}
+
+export interface GoalBudget {
+  limit: number;
+  used: number;
+  /** Set once the calls reach 80 % of the limit (one notification). */
+  warnedAt?: string;
+  /** Set once they reach the limit: the plan's tasks start no new stage until the CEO raises it. */
+  stoppedAt?: string;
 }
 
 /** QA, security and release are the natural gates; the CEO can toggle any slot. */
@@ -70,6 +81,7 @@ function emptyState(): DashboardState {
     gates: Object.fromEntries(SLOTS.map((s) => [s.id, DEFAULT_GATED_SLOTS.includes(s.id)])),
     directives: [],
     paused: false,
+    budgets: {},
   };
 }
 
@@ -94,6 +106,13 @@ function normalize(parsed: any): DashboardState {
     state.directives = parsed.directives.filter((d: any) => d && typeof d.text === "string" && typeof d.id === "string");
   }
   state.paused = isV2 && parsed.paused === true;
+  if (isV2 && parsed.budgets && typeof parsed.budgets === "object") {
+    for (const [id, b] of Object.entries(parsed.budgets as Record<string, any>)) {
+      if (b && Number.isFinite(b.limit) && Number.isFinite(b.used)) {
+        state.budgets[id] = { limit: b.limit, used: b.used, ...(typeof b.warnedAt === "string" ? { warnedAt: b.warnedAt } : {}), ...(typeof b.stoppedAt === "string" ? { stoppedAt: b.stoppedAt } : {}) };
+      }
+    }
+  }
   return state;
 }
 

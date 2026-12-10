@@ -26,6 +26,7 @@ import { screenshotBuildOutput } from "./verify/screenshot.js";
 import { DEFAULT_SYNC_EXCLUDE, type IsolationConfig } from "./verify/workspace.js";
 import type { SchedulerSettings } from "./orchestrator/scheduler.js";
 import type { Agent } from "./types.js";
+import type { HighlightCutTools } from "./integrations/video/highlightCut.js";
 import type { VideoDeps } from "./integrations/video/service.js";
 import { createMockTts, createVieneuTts } from "./integrations/video/providers.js";
 import { createBilingualTts, createEnglishTts } from "./integrations/video/englishTts.js";
@@ -340,6 +341,7 @@ export function buildSchedulerSettings(): SchedulerSettings {
     planModel: process.env.CLAUDE_MODEL_PLAN || undefined,
     planReviewModel: process.env.GEMINI_MODEL_PLAN_REVIEW?.trim() || undefined,
     planLimits: { maxEpics: Math.max(1, num("PLAN_MAX_EPICS", 3)), maxSubtasks: Math.max(1, num("PLAN_MAX_SUBTASKS", 8)) },
+    goalCallsPerTask: Math.max(0, num("COMPANY_GOAL_CALLS_PER_TASK", 20)),
   };
 }
 
@@ -385,6 +387,27 @@ function requireEnv(name: string): string {
  */
 /** `muse`: the company's Muse pool, shared so a Muse profile never has two browsers. */
 const clipWatchModel = () => process.env.VIDEO_CLIP_WATCH_MODEL || "gemini-4-hydrogen-medium";
+
+/**
+ * What the cut of real goals into a styled film calls: yt-dlp, Gemini through agy (finds the goals in the highlight),
+ * Claude without tools (finds the scene that tells each goal), ffmpeg and the Lemo-Opuscar python and mux.sh.
+ * Undefined (the dashboard offers no cut) with VIDEO_HIGHLIGHT_CUT=0 or when any of them is missing.
+ */
+export function buildHighlightCutTools(video: VideoDeps): HighlightCutTools | undefined {
+  const lib = video.styledFilm?.lib;
+  const claude = video.claude;
+  const strong = geminiStrong();
+  if (process.env.VIDEO_HIGHLIGHT_CUT === "0" || !lib || !claude || !strong) return undefined;
+  const model = process.env.VIDEO_HIGHLIGHT_LOCATE_MODEL?.trim() || clipWatchModel();
+  return {
+    lib,
+    ytdlp: process.env.VIDEO_YTDLP?.trim() || "yt-dlp",
+    ffmpeg: video.ffmpeg ?? "ffmpeg",
+    locate: async (prompt, files, signal) => (await strong.ask(prompt, signal, undefined, { model, files })).text,
+    place: async (prompt, signal) => (await claude.send(prompt, { title: "Ghép bàn thắng vào cảnh" }, { signal })).content,
+    lock: video.heavyLock,
+  };
+}
 
 /**
  * The "Xu hướng" tab: TRENDRADAR_DIR is the Trend Radar tool's folder (a
@@ -554,6 +577,7 @@ export function buildVideoDeps(muse?: MuseAgent): VideoDeps {
             const lib = firstDir(process.env.LEMO_OPUSCAR_DIR, path.join(os.homedir(), "lemo-opuscar"), "node_modules");
             return lib && existsSync(path.join(lib, ".venv")) ? { lib, model: process.env.VIDEO_STYLED_MODEL || "claude-opus-5-5" } : undefined;
           })(),
+    heavyLock: lock,
     promptLibraryDir: firstDir(process.env.AWESOME_OPUS_DIR, path.join(os.homedir(), "awesome-opus5-5-videos"), "data/videos.json"),
     collab: {
       claudeModel: process.env.VIDEO_COLLAB_CLAUDE_MODEL || "claude-opus-5-5",
@@ -590,6 +614,10 @@ export function buildVideoDeps(muse?: MuseAgent): VideoDeps {
     rea: deps.reaVideo ? { vlm: process.env.VIDEO_REA_VLM === "on", model: process.env.VIDEO_REA_MODEL || process.env.VIDEO_IMAGE_CHECK_MODEL || undefined } : undefined,
     hyperframes: collabReady ? deps.hyperframes?.model : undefined,
     styled: collabReady ? deps.styledFilm?.model : undefined,
+    highlightCut:
+      deps.styledFilm && claude && geminiStrong() && process.env.VIDEO_HIGHLIGHT_CUT !== "0" && process.env.VIDEO_HIGHLIGHTS !== "0" && process.env.YOUTUBE_API_KEY?.trim() && process.env.API_FOOTBALL_KEY?.trim()
+        ? { locate: process.env.VIDEO_HIGHLIGHT_LOCATE_MODEL?.trim() || clipWatchModel() }
+        : undefined,
     styledReview: collabReady && deps.styledFilm && (deps.strong || deps.filmWatch) && (deps.collab?.reviewRounds ?? 0) > 0 ? (deps.filmWatch?.model ?? deps.aiFixModels?.review) : undefined,
     styledReviewWeb: deps.filmWatch ? ((deps.filmWatch as { via?: string }).via === "mcp" ? "mcp" : "web") : undefined,
     lumreels: deps.lumreels ? deps.lumreelsModel : undefined,

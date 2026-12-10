@@ -52,6 +52,8 @@ export interface ModelInputs {
   hyperframes?: string;
   /** Claude model that settles a styled film's style, builds the film and fixes it. */
   styled?: string;
+  /** The cut of real goals into a styled film (highlightCut.ts): the Gemini model that finds the goals in the highlight; undefined = off. */
+  highlightCut?: { locate: string };
   /** Model that looks at frames of a built styled film. */
   styledReview?: string;
   /** The styled film is watched whole on gemini.google.com instead of in frames through agy. */
@@ -135,6 +137,8 @@ export function videoModelMap(m: ModelInputs): ModelRow[] {
       ? { stage: "Clip và dựng", step: "Xem cả phim (video có tiếng): chữ tiếng Việt, phụ đề, hình khớp lời", styles: STYLED, who: "Gemini", model: m.styledReview ?? "—", via: m.styledReviewWeb === "mcp" ? "gemini.google.com (Chrome điều khiển qua chrome-devtools-mcp), tệp video đính kèm" : "gemini.google.com (Chrome + Playwright), tệp video đính kèm", fallback: `Không xem được thì ${m.styledReviewWeb === "mcp" ? "thử Playwright, rồi " : ""}xem từng khung hình qua agy; không có agy thì dùng phim như đã dựng`, env: "VIDEO_FILM_WATCH_MODEL", on: styledReviewOn }
       : { stage: "Clip và dựng", step: "Xem khung hình của phim: chữ tiếng Việt, phụ đề, hình khớp lời", styles: STYLED, who: "Gemini", model: m.styledReview ?? "—", via: "Antigravity (agy), ảnh đính kèm", fallback: "Không xem được thì dùng phim như đã dựng", env: "VIDEO_AIFIX_REVIEW_MODEL", on: styledReviewOn },
     { stage: "Clip và dựng", step: "Sửa phim theo lỗi Gemini tìm thấy (Gemini xem lại, tối đa 4 vòng)", styles: STYLED, who: "Claude", model: m.styled ?? "—", via: "Claude CLI có công cụ", env: "VIDEO_STYLED_MODEL", on: styledReviewOn },
+    { stage: "Clip và dựng", step: "Tìm giây bàn thắng trong highlight chính chủ (bản có highlight)", styles: STYLED, who: "Gemini", model: m.highlightCut?.locate ?? "—", via: "Antigravity (agy), mở file highlight 360p", fallback: "Không có thì bản có highlight thành Lỗi, phim gốc không đổi", env: "VIDEO_HIGHLIGHT_LOCATE_MODEL", on: Boolean(m.highlightCut) },
+    { stage: "Clip và dựng", step: "Ghép bàn thắng với cảnh của phim (bản có highlight)", styles: STYLED, who: "Claude", model: claudeModel, via: `${claudeVia}, không công cụ`, env: "VIDEO_CLAUDE_MODEL", on: Boolean(m.highlightCut) && m.claude !== undefined },
     { stage: "Clip và dựng", step: "Chia đoạn quay, xem bản dựng và sửa", styles: COLLAB, ...collabClaude, via: canReadFrames ? `${claudeVia} (Read để mở khung hình)` : `${claudeVia} (chỉ chia đoạn, không mở khung hình)` },
     { stage: "Clip và dựng", step: "Dựng video", styles: COLLAB, who: "Remotion", model: "Không dùng AI", via: "Trên máy", on: Boolean(m.collab) },
 

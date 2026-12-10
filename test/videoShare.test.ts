@@ -171,6 +171,32 @@ describe("share server", () => {
   });
 });
 
+describe("share server with a cut of real goals", () => {
+  it("plays the cut once the target names it, and the original film before and after", async () => {
+    const { dir, file, jobs } = await setup();
+    await writeFile(path.join(dir, "final.mp4"), Buffer.alloc(64, 1));
+    await writeFile(path.join(dir, "film-hl-abcd1234.mp4"), Buffer.alloc(64, 2));
+    let cut: string | undefined; // what the dashboard's target function gets from Highlights.cutFile
+    const links = new ShareLinks(file, (id) => (jobs.has(id) ? { ...jobs.get(id)!, output: cut ?? jobs.get(id)!.output } : undefined));
+    await links.init();
+    const app = createShareApp({ links, filePath: (id, name) => (jobs.has(id) ? path.join(dir, name) : undefined), publicUrl: "https://m.ts.net:8443" });
+    const server = app.listen(0, "127.0.0.1");
+    await new Promise((r) => server.once("listening", r));
+    const base = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
+    const first = async (token: string) => new Uint8Array(await (await fetch(`${base}/v/${token}/video.mp4`)).arrayBuffer())[0];
+    try {
+      const a = await links.create("j1", 7);
+      expect(await first(a.token)).toBe(1);
+      cut = "film-hl-abcd1234.mp4";
+      expect(await first(a.token)).toBe(2);
+      cut = undefined;
+      expect(await first(a.token)).toBe(1);
+    } finally {
+      server.close();
+    }
+  });
+});
+
 describe("share server with highlights", () => {
   it("opens frame-src for YouTube only on a page with a frame", async () => {
     const { dir, links, jobs } = await setup();

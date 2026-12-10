@@ -218,7 +218,8 @@ export interface TaskAlert {
     | "role_checks"
     | "role_warnings"
     | "tests_skipped"
-    | "doc_links";
+    | "doc_links"
+    | "tests_not_red";
   level: "warn" | "info";
   at: string;
   stage: Stage;

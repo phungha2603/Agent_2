@@ -7,13 +7,13 @@ import { run } from "./clipTools.js";
 import { spawn } from "node:child_process";
 import { childEnv } from "./env.js";
 import { outroSourceLine, sourceRefs, sourceTag } from "./newsSources.js";
-import { FILM_CHECK, FILM_REVIEW_ROUNDS, MIX_KIT, OUTRO_SEC, SCENES_SHEET, sceneSheet, FRAME, buildStyledFilm, checkIssues, cuesSrt, filmCues, isStyleChange, mixProblem, stemProblems, STEM_RULES, filmReviewPrompt, filmWatchPrompt, fixStyledFilm, endingProblem, parseBlack, parseFilmCheck, parseRmsSeries, parseFilmReview, parseFilmWatch, realitySection, reviewTimes, safeArg, type FilmBrief, type FilmCue, type FilmFrame, type FilmIssue, type FilmStyle, type FixMode } from "./styledFilm.js";
+import { FILM_CHECK, FILM_REVIEW_ROUNDS, MIX_KIT, OUTRO_SEC, SCENES_SHEET, sceneSheet, FRAME, buildStyledFilm, checkIssues, cuesSrt, filmCues, isStyleChange, mixProblem, stemProblems, STEM_RULES, filmReviewPrompt, filmWatchPrompt, fixStyledFilm, endingProblem, FREEZE, freezeIssues, parseBlack, parseFreeze, parseFilmCheck, parseRmsSeries, parseFilmReview, parseFilmWatch, realitySection, reviewTimes, safeArg, type FilmBrief, type FilmCue, type FilmFrame, type FilmIssue, type FilmStyle, type FixMode } from "./styledFilm.js";
 import { langOf } from "./types.js";
 import type { SceneAsset } from "./types.js";
 import { COMMONS_PHOTO_SRC, MIX_KIT_SRC, FILM_CHECK_SRC, exists, hash, now, type FilmSpan, type JobWithSource, type VideoService } from "./service.js";
 
 /** The members of VideoService the styled-film steps use. */
-export type StyledHost = Pick<VideoService, "deps" | "dataDir" | "library" | "log" | "setPhase" | "save" | "jobDir" | "claudeFor" | "frameAt" | "clipTools" | "voiceScene" | "narrationFile" | "filmStyles" | "failScenes" | "beatPauses" | "afterRender">;
+export type StyledHost = Pick<VideoService, "deps" | "dataDir" | "library" | "log" | "setPhase" | "save" | "jobDir" | "lessons" | "claudeFor" | "frameAt" | "clipTools" | "voiceScene" | "narrationFile" | "filmStyles" | "failScenes" | "beatPauses" | "afterRender">;
 
 /**
  * A styled film: our voice for every scene, joined into one narration with
@@ -99,6 +99,8 @@ export async function produceStyled(
   // What every build would otherwise write or read again: the scenes as one page, the mixing plumbing.
   await writeFile(path.join(project, SCENES_SHEET), sceneSheet(script, spans, at, outro, { refs, lang: langOf(job) }));
   const kit = await copyFile(MIX_KIT_SRC, path.join(project, MIX_KIT)).then(() => true, () => false);
+  // The lessons of a build are fixed when it starts: a resumed or finished build keeps its own, so a lesson approved later never rebuilds a film.
+  if (!built && st.buildingKey !== key) st.lessons = { ...st.lessons, build: host.lessons.forPrompt("build") };
   const brief: FilmBrief & { model?: string } = {
     language: job.language,
     lib: host.deps.styledFilm!.lib,
@@ -123,6 +125,7 @@ export async function produceStyled(
     library: host.library,
     model: host.deps.styledFilm!.model,
     photos: job.sourcePhotos?.on ? { items: job.sourcePhotos.items ?? [], commons: true } : undefined,
+    lessons: st.lessons?.build?.map((l) => l.text),
   };
   if (brief.photos) await copyFile(COMMONS_PHOTO_SRC, path.join(project, "commons-photo.mjs")).catch(() => {});
   if (!built) {
@@ -223,7 +226,8 @@ async function filmFonts(
 /**
  * What code can tell about a built film without a model: text outside the safe zone, under the
  * subtitle box or over other text (the page's own window.TEXTS, read by filmCheck.mjs in the
- * library's headless browser), wholly black stretches, and a mix off its target. Each becomes a
+ * library's headless browser), wholly black stretches, stretches where the whole frame stands
+ * still while the voice speaks, and a mix off its target. Each becomes a
  * note for the builder. Anything that cannot be measured is skipped with a line in the log.
  */
 async function measureStyledFilm(
@@ -245,11 +249,17 @@ async function measureStyledFilm(
     }
   }
   const seconds = spans[spans.length - 1]?.end ?? 0;
-  const black = await run(host.deps.ffmpeg ?? "ffmpeg", ["-hide_banner", "-nostats", "-i", film, "-vf", "blackdetect=d=1:pic_th=0.995:pix_th=0.06", "-an", "-f", "null", "-"], 20_000, { signal, timeoutMs: 600_000 }).catch(() => "");
+  const black = await run(host.deps.ffmpeg ?? "ffmpeg", ["-hide_banner", "-nostats", "-i", film, "-vf", `blackdetect=d=1:pic_th=0.995:pix_th=0.06,freezedetect=n=${FREEZE.noise}:d=${FREEZE.minSec}`, "-an", "-f", "null", "-"], 20_000, { signal, timeoutMs: 600_000 }).catch(() => "");
   if (signal.aborted) return [];
   // A fade from black at the very start, or to black at the very end, is a choice; a black second in between is a break.
   for (const b of parseBlack(black).filter((x) => x.start > 0.5 && x.end < seconds - 0.5).slice(0, 4)) {
     issues.push({ scene: sceneAt(b.start), at: +b.start.toFixed(1), problem: `Khung hình đen hoàn toàn từ giây ${b.start.toFixed(1)} tới ${b.end.toFixed(1)}`, fix: "Nối liền hai cảnh; chỉ giữ nếu khung đen là chủ ý của phong cách", source: "check" });
+  }
+  if (!black) host.log(job, "⚠ Máy chưa đo được đứng hình (ffmpeg không chạy được).");
+  else {
+    const still = freezeIssues(parseFreeze(black, seconds), spans, parseBlack(black));
+    host.log(job, still.length ? `Máy đo đứng hình: ${still.length} quãng cả khung đứng yên từ ${FREEZE.minSec} giây khi giọng đang đọc.` : "Máy đo đứng hình: không quãng nào cả khung đứng yên khi giọng đang đọc.");
+    issues.push(...still);
   }
   const mixBad = mixProblem(await measureMix(film, host.deps.ffmpeg).catch(() => undefined));
   if (mixBad) issues.push({ scene: 1, at: 0, problem: `Âm thanh cả phim lệch mục tiêu: ${mixBad}`, fix: "Hạ hoặc nâng bản mix, xử lý đỉnh âm, rồi mux lại bằng mux.sh", source: "check" });

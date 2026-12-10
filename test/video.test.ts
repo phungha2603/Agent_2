@@ -582,6 +582,31 @@ describe("Auto Video queue, frame and publishing pack", () => {
     expect(a.mediaCalls.length).toBe(drawn + 1); // scenes 1 and 3 kept their pictures
     expect(job.sceneErrors).toBeUndefined();
   });
+  it("publishes the cut with real goals instead of the film when the dashboard names one, and says what a cut needs of a job", async () => {
+    let sentPath = "";
+    const publisher = { ...fakePublisher(), youtube: async (v: string) => ((sentPath = v), { id: "yt1", url: "https://youtu.be/yt1" }) };
+    const { svc } = await collabService({ publisher });
+    const job = await svc.createExplainer({ topic: "Barca hạ Man City 2-1", engine: "collab" });
+    await approveToFinal(svc, job);
+    expect(svc.cutSource(job.id)).toMatchObject({ id: job.id, output: job.output, published: false, stage: "final_review" });
+    expect(svc.cutSource("nope")).toBeUndefined();
+    // Only a styled film that is built and reviewed or later, made in the last 3 days, is a candidate for a highlight.
+    expect(svc.highlightCandidates().map((c) => c.id)).not.toContain(job.id);
+    (job as any).engine = "styled";
+    expect(svc.highlightCandidates().find((c) => c.id === job.id)?.text).toContain("Barca hạ Man City 2-1");
+    const created = job.createdAt;
+    job.createdAt = new Date(Date.now() - 4 * 86_400_000).toISOString();
+    expect(svc.highlightCandidates().map((c) => c.id)).not.toContain(job.id);
+    job.createdAt = created;
+    (job as any).engine = "collab";
+    svc.publishFileOverride = () => "film-hl-abcd1234.mp4";
+    await svc.publish(job.id, { youtube: true });
+    await until(() => job.stage === "published");
+    expect(path.basename(sentPath)).toBe("film-hl-abcd1234.mp4");
+    expect(svc.cutSource(job.id)?.published).toBe(true);
+    expect(job.stageLog?.length).toBeGreaterThan(0);
+  });
+
   it("writes the publishing pack after the render, uploads it, and redraws the thumbnail on a new text", async () => {
     const prompts: string[] = [];
     const seo = { title: "Vì sao bầu trời có màu xanh?", description: "Mô tả chuẩn SEO.", hashtags: ["KhoaHoc", "#BauTroi"], tags: ["bầu trời", "tán xạ"], thumbnailText: "Ánh sáng xanh" };

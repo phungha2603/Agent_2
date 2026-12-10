@@ -132,6 +132,7 @@ function renderVideo() {
   const el = $("#view-video");
   const d = state.video;
   if (!el || !d) return;
+  queueMicrotask(syncLessonCount);
   if (!el.querySelector("#vid-explainer-form")) {
     el.innerHTML = `
       <div class="vid-grid">
@@ -268,6 +269,7 @@ function renderVideo() {
           <button class="tab" role="tab" data-action="vid-settings-tab" data-tab="config" aria-selected="true">Kết nối</button>
           <button class="tab" role="tab" data-action="vid-settings-tab" data-tab="models" aria-selected="false">Model đang dùng</button>
           <button class="tab" role="tab" data-action="vid-settings-tab" data-tab="voices" aria-selected="false">Giọng đọc</button>
+          <button class="tab" role="tab" data-action="vid-settings-tab" data-tab="lessons" aria-selected="false">Bài học <span class="muted" id="vid-lessons-n"></span></button>
           <button class="tab" role="tab" data-action="vid-settings-tab" data-tab="storage" aria-selected="false">Dung lượng</button>
         </div>
         <div class="drawer-body">
@@ -282,6 +284,9 @@ function renderVideo() {
           <div class="muted small">Xoá thư mục không còn video nào dùng, và file trung gian (âm thanh tách lớp, bản dựng nháp, ảnh xem thử) của video đã xong hoặc đã dừng quá 3 ngày. Giữ lại bản video cuối, ảnh bìa, giọng đọc, phụ đề và mã của phim.</div>
           <div class="vid-voice-row"><button class="btn btn-small" data-action="vid-cleanup-plan">Xem có thể dọn</button></div>
           <div id="vid-cleanup"></div>
+        </section>
+        <section data-set-panel="lessons" hidden>
+          <div id="vid-lessons"></div>
         </section>
         <section data-set-panel="voices" hidden>
           <div class="panel-title">Giọng đọc</div>
@@ -883,6 +888,16 @@ function usageBlock(job) {
     <div class="muted">Chỉ tính Claude, không tính Gemini và Muse. "Vào" gồm cả phần cache. Lượt bị huỷ hoặc lỗi giữa chừng không có số liệu.</div></details>`;
 }
 
+/** The notes the builder declined in a round, by number: its answer has a line "N. Không sửa — reason". */
+function declinedReasons(answer) {
+  const out = new Map();
+  for (const l of String(answer ?? "").split("\n")) {
+    const m = /^\s*(\d+)\.\s*Không sửa\s*[—-]?\s*(.*)$/.exec(l);
+    if (m) out.set(Number(m[1]), m[2].trim().slice(0, 200));
+  }
+  return out;
+}
+
 /** Gemini's rounds of looking at a built styled film, each followed by Claude's fix. */
 function filmReviewBlock(job) {
   const r = job.styled?.review;
@@ -894,9 +909,12 @@ function filmReviewBlock(job) {
     <div><b>Gemini xem phim, máy đo chữ và âm thanh, Claude sửa</b> · ${state}${mix ? ` · âm thanh ${Number(mix.lufs).toFixed(1)} LUFS, đỉnh ${Number(mix.truePeak).toFixed(1)} dBTP` : ""}</div>
     ${r.rounds
       .map(
-        (round, k) => `<div class="vid-ailook-list"><div class="muted">Vòng ${k + 1}: ${round.issues.length} lỗi, Claude đã sửa rồi dựng lại</div>${round.issues
-          .map((x) => `<div><button class="btn btn-small-inline" data-action="vid-seek" data-t="${Number(x.at).toFixed(2)}">${mmss(x.at)}</button> Cảnh ${x.scene}: ${x.source === "check" ? `<span class="muted">Máy đo ·</span> ` : ""}${esc(x.problem)}${x.fix ? ` <span class="muted">→ ${esc(x.fix)}</span>` : ""}</div>`)
-          .join("")}</div>`,
+        (round, k) => {
+        const no = declinedReasons(round.answer);
+        return `<div class="vid-ailook-list"><div class="muted">${no.size ? `Vòng ${k + 1}: ${round.issues.length} lỗi, Claude sửa ${round.issues.length - no.size}, bác ${no.size}` : `Vòng ${k + 1}: ${round.issues.length} lỗi, Claude đã sửa rồi dựng lại`}</div>${round.issues
+          .map((x, i) => `<div><button class="btn btn-small-inline" data-action="vid-seek" data-t="${Number(x.at).toFixed(2)}">${mmss(x.at)}</button> Cảnh ${x.scene}: ${x.source === "check" ? `<span class="muted">Máy đo ·</span> ` : ""}${esc(x.problem)}${x.fix ? ` <span class="muted">→ ${esc(x.fix)}</span>` : ""}${no.has(i + 1) ? `<div class="muted">Claude bác: ${esc(no.get(i + 1))}</div>` : ""}</div>`)
+          .join("")}</div>`;
+      },
       )
       .join("")}
   </div>`;
@@ -973,7 +991,7 @@ function highlightHtml(job, hl) {
   const status = !st
     ? "Chưa tìm highlight cho video này."
     : st.status === "no_match"
-      ? "Không nhận ra trận nào: cần tên cả hai đội trong chủ đề, trận thuộc 5 giải lớn hoặc Cúp C1 và đá trong 3 ngày trước khi tạo video."
+      ? "Không nhận ra trận nào: cần tên cả hai đội trong chủ đề, trận thuộc Ngoại hạng Anh, LaLiga, Serie A hoặc Bundesliga và đá trong 3 ngày trước khi tạo video."
       : st.status === "ambiguous"
         ? "Chủ đề khớp nhiều hơn một trận: dán link tay."
         : st.status === "searching"
@@ -982,12 +1000,35 @@ function highlightHtml(job, hl) {
             ? "Đã hết 72 giờ tự tìm."
             : "";
   const items = (st?.items ?? [])
-    .map((i) => `<div class="vid-share-row"><a href="https://www.youtube.com/watch?v=${esc(i.videoId)}" target="_blank" rel="noopener">${esc(i.title)}</a><span class="muted">${esc(i.channelTitle)} · ${hlDur(i.durationSec)} · ${i.mode === "embed" ? "khung phát" : "chỉ có nút mở YouTube"} · ${i.source === "auto" ? "tự tìm" : "dán tay"}</span><button class="btn btn-ghost btn-small" data-action="vid-hl-remove" data-job="${esc(job)}" data-video="${esc(i.videoId)}">Bỏ</button></div>`)
+    .map((i) => `<div class="vid-share-row"><a href="https://www.youtube.com/watch?v=${esc(i.videoId)}" target="_blank" rel="noopener">${esc(i.title)}</a><span class="muted">${esc(i.channelTitle)} · ${hlDur(i.durationSec)} · ${i.mode === "embed" ? "khung phát" : "chỉ có nút mở YouTube"} · ${i.source === "auto" ? "tự tìm" : "dán tay"}${i.kind === "plain" ? " · Gemini đã xác nhận có bàn thắng" : ""}</span><button class="btn btn-ghost btn-small" data-action="vid-hl-remove" data-job="${esc(job)}" data-video="${esc(i.videoId)}">Bỏ</button></div>`)
     .join("");
+  const waiting = st?.pending?.length ? `<div class="muted small">Đang nhờ Gemini xem ${st.pending.length} video không ghi chữ highlight: ${esc(st.pending[0].title)}${st.pending.length > 1 ? "…" : ""}</div>` : "";
+  const rejected = (st?.checked ?? []).filter((c) => !c.ok).slice(-3).map((c) => `<div class="muted small">Đã loại: ${esc(c.title)} (${esc(c.reason || "không có bàn thắng")})</div>`).join("");
   return `<div class="vid-hl"><div><b>Highlight</b></div>
     ${fx ? `<div class="muted small">Trận: ${esc(fx.home.name)} ${fx.score ? `${fx.score[0]}-${fx.score[1]}` : "-"} ${esc(fx.away.name)} · ${hlTime(fx.kickoff)}</div>` : ""}
-    ${items}${status ? `<div class="muted small">${esc(status)}</div>` : ""}${st?.error ? `<div class="muted small">Lỗi lần tìm gần nhất: ${esc(st.error)}</div>` : ""}
+    ${items}${waiting}${rejected}${status ? `<div class="muted small">${esc(status)}</div>` : ""}${st?.error ? `<div class="muted small">Lỗi lần tìm gần nhất: ${esc(st.error)}</div>` : ""}
     <div class="vid-share-row"><button class="btn btn-small" data-action="vid-hl-refresh" data-job="${esc(job)}">Tìm lại</button><input class="feedback-input" data-k="hl-url" placeholder="Dán link YouTube" /><button class="btn btn-small" data-action="vid-hl-attach" data-job="${esc(job)}">Gắn</button></div></div>`;
+}
+const cutSec = (n) => Number(n).toFixed(1).replace(".", ",");
+const cutUse = { share: "trang chia sẻ", all: "trang chia sẻ và YouTube/Facebook" };
+/** "Bản có highlight": the film with the real goals cut in (highlightCut.ts) and what the CEO chooses to do with it. */
+function cutHtml(job, cut, info) {
+  const id = esc(job);
+  const btn = (action, label, extra = "", cls = "btn btn-small") => `<button class="${cls}" data-action="${action}" data-job="${id}" ${extra}>${label}</button>`;
+  const head = `<div><b>Bản có highlight</b></div>`;
+  if (!info?.on && !cut) return `<div class="vid-hlcut">${head}<div class="muted small">Đang tắt: cần yt-dlp, Lemo-Opuscar, Claude CLI, agy và khoá YouTube/API-Football (docs/operations.md).</div></div>`;
+  if (!cut) return `<div class="vid-hlcut">${head}<div class="muted small">Chưa có. Tự làm khi tìm thấy highlight của một trận có bàn thắng; có highlight rồi thì bấm Làm lại.</div><div class="vid-share-row">${btn("vid-hlcut-redo", "Làm lại")}</div></div>`;
+  if (cut.status === "making") return `<div class="vid-hlcut">${head}<div class="muted small">Đang làm: ${esc(cut.step || "…")}</div></div>`;
+  if (cut.status === "failed") return `<div class="vid-hlcut">${head}<div class="small vid-warn">Không làm được: ${esc(cut.error || "lỗi không rõ")}</div><div class="vid-share-row">${btn("vid-hlcut-redo", "Làm lại")}</div></div>`;
+  if (cut.status === "dismissed") return `<div class="vid-hlcut">${head}<div class="muted small">Đã bỏ bản có highlight.</div><div class="vid-share-row">${btn("vid-hlcut-redo", "Làm lại")}</div></div>`;
+  const goals = (cut.goals ?? []).map((g) => `<div class="small">${esc(g.minute)}${g.extra ? `+${esc(g.extra)}` : ""}' ${esc(g.player)} (${esc(g.team)}) · cảnh ${esc(g.scene)} · ${cutSec(g.from)}–${cutSec(g.to)} giây</div>`).join("");
+  const skipped = (cut.skipped ?? []).map((t) => `<div class="small vid-warn">Không chèn: ${esc(t)}</div>`).join("");
+  if (info?.stale) return `<div class="vid-hlcut">${head}<div class="small vid-warn">Phim đã dựng lại sau khi làm bản có highlight, nên bản này không dùng nữa.</div><div class="vid-share-row">${btn("vid-hlcut-redo", "Làm lại")}${btn("vid-hlcut-dismiss", "Bỏ", "", "btn btn-ghost btn-small")}</div></div>`;
+  const using = cut.useFor ? `<div class="small">Đang dùng cho: <b>${cutUse[cut.useFor]}</b></div>` : `<div class="muted small">Chưa dùng ở đâu: trang chia sẻ và bài đăng vẫn là phim gốc.</div>`;
+  return `<div class="vid-hlcut">${head}
+    <video controls preload="none" src="/api/video/file/job/${id}/${esc(cut.file)}"></video>
+    <div class="muted small">Highlight của kênh ${esc(cut.channelTitle)} · ${(cut.goals ?? []).length} bàn đã chèn</div>${goals}${skipped}${using}
+    <div class="vid-share-row">${btn("vid-hlcut-use", "Chỉ trang chia sẻ", 'data-use="share"')}${info?.published ? "" : btn("vid-hlcut-use", "Cả YouTube/Facebook", 'data-use="all"')}${cut.useFor ? btn("vid-hlcut-unuse", "Dùng phim gốc", "", "btn btn-ghost btn-small") : ""}${btn("vid-hlcut-dismiss", "Bỏ", "", "btn btn-ghost btn-small")}${btn("vid-hlcut-redo", "Làm lại", "", "btn btn-ghost btn-small")}</div></div>`;
 }
 async function fillShare(det) {
   const body = det.querySelector("[data-share-body]");
@@ -1000,7 +1041,10 @@ async function fillShare(det) {
   body.innerHTML = `<div class="vid-share-row"><select data-k="share-days"><option value="1">1 ngày</option><option value="7" selected>7 ngày</option><option value="30">30 ngày</option><option value="0">Không hạn</option></select>
       <button class="btn btn-small" data-action="vid-share-create" data-job="${esc(job)}">Tạo đường dẫn</button></div>
     ${data.links.map((l) => `<div class="vid-share-row"><input class="feedback-input" readonly value="${esc(l.url ?? "")}" data-k="share-url-${esc(l.token)}" /><button class="btn btn-small" data-action="vid-share-copy" data-job="${esc(job)}" data-token="${esc(l.token)}">Chép</button><span class="muted">${esc(shareText(l))}</span>${l.state === "active" ? `<button class="btn btn-ghost btn-small" data-action="vid-share-revoke" data-job="${esc(job)}" data-token="${esc(l.token)}">Thu hồi</button>` : ""}</div>`).join("")}
-    ${highlightHtml(job, data.highlights)}`;
+    ${highlightHtml(job, data.highlights)}
+    ${cutHtml(job, data.highlights?.state?.cut, data.cut)}`;
+  clearTimeout(det._cutTimer);
+  if (data.highlights?.state?.cut?.status === "making") det._cutTimer = setTimeout(() => fillShare(det), 8000);
   det.dataset.hlPending = data.highlights?.on && (!data.highlights.state || data.highlights.state.status === "searching") ? "1" : "";
 }
 const fillOpenShare = (root) => root.querySelectorAll("details[data-share][open]").forEach(fillShare);
@@ -1341,7 +1385,14 @@ function detailOverview(job, d) {
   const hint = VID_REVIEWABLE.includes(job.stage) ? `<div class="vid-card-hint">${esc(VID_NEED[job.stage])} trong màn duyệt: kịch bản, ảnh hoặc video hiện lớn, góp ý theo từng cảnh.</div>` : "";
   return `${hint}${media}${job.error ? `<div class="feedback-box is-error">${esc(job.error)}</div>` : ""}${sceneErrors}${retryFrom}
     <div class="vid-dt-steps">${renderSteps(job)}</div>
-    ${jobSettings(job, true)}${usageBlock(job)}`;
+    ${jobSettings(job, true)}${lessonsBlock(job)}${usageBlock(job)}`;
+}
+/** The lessons a styled film was made with, and the button that draws new ones from its problems. */
+function lessonsBlock(job) {
+  if (job.engine !== "styled" || !job.styled) return "";
+  const used = job.styled.lessons;
+  const can = job.styled.review?.rounds?.length || job.feedback?.length || job.styled.ceoFix || job.styled.filmNotes?.length;
+  return `${used ? `<div class="muted small">Bài học đã dùng: kịch bản ${used.script?.length ?? 0} · dựng ${used.build?.length ?? 0}</div>` : ""}${can ? `<div class="vid-voice-row"><button class="btn btn-small" data-action="vid-lessons-extract" data-job="${esc(job.id)}">Rút bài học</button></div>` : ""}`;
 }
 function detailPublish(job, d) {
   return `${shareBlock(job)}${renderVidSeo(job, d)}${publishBlock(job, d)}`;
@@ -1704,7 +1755,50 @@ function setSettingsTab(tab) {
   state.settingsTab = tab;
   for (const t of document.querySelectorAll('#vid-settings [role="tab"]')) t.setAttribute("aria-selected", String(t.dataset.tab === tab));
   for (const p of document.querySelectorAll("#vid-settings [data-set-panel]")) p.hidden = p.dataset.setPanel !== tab;
+  if (tab === "lessons") loadLessons();
 }
+
+// ---------- lessons (docs/plan-video-lessons.md) ----------
+const LESSON_STAGE = { script: "Kịch bản", build: "Dựng phim" };
+const stageSelect = (v) => `<select data-f="stage">${Object.entries(LESSON_STAGE).map(([k, n]) => `<option value="${k}"${k === v ? " selected" : ""}>${n}</option>`).join("")}</select>`;
+const lessonSources = (l) => l.sources.map((s) => `<button class="btn btn-small-inline" data-action="vid-detail" data-tab="overview" data-job="${esc(s.jobId)}">${esc(s.title)}</button>`).join(" ");
+function syncLessonCount() {
+  const el = $("#vid-lessons-n");
+  if (el) el.textContent = state.video?.lessons?.pending ? String(state.video.lessons.pending) : "";
+}
+async function loadLessons() {
+  const box = $("#vid-lessons");
+  if (!box) return;
+  const res = await fetch("/api/video/lessons");
+  if (!res.ok) return void (box.textContent = "Không tải được bài học.");
+  const { lessons, sent } = await res.json();
+  const pending = lessons.filter((l) => l.status === "pending");
+  const accepted = lessons.filter((l) => l.status === "accepted");
+  const pendingHtml = pending.length
+    ? pending.map((l) => `<div class="vid-lesson" data-lesson="${esc(l.id)}">
+        <div class="vid-voice-row"><label class="panel-sub">Chặng ${stageSelect(l.stage)}</label></div>
+        <textarea data-f="text" rows="3" maxlength="300" class="vid-lesson-text">${esc(l.text)}</textarea>
+        ${l.evidence ? `<div class="muted small">${esc(l.evidence)}</div>` : ""}
+        <div class="muted small">Từ: ${lessonSources(l) || "—"}</div>
+        <div class="vid-voice-row"><button class="btn btn-small" data-action="vid-lesson-accept" data-id="${esc(l.id)}">Chấp nhận</button><button class="btn btn-small btn-danger-ghost" data-action="vid-lesson-dismiss" data-id="${esc(l.id)}">Bỏ</button></div>
+      </div>`).join("")
+    : `<div class="muted small">Không có bài nào chờ duyệt.</div>`;
+  const applied = Object.entries(LESSON_STAGE).map(([stage, name]) => {
+    const rows = accepted.filter((l) => l.stage === stage);
+    return `<div class="panel-sub">${name} (${rows.length})</div>${rows.length ? rows.map((l) => `<div class="vid-lesson" data-lesson="${esc(l.id)}">
+        <div class="vid-lesson-view"><div>${esc(l.text)}</div><div class="muted small">gặp ${l.sources.length} lần${sent[stage].includes(l.id) ? "" : " · <b>Ngoài trần, chưa gửi</b>"}</div></div>
+        <div class="vid-lesson-edit" hidden>${stageSelect(l.stage)}<textarea data-f="text" rows="3" maxlength="300" class="vid-lesson-text">${esc(l.text)}</textarea><button class="btn btn-small" data-action="vid-lesson-accept" data-id="${esc(l.id)}">Lưu</button></div>
+        <div class="vid-voice-row"><button class="btn btn-small" data-action="vid-lesson-edit" data-id="${esc(l.id)}">Sửa</button><button class="btn btn-small btn-danger-ghost" data-action="vid-lesson-remove" data-id="${esc(l.id)}">Xoá</button></div>
+      </div>`).join("") : `<div class="muted small">Chưa có.</div>`}`;
+  }).join("");
+  box.innerHTML = `<div class="panel-title">Chờ duyệt (${pending.length})</div>${pendingHtml}
+    <div class="panel-title">Đang áp dụng</div>${applied}
+    <div class="panel-title">Thêm bài học</div>
+    <div class="vid-lesson" id="vid-lesson-new"><div class="vid-voice-row"><label class="panel-sub">Chặng ${stageSelect("build")}</label></div>
+      <textarea data-f="text" rows="3" maxlength="300" class="vid-lesson-text" placeholder="Một quy tắc chung cho các phim sau, tối đa 300 ký tự"></textarea>
+      <div class="vid-voice-row"><button class="btn btn-small" data-action="vid-lesson-add">Thêm</button></div></div>`;
+}
+
 /** Env variable names and commands in a hint are shown as code. */
 const hintHtml = (t) =>
   esc(t)
@@ -2312,6 +2406,14 @@ async function videoAction(action, ds) {
     if (input) await copyShare(input);
     return;
   }
+  if (action === "vid-hlcut-use" || action === "vid-hlcut-unuse" || action === "vid-hlcut-dismiss" || action === "vid-hlcut-redo") {
+    const det = (card ?? document).querySelector(`details[data-share][data-job="${CSS.escape(ds.job)}"]`);
+    if (action === "vid-hlcut-use" && ds.use === "all" && !confirm("Đăng bản có cảnh trận đấu lên YouTube/Facebook có thể bị Content ID chặn hoặc kênh bị cảnh cáo. Vẫn dùng bản này để đăng?")) return;
+    if (action === "vid-hlcut-dismiss" && !confirm("Bỏ bản có highlight này? Trang chia sẻ và bài đăng quay về phim gốc.")) return;
+    const path = { "vid-hlcut-use": "use", "vid-hlcut-unuse": "unuse", "vid-hlcut-dismiss": "dismiss", "vid-hlcut-redo": "redo" }[action];
+    if (await post(jobUrl(`highlights/cut/${path}`), action === "vid-hlcut-use" ? { use: ds.use } : {})) await fillShare(det);
+    return;
+  }
   if (action === "vid-hl-refresh" || action === "vid-hl-attach" || action === "vid-hl-remove") {
     const det = (card ?? document).querySelector(`details[data-share][data-job="${CSS.escape(ds.job)}"]`);
     if (action === "vid-hl-refresh") {
@@ -2336,6 +2438,33 @@ async function videoAction(action, ds) {
   if (action === "vid-stats-all") {
     const res = await post("/api/video/stats");
     if (res) toast(`Đã cập nhật ${res.refreshed} video${res.errors?.length ? ` · lỗi: ${res.errors.join(" · ")}` : ""}.`);
+    return;
+  }
+  if (action === "vid-lesson-edit") {
+    const row = document.querySelector(`#vid-lessons [data-lesson="${ds.id}"]`);
+    row.querySelector(".vid-lesson-view").hidden = true;
+    row.querySelector(".vid-lesson-edit").hidden = false;
+    return;
+  }
+  if (action === "vid-lesson-accept" || action === "vid-lesson-dismiss" || action === "vid-lesson-remove") {
+    const row = document.querySelector(`#vid-lessons [data-lesson="${ds.id}"]`);
+    if (action === "vid-lesson-remove" && !confirm("Xoá bài học này? Không khôi phục được.")) return;
+    const verb = action.slice("vid-lesson-".length);
+    const box = row.querySelector(".vid-lesson-edit:not([hidden])") ?? row;
+    const body = verb === "accept" ? { text: box.querySelector('[data-f="text"]').value, stage: box.querySelector('[data-f="stage"]').value } : {};
+    if (await post(`/api/video/lessons/${encodeURIComponent(row.dataset.lesson)}/${verb}`, body)) loadLessons();
+    return;
+  }
+  if (action === "vid-lesson-add") {
+    const row = $("#vid-lesson-new");
+    const text = row.querySelector('[data-f="text"]').value.trim();
+    if (!text) return toast("Viết nội dung bài học.");
+    if (await post("/api/video/lessons", { stage: row.querySelector('[data-f="stage"]').value, text })) loadLessons();
+    return;
+  }
+  if (action === "vid-lessons-extract") {
+    const data = await post(`/api/video/jobs/${encodeURIComponent(ds.job)}/lessons`);
+    if (data) toast(`Có ${data.added} bài mới chờ duyệt, ${data.merged} bài trùng bài đã có.`);
     return;
   }
   if (action === "vid-cleanup-plan") {

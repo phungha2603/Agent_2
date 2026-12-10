@@ -1,12 +1,10 @@
 {
   "season": 2026,
   "leagues": [
-    {"id":39,"name":"Ngoại hạng Anh"},
+    {"id":39,"name":"Ngoại hạng Anh","broadcasters":[{"channelId":"UC4LvrpNXujjbGOS4RDvr41g","channelTitle":"FPT Bóng Đá"}]},
     {"id":140,"name":"LaLiga","channelId":"UCTv-XvfzLX3i4IGWAm4sbmA","channelTitle":"LALIGA EA SPORTS"},
     {"id":135,"name":"Serie A","channelId":"UCBJeMCIeLQos7wacox4hmLQ","channelTitle":"Serie A"},
-    {"id":78,"name":"Bundesliga","channelId":"UC6UL29enLNe4mqwTfAyeNuw","channelTitle":"Bundesliga"},
-    {"id":61,"name":"Ligue 1"},
-    {"id":2,"name":"Cúp C1"}
+    {"id":78,"name":"Bundesliga","channelId":"UC6UL29enLNe4mqwTfAyeNuw","channelTitle":"Bundesliga"}
   ],
   "clubs": [
     {"id":33,"name":"Manchester United","league":39,"aliases":["Man United","Man Utd","Manchester Utd","MU"],"channelId":"UC6yW44UGJJBvYTlfC7CRg2Q","channelTitle":"Manchester United"},
@@ -86,24 +84,6 @@
     {"id":182,"name":"Union Berlin","league":78,"aliases":[],"channelId":"UCexHeD0RsxZFZoKLhhR_IUQ","channelTitle":"1. FC Union Berlin"},
     {"id":185,"name":"SC Paderborn 07","league":78,"aliases":["Paderborn"],"channelId":"UC-7BCMDgIT65THho_ZBXtTw","channelTitle":"SC Paderborn 07 TV (official)"},
     {"id":192,"name":"1. FC Köln","league":78,"aliases":["Koln","Cologne"],"channelId":"UCQZhvmm636X6I5rrnLFBp1w","channelTitle":"1. FC Köln"},
-    {"id":1660,"name":"SV Elversberg","league":78,"aliases":["Elversberg"],"channelId":"UCCKh_CjS8h8LoisKS-AIehQ","channelTitle":"SV Elversberg"},
-    {"id":77,"name":"Angers","league":61,"aliases":[],"channelId":"UC_tAu9uLd6s4zHYHg4UY07g","channelTitle":"Angers SCO"},
-    {"id":79,"name":"Lille","league":61,"aliases":["LOSC"],"channelId":"UCae9u1pNGzaklyZC8OKkeCQ","channelTitle":"LOSC"},
-    {"id":80,"name":"Lyon","league":61,"aliases":["Olympique Lyonnais"],"channelId":"UCzHCZXmqIdjqRnpdp0l_T6g","channelTitle":"Olympique Lyonnais"},
-    {"id":81,"name":"Marseille","league":61,"aliases":["Olympique de Marseille","Olympique Marseille"],"channelId":"UCoKweTwEeA-D9vuSVw_Z_DQ","channelTitle":"OM"},
-    {"id":84,"name":"Nice","league":61,"aliases":[],"channelId":"UCAvm8jHWe-8K2kZK-7ynIHA","channelTitle":"OGC Nice"},
-    {"id":85,"name":"Paris Saint Germain","league":61,"aliases":["PSG","Paris SG","Paris"],"channelId":"UCt9a_qP9CqHCNwilf-iULag","channelTitle":"PSG - Paris Saint-Germain"},
-    {"id":91,"name":"Monaco","league":61,"aliases":[],"channelId":"UCHy548EHHX9f-ETJlm18Jiw","channelTitle":"AS MONACO"},
-    {"id":94,"name":"Rennes","league":61,"aliases":["Stade Rennais"]},
-    {"id":95,"name":"Strasbourg","league":61,"aliases":[],"channelId":"UCfxu0LuxvMKtHjPX9faYVpg","channelTitle":"Racing Club de Strasbourg Alsace"},
-    {"id":96,"name":"Toulouse","league":61,"aliases":[],"channelId":"UCYXs6c0q6Fdlltd5SyrQnjw","channelTitle":"Toulouse Football Club"},
-    {"id":97,"name":"Lorient","league":61,"aliases":[],"channelId":"UC1LeTxFgKYwMeQjRjLyGRTQ","channelTitle":"FC Lorient"},
-    {"id":106,"name":"Stade Brestois 29","league":61,"aliases":["Brest","Stade Brestois"],"channelId":"UC0IUjVIiL24hZx73DahzITA","channelTitle":"Stade Brestois 29"},
-    {"id":108,"name":"Auxerre","league":61,"aliases":[]},
-    {"id":110,"name":"Estac Troyes","league":61,"aliases":["Troyes"],"channelId":"UCAJoyOQBOoLikYtP75cwzqQ","channelTitle":"ESTAC Troyes"},
-    {"id":111,"name":"Le Havre","league":61,"aliases":[],"channelId":"UC-nrAHj3e6bywZ1SIr5UUOQ","channelTitle":"HavreAthleticClub"},
-    {"id":114,"name":"Paris FC","league":61,"aliases":[],"channelId":"UCYh5fX_dsAbmpoh5Ihee45A","channelTitle":"Paris FC"},
-    {"id":116,"name":"Lens","league":61,"aliases":[],"channelId":"UCE-f1Taamum6q2S-Ve4koSw","channelTitle":"RCLens"},
-    {"id":1298,"name":"Le Mans","league":61,"aliases":[]}
+    {"id":1660,"name":"SV Elversberg","league":78,"aliases":["Elversberg"],"channelId":"UCCKh_CjS8h8LoisKS-AIehQ","channelTitle":"SV Elversberg"}
   ]
 }

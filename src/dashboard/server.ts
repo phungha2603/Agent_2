@@ -9,14 +9,15 @@ import { pipeline } from "node:stream/promises";
 import { fileURLToPath } from "node:url";
 import express, { type NextFunction, type Request, type Response } from "express";
 import { Company, isUserError, UserError } from "../orchestrator/scheduler.js";
-import { buildAgents, buildFbPredictDeps, buildPipelineConfig, buildProjectConfigSnapshot, buildSchedulerSettings, buildTrendRadarDeps, buildVideoDeps, companyModelMap, companyRoleModels, onAgyBlocked, unblockAgy } from "../config.js";
+import { buildAgents, buildFbPredictDeps, buildPipelineConfig, buildProjectConfigSnapshot, buildSchedulerSettings, buildHighlightCutTools, buildTrendRadarDeps, buildVideoDeps, companyModelMap, companyRoleModels, onAgyBlocked, unblockAgy } from "../config.js";
 import { createMacNotifier } from "./notify.js";
 import { batchPhone, createTelegramNotifier } from "./telegram.js";
 import { createGithubOps } from "../verify/gitProject.js";
 import { ContentSeoService } from "../integrations/contentSeo.js";
 import { VideoService } from "../integrations/video/service.js";
-import { Highlights, createHighlightApi, loadHighlightClubs } from "../integrations/video/highlights.js";
-import { SHARE_DEFAULT_DAYS, ShareLinks, createShareApp, shareUrl } from "../integrations/video/share.js";
+import { HighlightCuts } from "../integrations/video/highlightCut.js";
+import { Highlights, clubMentioned, createHighlightApi, loadHighlightClubs } from "../integrations/video/highlights.js";
+import { SHARE_DEFAULT_DAYS, ShareLinks, createShareApp, shareUrl, type ShareTarget } from "../integrations/video/share.js";
 import { TrendRadarService, type TrendRun, type TrendTopic } from "../integrations/trendRadar.js";
 import type { TrendReport } from "../integrations/trendReport.js";
 import { FbPredictService, type FbRun } from "../integrations/fbPredict.js";
@@ -79,20 +80,35 @@ const company = new Company({
 
 const contentSeo = process.env.CONTENTSEO_DIR?.trim() ? new ContentSeoService(process.env.CONTENTSEO_DIR.trim()) : undefined;
 const video = new VideoService(buildVideoDeps(agents.muse));
-const shareLinks = new ShareLinks(path.join(video.dataDir, "shares.json"), (id) => video.shareTarget(id));
+// A share link shows the cut with real goals once the CEO chose it for the share page (highlightCut.ts).
+const shareLinks = new ShareLinks(path.join(video.dataDir, "shares.json"), (id): ShareTarget | undefined => {
+  const t = video.shareTarget(id);
+  const cut: string | undefined = t && highlights.cutFile(id, "share", t.output);
+  return t && cut ? { ...t, output: cut } : t;
+});
 const SHARE_PORT = Number(process.env.VIDEO_SHARE_PORT) || 0;
 const SHARE_URL = shareUrl(process.env.VIDEO_SHARE_PUBLIC_URL); // "" unless a valid https:// URL
 const shareOn = Boolean(SHARE_PORT && SHARE_URL);
 const ytKey = process.env.YOUTUBE_API_KEY?.trim();
 const afKey = process.env.API_FOOTBALL_KEY?.trim();
+const highlightClubs = loadHighlightClubs();
+const highlightApi = process.env.VIDEO_HIGHLIGHTS !== "0" && ytKey && afKey ? createHighlightApi({ youtubeKey: ytKey, footballKey: afKey }) : undefined;
+let cuts: HighlightCuts | undefined;
+const cutTools = highlightApi ? buildHighlightCutTools(video.deps) : undefined;
 const highlights = new Highlights({
   file: path.join(video.dataDir, "highlights.json"),
-  clubs: loadHighlightClubs(),
-  api: process.env.VIDEO_HIGHLIGHTS !== "0" && ytKey && afKey ? createHighlightApi({ youtubeKey: ytKey, footballKey: afKey }) : undefined,
+  clubs: highlightClubs,
+  api: highlightApi,
   job: (id) => video.highlightSource(id),
-  activeJobs: () => shareLinks.activeJobIds(),
+  // Videos with a share link, and the styled films of the last 3 days that name a club (so no football call is spent on other topics).
+  activeJobs: (): string[] => [...new Set([...shareLinks.activeJobIds(), ...video.highlightCandidates().filter((c) => clubMentioned(c.text, highlightClubs)).map((c) => c.id)])],
+  onItem: (jobId) => cuts?.request(jobId),
+  // Without the cut tools nobody can look at a picture, so a title that does not say highlight is never used.
+  verify: cutTools ? (jobId) => cuts?.verify(jobId) : undefined,
   notify: (jobId, item) => phone?.("Auto Video · Đã gắn highlight", `${video.shareTarget(jobId)?.title ?? ""}\n${item.title} (kênh ${item.channelTitle})${item.mode === "link" ? "\nKênh tắt nhúng: trang chia sẻ chỉ hiện nút mở YouTube." : ""}`, `/video?job=${encodeURIComponent(jobId)}`),
 });
+cuts = cutTools && highlightApi ? new HighlightCuts({ ...cutTools, highlights, api: highlightApi, job: (id) => video.cutSource(id), notify: (jobId, title, body) => phone?.(title, body, `/video?job=${encodeURIComponent(jobId)}`) }) : undefined;
+video.publishFileOverride = (id) => highlights.cutFile(id, "all", video.shareTarget(id)?.output);
 const trendDeps = buildTrendRadarDeps();
 const trends = trendDeps ? new TrendRadarService(trendDeps) : undefined;
 const fbDeps = buildFbPredictDeps();
@@ -479,6 +495,7 @@ app.post("/api/plan/:id/decision", route(async (req, res) =>
   ok(res, await company.decidePlan(req.params.id, Boolean(req.body?.approved), str(req.body?.feedback), planProject(req.body), { allowMissingInputs: req.body?.allowMissingInputs === true, allowDirtyTree: req.body?.allowDirtyTree === true })),
 ));
 app.post("/api/plan/:id/retry", route(async (req, res) => (unblockAgy(), ok(res, await company.retryPlan(req.params.id)))));
+app.post("/api/plan/:id/budget", route(async (req, res) => ok(res, await company.setPlanBudget(req.params.id, Number(req.body?.limit)))));
 // ---------- "Xu hướng" tab (the Trend Radar tool, a project of its own) ----------
 app.get("/api/trends", (_req, res) => res.json(trends ? trends.snapshot() : null));
 const needTrends = () => {
@@ -613,8 +630,28 @@ app.get("/api/video/cleanup", route(async (_req, res) => {
   res.json({ totalBytes: plan.totalBytes, items: plan.items.map((x) => ({ bytes: x.bytes, reason: x.reason, what: path.basename(x.path), title: x.jobId ? jobs.get(x.jobId) ?? x.jobId : "Thư mục không còn video" })) });
 }));
 app.post("/api/video/cleanup", route(async (_req, res) => ok(res, { freed: await video.cleanup() })));
+const lessonsSent = () => ({ script: video.lessons.forPrompt("script").map((l) => l.id), build: video.lessons.forPrompt("build").map((l) => l.id) });
+app.get("/api/video/lessons", route(async (_req, res) => res.json({ lessons: video.lessons.list(), sent: lessonsSent() })));
+app.post("/api/video/lessons", route(async (req, res) => {
+  await video.lessons.add({ stage: req.body?.stage, text: String(req.body?.text ?? ""), status: "accepted", by: "ceo" });
+  video.emit("change");
+  ok(res);
+}));
+app.post("/api/video/lessons/:id/:decision", route(async (req, res) => {
+  const decision = req.params.decision;
+  if (decision !== "accept" && decision !== "dismiss" && decision !== "remove") throw new UserError("Quyết định không hợp lệ.");
+  await video.lessons.decide(req.params.id, decision, { text: typeof req.body?.text === "string" ? req.body.text : undefined, stage: req.body?.stage });
+  video.emit("change");
+  ok(res);
+}));
+app.post("/api/video/jobs/:id/lessons", route(async (req, res) => ok(res, await video.proposeLessons(req.params.id, { force: true }))));
+/** What the "Bản có highlight" block needs besides the cut itself. */
+const cutInfo = (id: string) => {
+  const cut = highlights.cut(id);
+  return { on: Boolean(cuts), published: video.cutSource(id)?.published ?? false, stale: Boolean(cut?.from && cut.from !== video.shareTarget(id)?.output) };
+};
 app.get("/api/video/jobs/:id/shares", route(async (req, res) => {
-  res.json({ configured: shareOn, links: shareLinks.list(req.params.id).map((l) => ({ ...l, url: shareOn ? `${SHARE_URL}/v/${l.token}` : undefined })), highlights: { on: highlights.on, state: highlights.state(req.params.id) ?? null } });
+  res.json({ configured: shareOn, links: shareLinks.list(req.params.id).map((l) => ({ ...l, url: shareOn ? `${SHARE_URL}/v/${l.token}` : undefined })), highlights: { on: highlights.on, state: highlights.state(req.params.id) ?? null }, cut: cutInfo(req.params.id) });
 }));
 app.post("/api/video/jobs/:id/shares", route(async (req, res) => {
   if (!shareOn) throw new UserError("Chưa bật chia sẻ: đặt VIDEO_SHARE_PORT và VIDEO_SHARE_PUBLIC_URL trong .env, khởi động lại dashboard, rồi bật Tailscale Funnel (docs/operations.md).");
@@ -628,6 +665,40 @@ app.post("/api/video/jobs/:id/highlights/attach", route(async (req, res) => {
   res.json("needsConfirm" in got ? got : { state: got });
 }));
 app.post("/api/video/jobs/:id/highlights/remove", route(async (req, res) => res.json({ state: await highlights.remove(req.params.id, String(req.body?.videoId ?? "")) })));
+app.post("/api/video/jobs/:id/highlights/cut/use", route(async (req, res) => {
+  const use = req.body?.use;
+  if (use !== "share" && use !== "all") throw new UserError("use phải là share hoặc all.");
+  const cut = highlights.cut(req.params.id);
+  const info = cutInfo(req.params.id);
+  if (!cut || cut.status !== "ready" || !cut.file) throw new UserError("Chưa có bản có highlight để dùng.");
+  if (info.stale) throw new UserError("Phim đã dựng lại sau khi làm bản có highlight: bấm Làm lại.");
+  if (use === "all" && info.published) throw new UserError("Video đã đăng: bản có highlight chỉ dùng được cho trang chia sẻ.");
+  await highlights.setCut(req.params.id, { ...cut, useFor: use });
+  res.json({ cut: highlights.cut(req.params.id), info: cutInfo(req.params.id) });
+}));
+app.post("/api/video/jobs/:id/highlights/cut/unuse", route(async (req, res) => {
+  const cut = highlights.cut(req.params.id);
+  if (cut) {
+    const { useFor: _useFor, ...rest } = cut;
+    await highlights.setCut(req.params.id, rest);
+  }
+  res.json({ cut: highlights.cut(req.params.id), info: cutInfo(req.params.id) });
+}));
+app.post("/api/video/jobs/:id/highlights/cut/dismiss", route(async (req, res) => {
+  const cut = highlights.cut(req.params.id);
+  if (!cut) throw new UserError("Chưa có bản có highlight.");
+  const { useFor: _useFor, ...rest } = cut;
+  await highlights.setCut(req.params.id, { ...rest, status: "dismissed", at: new Date().toISOString() });
+  res.json({ cut: highlights.cut(req.params.id), info: cutInfo(req.params.id) });
+}));
+app.post("/api/video/jobs/:id/highlights/cut/redo", route(async (req, res) => {
+  if (!cuts) throw new UserError("Bản có highlight đang tắt: cần yt-dlp, Lemo-Opuscar, Claude CLI, agy, khoá YOUTUBE_API_KEY và API_FOOTBALL_KEY, và VIDEO_HIGHLIGHT_CUT khác 0 (docs/operations.md).");
+  if (!highlights.state(req.params.id)?.items.length) throw new UserError("Video này chưa có highlight để cắt: tìm hoặc dán link highlight trước.");
+  if (cuts.busy(req.params.id)) throw new UserError("Đang làm bản có highlight cho video này.");
+  unblockAgy();
+  cuts.request(req.params.id, true);
+  res.json({ ok: true });
+}));
 app.post("/api/video/shares/:token/revoke", route(async (req, res) => {
   await shareLinks.revoke(req.params.token);
   res.json({ ok: true });
@@ -713,6 +784,7 @@ const shutdown = async () => {
   server.close();
   shareServer?.close();
   highlights.close();
+  cuts?.close();
   for (const c of clients.keys()) {
     try {
       c.end();

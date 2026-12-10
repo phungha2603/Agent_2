@@ -290,6 +290,14 @@ The dashboard runs on `src/orchestrator/scheduler.ts` (`Company`).
   marked rejected — repeated failure usually means the guide was the
   problem, not just the code.
 - On restart, the dashboard resumes any task that was mid-stage.
+- Each approved goal gets a **call budget**: `COMPANY_GOAL_CALLS_PER_TASK`
+  (default 20) agent calls per task of its plan, counted in calls, not
+  tokens. At 80 % you get a notice; at the limit the goal's tasks finish
+  the stage they are in and start no new one until you raise the limit on
+  the plan panel. Set it to 0 to turn budgets off.
+- When nothing in an approved goal can move on its own any more and a
+  failed or rejected task is what holds it up, you get one notification
+  ("Kế hoạch đứng yên") naming the blocking tasks.
 
 ### Human-in-the-loop controls
 
