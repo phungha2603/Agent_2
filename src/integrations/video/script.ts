@@ -18,6 +18,13 @@ export const SPOKEN_RULES = `- Write to be heard, not read: a listener cannot go
 - Do not make the viewer wait: no long stretch without something new — a fact, a question to the viewer, a contrast, a picture of another kind. How often depends on the material; a moment that has to land may take its time.
 ${ENDING_RULE}`;
 
+/** Habits of machine-written prose (after blader/humanizer, MIT): a viewer hears them as filler. Explainers only — a series speaks in its characters' voices. */
+export const PLAIN_RULE = `- Say it plainly — these habits make narration sound machine-written: a contrast that only makes the point sound bigger ("không chỉ… mà còn…", "đây không phải X, mà là Y"), kept only where the viewer really believes X, as in an opening that turns a misconception around; a line after a fact that only says it matters ("Và đó mới là điều đáng nói.", "Suy cho cùng…", "Điều thực sự quan trọng là…"); answering an objection nobody raised; inflated or sales words where a plain one does ("bước ngoặt lịch sử", "minh chứng cho", "không thể phủ nhận", "tuyệt vời", "đáng kinh ngạc") — say what happened, with its number or its name; "đóng vai trò là", "được xem như" where "là" does; three items or three adjectives by habit — give as many as the facts have.`;
+export const PLAIN_RULE_VI = `Nói thẳng, vì mấy thói quen này làm lời đọc nghe như máy viết: dựng thế đối chỉ để ý nghe to hơn ("không chỉ… mà còn…", "đây không phải X, mà là Y"), chỉ giữ khi người xem thật sự tin X, như câu mở lật một hiểu lầm; thêm câu sau một sự thật chỉ để nói nó quan trọng ("Và đó mới là điều đáng nói.", "Suy cho cùng…", "Điều thực sự quan trọng là…"); cãi lại một ý không ai nêu; chữ thổi phồng hay chữ quảng cáo khi chữ thường là đủ ("bước ngoặt lịch sử", "minh chứng cho", "không thể phủ nhận", "tuyệt vời", "đáng kinh ngạc"): nói điều đã xảy ra, kèm số hoặc tên; "đóng vai trò là", "được xem như" khi chỉ cần "là"; liệt kê ba vế hay ba tính từ theo thói quen: sự thật có bao nhiêu thì nêu bấy nhiêu.`;
+/** The contrast that only adds weight ("không chỉ X mà còn Y", "không phải là X, mà là Y"): found by the checker outside the opening, where turning a misconception around is the point. */
+export const STAGED_CONTRAST = /không (?:chỉ|những) [^.!?]{1,60}? mà còn(?=[\s,.!?…]|$)|không (?:phải|đơn thuần) (?:là )?[^.!?]{1,50}?, mà (?:là|chính là)(?=[\s,.!?…]|$)/iu;
+export const STAGED_CONTRAST_EN = /\bnot (?:just|only|merely) [^.!?]{1,60}?\bbut\b|\bit'?s not [^.!?]{1,40}?, it'?s\b/i;
+
 /** The voice is synthesised: it breathes only where the punctuation says, and runs a list together. */
 /** How numbers are written so the voice reads them right (the voice gets scores and formations rewritten by spokenScores). */
 export const NUMBER_RULE = `- Numbers read aloud: a score or a formation is written with digits and a hyphen ("thua 1-2", "sơ đồ 4-3-3") — never "2:1", never "Barcelona 2, Man City 1"; a range is written with the word "đến" ("từ 10 đến 15 người", "phút 45 đến 50"), never with a hyphen.`;
@@ -113,6 +120,11 @@ export const CLICHES = [
   "đừng quên like",
   "đăng ký kênh",
   "chào mừng các bạn",
+  "suy cho cùng",
+  "điều thực sự quan trọng",
+  "điều đáng nói là",
+  "minh chứng cho",
+  "không thể phủ nhận",
 ];
 /** The same kind of padding in English scripts. */
 export const CLICHES_EN = [
@@ -134,6 +146,11 @@ export const CLICHES_EN = [
   "don't forget to like",
   "hit the subscribe",
   "welcome back",
+  "at its core",
+  "the real question is",
+  "a testament to",
+  "let that sink in",
+  "here's the thing",
 ];
 const GREETING_EN = /(^|[.!?]\s+)(hello|hi|hey) (everyone|guys|there|friends)|welcome (back )?to|in (this|today's) video|today (we|i)('ll| will| are going to)/i;
 const GREETING = /(xin chào|chào (các )?bạn|chào mừng|^hello|hôm nay (chúng ta|mình|tôi) sẽ|trong video (này|hôm nay))/i;
@@ -184,6 +201,8 @@ export function scriptLint(script: Script, target?: { format: VideoFormat; durat
       if (open(sc) && open(sc) === open(script.scenes[i - 1]) && open(sc) === open(script.scenes[i - 2])) issues.push({ scene: i + 1, text: `Ba cảnh liền nhau đều mở "visual" bằng "${open(sc)}": hình lặp một bố cục, dễ thành trình chiếu ảnh — đổi cách hiện (dựng dần, so sánh, phóng to chi tiết, số đếm lên).` });
     }
     for (const c of en ? CLICHES_EN : CLICHES) if (lower.includes(c)) issues.push({ scene: i + 1, text: `Cụm sáo rỗng: "${c}".` });
+    const staged = i > 0 ? text.match(en ? STAGED_CONTRAST_EN : STAGED_CONTRAST) : null;
+    if (staged) issues.push({ scene: i + 1, text: `Thế đối "${staged[0].slice(0, 50)}": nói thẳng ý chính, chỉ giữ khi người xem thật sự nghĩ vế đầu.` });
     for (const sentence of text.split(/(?<=[.!?…])\s+/)) {
       if (words(sentence) > longSentence) issues.push({ scene: i + 1, text: `Câu dài ${words(sentence)} từ, khó nghe: "${sentence.slice(0, 60)}…"` });
       // Vietnamese words are single syllables: a dozen in one breath is natural, more reads as a rush.
@@ -260,6 +279,7 @@ Tasks:
 Rules:
 ${HOOK_RULE}
 ${SPOKEN_RULES}
+${PLAIN_RULE}
 ${BREATH_RULE}
 ${langOf(job) === "vi" ? `${NUMBER_RULE}\n` : ""}${film ? ONE_BEAT_RULE : `${ONE_SUBJECT_RULE}${script.scenes.some((s) => s.kind) ? COMPARE_EXCEPTION : ""}`} (Splitting a scene for this is allowed.)
 ${film ? `${DIRECTED_RULE}\n${FILM_TEXT_RULE}\n${BEAT_RULE}\n${closeRules(job)}` : ""}
@@ -480,7 +500,7 @@ ${job.notes ? `--- Notes from the owner ---\n${job.notes}\n` : ""}${series ? "" 
 Rules:
 - Length: ${lengthOf(job)}.
 ${langOf(job) === "en" ? `- Every spoken line, title, description, tags, thumbnailText and onScreenText in natural spoken English.${series ? ' "summary" is in Vietnamese.' : ""}` : `- Every spoken line, title, description, tags, thumbnailText, onScreenText and summary in natural spoken Vietnamese. Only "visual" is in English.`}
-${series ? '- The first scene opens on the concrete question or conflict within 3 seconds — no greeting, no "xin chào các bạn".' : `${HOOK_RULE}\n${SPOKEN_RULES}`}
+${series ? '- The first scene opens on the concrete question or conflict within 3 seconds — no greeting, no "xin chào các bạn".' : `${HOOK_RULE}\n${SPOKEN_RULES}\n${PLAIN_RULE}`}
 - speaker: ${speakers}.${series ? "" : " Every claim must come from the research brief; say plainly when something is uncertain."}
 ${BREATH_RULE}
 ${langOf(job) === "vi" ? `${NUMBER_RULE}\n` : ""}${film ? `${ONE_BEAT_RULE}\n${DIRECTED_RULE}` : `${ONE_SUBJECT_RULE}${series ? "" : COMPARE_EXCEPTION}`}

@@ -7,7 +7,7 @@ import type { Agent, ProjectConfig, SendOptions, TaskRecord } from "../types.js"
 import { sendReview, VERDICT_INSTRUCTION } from "../agents/verdict.js";
 import { normalizeRelPath } from "../apply/applyFiles.js";
 import { dirtyFiles } from "../verify/gitProject.js";
-import { createPlannedTask, FAKE_TOOL_CALL_RE, trace, withRole } from "./pipeline.js";
+import { createPlannedTask, FAKE_TOOL_CALL_RE, PLAIN_PROSE_RULE, trace, withRole } from "./pipeline.js";
 
 export interface Department {
   id: string;
@@ -302,6 +302,7 @@ export function buildPlanPrompt(
     "- dependsOn: ids of subtasks (in any epic) that must finish first because this one consumes their output. No cycles. Leave it empty whenever work can proceed in parallel.",
     "- rationale: one sentence per epic and subtask on why that owner is the right one (their specialty vs. what the work needs). inputs: what the subtask builds on — which part of the goal, which other subtask's output.",
     "- Write titles, descriptions, criteria, rationale and inputs in the same language as the goal.",
+    `- summary, goal, description, rationale, inputs: ${PLAIN_PROSE_RULE}`,
     "- verifyCommands (top level): the BASELINE shell commands, in order, that every task runs from the project's root directory to build this goal's project and run its tests for real (e.g. \"swift build\", \"swift test\", \"npm test\"). They are the only proof the code works, so they must exercise this goal's own code and its tests — never a placeholder like echo or true. Every task must be able to pass them once its own work is done, so don't put a check here that only a later task can make pass.",
     "- verifyCommands on a subtask or epic: extra commands, run after the baseline, that exercise exactly the files that task writes and the baseline doesn't cover — e.g. \"python3 -m pytest -q content/scripts/test_x.py\", \"bash -n scripts/run.sh\", running a generator script and building what it produces. Every kind of file a task writes (Python, shell, generators, configs) must be exercised by the baseline or by its own commands. All commands run in a disposable copy of the project, so commands with side effects are safe.",
     "- Never use python3 -I (or -P) in a command that runs or imports the project's own code (python3 -m <package>, python3 -c \"import <package>...\"): isolated mode drops the project directory from sys.path, so the import fails however correct the code is — a task once failed 15 attempts on this alone. Plain python3 runs from the project root, which is what these commands need.",

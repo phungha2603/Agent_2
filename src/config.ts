@@ -341,6 +341,7 @@ export function buildSchedulerSettings(): SchedulerSettings {
     planModel: process.env.CLAUDE_MODEL_PLAN || undefined,
     planReviewModel: process.env.GEMINI_MODEL_PLAN_REVIEW?.trim() || undefined,
     planLimits: { maxEpics: Math.max(1, num("PLAN_MAX_EPICS", 3)), maxSubtasks: Math.max(1, num("PLAN_MAX_SUBTASKS", 8)) },
+    goalCallsPerTask: Math.max(0, num("COMPANY_GOAL_CALLS_PER_TASK", 20)),
   };
 }
 

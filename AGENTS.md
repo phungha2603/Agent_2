@@ -55,7 +55,7 @@ docs/             tài liệu chi tiết (xem bên dưới)
 |---|---|
 | Đổi prompt/các bước của một task | `orchestrator/pipeline.ts` (`PROMPTS`) |
 | Thêm hoặc đổi vị trí | `org/roles.ts` (`ROLES`; chọn `team` trong 5 khối, mã mới là số kế tiếp, không đánh lại mã cũ) + `playbooks/AG-xx.md` với đúng 6 tiêu đề `## Năng lực / Khi thiết kế / Khi viết code / Khi review / Không làm / Bài học`. `test/roles.test.ts` kiểm tra và đang cứng số 16 vị trí — đổi số đó khi thêm; `SLOTS` tự sinh từ `ROLES`; viết cả `summary` (tiếng Anh) lẫn `description` (tiếng Việt) |
-| Hàng đợi, thử lại, bàn giao, cổng duyệt | `orchestrator/scheduler.ts` |
+| Hàng đợi, thử lại, bàn giao, cổng duyệt, hạn mức lượt gọi mỗi Goal, báo kế hoạch đứng yên | `orchestrator/scheduler.ts` (`countGoalCall`, `setPlanBudget`, `notifyIfPlanStalled`) |
 | Kế hoạch Goal → Epic → Subtask | `orchestrator/planner.ts` |
 | Kiểm tra theo vai trò, build/test thật | `verify/roleChecks.ts`, `verify/workspace.ts` |
 | Gọi một AI (Claude/Gemini/Muse) | `agents/` |

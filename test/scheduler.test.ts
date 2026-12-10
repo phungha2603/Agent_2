@@ -651,3 +651,77 @@ describe("project ledger across goals", () => {
     expect(detail.task.context.sharedBrief).toContain("Goal one: build the analytics base");
   }, 60_000);
 });
+
+describe("a call budget per goal (Paperclip's budget hard stop, counted in calls)", () => {
+  it("warns at 80 %, starts no new stage at the limit, and goes on when the CEO raises it", async () => {
+    const notes: string[] = [];
+    const { company: c, t } = await setup({ notify: (title) => notes.push(title), settings: { goalCallsPerTask: 1 } });
+    await c.setGate("AG-08", false);
+    await c.setGate("AG-10", false);
+    const plan = await c.startPlan("Build the analytics product");
+    await waitFor(async () => (await c.planSnapshot())?.status === "awaiting_approval");
+    await c.decidePlan(plan.id, true, undefined, { handoffOn: "checkpoint_final" });
+    expect((await c.planSnapshot())?.budget).toMatchObject({ limit: 9, used: 0 }); // 9 tasks × 1; planning calls do not count
+
+    await waitFor(() => notes.includes("Goal dừng vì hết hạn mức lượt gọi AI"));
+    expect(notes).toContain("Goal sắp hết hạn mức lượt gọi AI");
+    // The stages already running finish; after that nothing new starts.
+    await waitFor(async () => (await allTasks(c)).every((x: any) => x.queueState !== "running"));
+    const calls = t.calls.length;
+    await sleep(200);
+    expect(t.calls.length).toBe(calls);
+    const stopped = (await c.planSnapshot())!.budget!;
+    expect(stopped.used).toBeGreaterThanOrEqual(9);
+    expect(stopped.stoppedAt).toBeTruthy();
+    const queued = (await allTasks(c)).find((x: any) => x.queueState === "queued");
+    expect(queued).toBeTruthy();
+    const slot = (await c.statusSnapshot()).slots.find((s: any) => s.tasks.some((x: any) => x.id === queued.id));
+    expect((await c.slotSnapshot(slot.id)).state.label).toBe("Dừng: hết hạn mức");
+
+    await expect(c.setPlanBudget(plan.id, stopped.used)).rejects.toThrow(/lớn hơn số lượt đã dùng/);
+    await c.setPlanBudget(plan.id, 1000);
+    await waitFor(async () => (await allTasks(c)).filter((x: any) => x.queueState === "waiting_you").length === 9, 20_000);
+    expect((await c.planSnapshot())?.budget?.stoppedAt).toBeUndefined();
+    expect(notes).not.toContain("Kế hoạch đứng yên"); // waiting only on the CEO's reviews is not a stall
+  }, 30_000);
+
+  it("gives plans no budget when it is turned off", async () => {
+    const { company: c } = await setup({ settings: { goalCallsPerTask: 0 } });
+    const plan = await c.startPlan("Build the analytics product");
+    await waitFor(async () => (await c.planSnapshot())?.status === "awaiting_approval");
+    await c.pause();
+    await c.decidePlan(plan.id, true);
+    expect((await c.planSnapshot())?.budget).toBeNull();
+    await expect(c.setPlanBudget(plan.id, 50)).rejects.toThrow(/không có hạn mức/);
+  });
+});
+
+describe("a plan that stopped moving (Paperclip's liveness check, report only)", () => {
+  it("says once which failed task holds the plan up and how many wait behind it", async () => {
+    const notes: string[] = [];
+    const { createMockAgent } = await import("../src/agents/mock.js");
+    const base = createMockAgent("claude");
+    const claude: Agent = {
+      role: "claude",
+      async send(prompt, ctx, opts) {
+        if (ctx.title.startsWith("E1.S1") && !/^(PLAN|REVIEW|REBALANCE):/.test(prompt)) throw new Error("claude CLI crashed");
+        return base.send(prompt, ctx, opts);
+      },
+    };
+    const { company: c } = await setup({ claude, notify: (title, body) => notes.push(`${title}|${body}`) });
+    await c.setGate("AG-08", false);
+    await c.setGate("AG-10", false);
+    const plan = await c.startPlan("Build the analytics product");
+    await waitFor(async () => (await c.planSnapshot())?.status === "awaiting_approval");
+    await c.decidePlan(plan.id, true, undefined, { handoffOn: "checkpoint_final" });
+
+    await waitFor(() => notes.some((n) => n.startsWith("Kế hoạch đứng yên|")), 20_000);
+    await sleep(200);
+    const stalls = notes.filter((n) => n.startsWith("Kế hoạch đứng yên|"));
+    expect(stalls).toHaveLength(1);
+    expect(stalls[0]).toMatch(/E1\.S1.*\(lỗi\)/);
+    expect(stalls[0]).toMatch(/\d+ task chờ theo/);
+    const tasks = await allTasks(c);
+    expect(tasks.some((x: any) => x.queueState === "running" || x.queueState === "queued")).toBe(false);
+  }, 30_000);
+});

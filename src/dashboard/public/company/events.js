@@ -358,6 +358,10 @@ document.addEventListener("click", async (e) => {
       if (await post(`/api/plan/${encodeURIComponent(ds.plan)}/project`, planProjectInputs(ds.plan))) toast("Đã lưu thư mục & lệnh kiểm tra.");
     }
     if (action === "plan-retry") await post(`/api/plan/${encodeURIComponent(ds.plan)}/retry`);
+    if (action === "plan-budget") {
+      const input = document.querySelector(`[data-plan-budget="${CSS.escape(ds.plan)}"]`);
+      if (await post(`/api/plan/${encodeURIComponent(ds.plan)}/budget`, { limit: Number(input?.value) })) toast("Đã nâng hạn mức lượt gọi AI của Goal.");
+    }
     if (action === "rebalance") {
       if (await post("/api/rebalance")) {
         toast("Sếp đang xem tải của từng người: đề xuất sẽ hiện ở tab Bàn giao & nghẽn bên phải.");

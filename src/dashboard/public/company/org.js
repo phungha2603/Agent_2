@@ -613,6 +613,17 @@ function stageChip(plan, taskId) {
   return `<span class="plan-stage q-${st.queueState}" title="${esc(st.stage)}">${esc(QUEUE_LABEL[st.queueState])}</span>`;
 }
 
+/** The approved plan's call budget (COMPANY_GOAL_CALLS_PER_TASK): a box with the raise form once it nears or reaches the limit. */
+function budgetBox(plan) {
+  const b = plan.status === "approved" ? plan.budget : null;
+  if (!b || (!b.warnedAt && !b.stoppedAt)) return "";
+  const text = b.stoppedAt
+    ? `Goal đã dùng hết ${b.used}/${b.limit} lượt gọi AI: task của Goal không bắt đầu bước mới. Nâng hạn mức để chạy tiếp, hoặc để nguyên nếu muốn dừng Goal ở đây.`
+    : `Goal đã dùng ${b.used}/${b.limit} lượt gọi AI. Tới ${b.limit} lượt thì task của Goal dừng ở bước đang chạy; nâng hạn mức trước nếu cần.`;
+  return `<div class="feedback-box ${b.stoppedAt ? "is-error" : "reject-hint"}">${ico("alert")} ${esc(text)}</div>
+    <div class="decision-row"><input type="number" class="feedback-input" min="${b.used + 1}" step="1" value="${Math.max(b.used + 1, Math.ceil(b.limit * 1.5))}" data-plan-budget="${esc(plan.id)}" aria-label="Hạn mức lượt gọi AI mới" /><button class="btn btn-approve" data-action="plan-budget" data-plan="${esc(plan.id)}">${b.stoppedAt ? "Nâng hạn mức & chạy tiếp" : "Nâng hạn mức"}</button></div>`;
+}
+
 function renderPlanPanel() {
   const panel = $("#plan-panel");
   const plan = state.plan;
@@ -659,7 +670,7 @@ function renderPlanPanel() {
   const goalKey = `goal:${plan.id}`;
   const goalOpen = state.open.has(goalKey);
   const longGoal = (plan.goal?.length ?? 0) > 260 || (plan.summary?.length ?? 0) > 200;
-  const sig = `${plan.id}|${plan.status}|${JSON.stringify(plan.project ?? null)}`;
+  const sig = `${plan.id}|${plan.status}|${JSON.stringify(plan.project ?? null)}|${plan.budget?.limit ?? ""}|${plan.budget?.warnedAt ?? ""}|${plan.budget?.stoppedAt ?? ""}`;
   // Per-item command boxes being edited keep their text (and caret) across a re-render of the same plan.
   const edited = new Map();
   for (const t of panel.querySelectorAll("[data-plan-own-cmds]")) if (t.dataset.dirty === "1") edited.set(t.dataset.cmdsFor, { value: t.value, focus: document.activeElement === t, at: t.selectionStart });
@@ -672,6 +683,7 @@ function renderPlanPanel() {
     ${plan.summary ? `<div class="plan-summary${goalOpen ? "" : " clamp-2"}">${esc(plan.summary)}</div>` : ""}
     ${longGoal ? `<button class="link-btn" data-action="expand" data-key="${esc(goalKey)}">${goalOpen ? ico("chev-up") + " Thu gọn" : ico("chev-down") + " Xem đầy đủ mục tiêu"}</button>` : ""}
     ${plan.reviewRounds ? `<div class="muted small">${plan.reviewRounds} vòng Claude ↔ Gemini</div>` : ""}
+    ${plan.status === "approved" && plan.budget ? `<div class="muted small">Lượt gọi AI: ${plan.budget.used}/${plan.budget.limit}</div>` : ""}
     ${body}
     <div data-part="plan-actions"></div>`;
   for (const t of panel.querySelectorAll("[data-plan-own-cmds]")) {
@@ -694,7 +706,7 @@ function renderPlanPanel() {
         ? `${planProjectBlock(plan, true)}
            <input class="feedback-input" placeholder="Góp ý nếu từ chối (Sếp sẽ lập lại theo ý này)" data-plan-feedback="${esc(plan.id)}" />
            <div class="decision-row"><button class="btn btn-approve" data-action="plan-approve" data-plan="${esc(plan.id)}">Duyệt kế hoạch: giao việc</button><button class="btn btn-reject" data-action="plan-reject" data-plan="${esc(plan.id)}">Từ chối & lập lại</button></div>`
-        : "";
+        : budgetBox(plan);
   }
   const liveEl = panel.querySelector("pre.live");
   if (liveEl) liveEl.scrollTop = liveEl.scrollHeight;

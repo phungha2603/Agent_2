@@ -196,12 +196,16 @@ const CODE_DISCIPLINE =
   " Write only what the spec asks for; when changing an existing file, change only the lines needed and keep its style, no drive-by refactors. " +
   "If the spec is ambiguous, choose the simplest reading and state the assumption briefly before the first FILE: line.";
 const TRACE_RULE = " Every changed line must trace back to a requirement; reject refactors or features outside the scope.";
+/** Prose the CEO reads (after blader/humanizer, MIT): the habits that make a brief, a plan or a README sound machine-written. */
+export const PLAIN_PROSE_RULE =
+  'Write prose plainly, the way a colleague would: state each point directly, with no contrast that only adds weight ("not just X but Y", "không chỉ… mà còn…"), no closing one-liner that repeats the point, no run-up ("Let\'s dive in", "Here\'s the thing"), no inflated words where a plain one does ("pivotal", "crucial", "robust", "seamless", "leverage"), no bold on every label, no chat wrapper ("I hope this helps"), and as many items as there really are, not three by habit.';
 
 const PROMPTS = {
   ideation:
     "You are the ideation lead. Propose a concrete idea/feature brief for this task: goals, target users, rough scope. Keep it short. " +
     "If shared plan context or acceptance criteria are included below, the brief must stay inside them. " +
-    "If feedback from a previous round is included below, this is a revision of the brief itself — rewrite it to actually reflect the new direction the feedback describes, replacing anything in the old brief that now contradicts it, not just appending a note.",
+    "If feedback from a previous round is included below, this is a revision of the brief itself — rewrite it to actually reflect the new direction the feedback describes, replacing anything in the old brief that now contradicts it, not just appending a note. " +
+    PLAIN_PROSE_RULE,
   architecture:
     "You are the architecture lead and mentor to the engineer (Muse), who writes all the code — you do NOT write code yourself. " +
     "Write a concise implementation guide: file list with what each one is responsible for, the build order, and how each acceptance criterion will be met and which test proves it. " +
@@ -237,7 +241,8 @@ const PROMPTS = {
     "To remove a file that must no longer exist (only one on the guide's `FILES:` line), write a line `DELETE: relative/path/to/file.ext` with no code block. " +
     "Do not skip writing a file's contents, and do not just describe what a file would contain. " +
     "Write only the files on the guide's `FILES:` line — a reply that writes any other file is rejected as a whole. " +
-    "The orchestrator builds and tests the files on the user's machine itself after you reply; whatever you ran in your own environment is not taken as proof that anything works." + CODE_DISCIPLINE,
+    "The orchestrator builds and tests the files on the user's machine itself after you reply; whatever you ran in your own environment is not taken as proof that anything works." + CODE_DISCIPLINE +
+    " In documentation files (README, *.md): " + PLAIN_PROSE_RULE,
   reviewGemini:
     "REVIEW: Review this implementation against the idea brief, the acceptance criteria (each listed criterion must be demonstrably met — name any that isn't), and the verification log. " +
     "If a reference style image and a screenshot of the running implementation are attached, compare them directly — " +

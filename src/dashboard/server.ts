@@ -495,6 +495,7 @@ app.post("/api/plan/:id/decision", route(async (req, res) =>
   ok(res, await company.decidePlan(req.params.id, Boolean(req.body?.approved), str(req.body?.feedback), planProject(req.body), { allowMissingInputs: req.body?.allowMissingInputs === true, allowDirtyTree: req.body?.allowDirtyTree === true })),
 ));
 app.post("/api/plan/:id/retry", route(async (req, res) => (unblockAgy(), ok(res, await company.retryPlan(req.params.id)))));
+app.post("/api/plan/:id/budget", route(async (req, res) => ok(res, await company.setPlanBudget(req.params.id, Number(req.body?.limit)))));
 // ---------- "Xu hướng" tab (the Trend Radar tool, a project of its own) ----------
 app.get("/api/trends", (_req, res) => res.json(trends ? trends.snapshot() : null));
 const needTrends = () => {

@@ -55,7 +55,7 @@ import { conversationMarkdown, threadOf, type ConversationThread } from "./conve
 import { ROLES, TEAMS, roleById, teamById, type ModelTier, type RoleCheck, type TeamId } from "../org/roles.js";
 import { formatGuidance, loadPlaybook } from "../org/playbooks.js";
 import { acceptedLessons, addLesson, decideLesson, loadLessons, proposeLessonFrom, type Lesson } from "../org/lessons.js";
-import { SLOTS, TIER_LABELS, deriveStatus, loadDashboardState, saveDashboardState, type DashboardState, type Directive } from "../dashboard/slots.js";
+import { SLOTS, TIER_LABELS, deriveStatus, loadDashboardState, saveDashboardState, type DashboardState, type Directive, type GoalBudget } from "../dashboard/slots.js";
 
 export interface SchedulerSettings {
   claudeConcurrency: number;
@@ -78,7 +78,8 @@ export interface SchedulerSettings {
   /** Gemini model (Antigravity) for the plan review; unset = GEMINI_MODEL_STRONG. */
   planReviewModel?: string;
   planLimits: PlanLimits;
-  /** Only used when a provider doesn't report its own cost. */
+  /** Agent calls a plan may make per task, set as its budget when it is approved (COMPANY_GOAL_CALLS_PER_TASK); 0 or unset = no budget. */
+  goalCallsPerTask?: number;
 }
 
 export interface CompanyOptions {
@@ -352,7 +353,7 @@ export class Company extends EventEmitter {
   private readonly projectsRoot?: string;
   private readonly github?: GithubOps;
   private githubAvailable = false;
-  private state: DashboardState = { slots: {}, activePlanId: null, gates: {}, directives: [], paused: false };
+  private state: DashboardState = { slots: {}, activePlanId: null, gates: {}, directives: [], paused: false, budgets: {} };
   private readonly workers = new Map<string, Worker>();
   /** In-memory task objects for running workers — the source of truth while they run. */
   private readonly running = new Map<string, TaskRecord>();
@@ -1186,8 +1187,10 @@ export class Company extends EventEmitter {
       for (const t of tasks) await saveTask(t);
       plan.status = "approved";
       await savePlan(plan);
+      const perTask = this.settings.goalCallsPerTask ?? 0;
       await this.mutateState((s) => {
         for (const t of tasks) s.slots[t.slotId!].push(t.id);
+        if (perTask > 0 && tasks.length) s.budgets[plan.id] = { limit: perTask * tasks.length, used: 0 };
       });
       for (const slot of new Set(tasks.map((t) => t.slotId!))) this.emit("slot", slot);
       this.emitPlan();
@@ -1390,6 +1393,7 @@ export class Company extends EventEmitter {
       for (const slot of SLOTS) s.slots[slot.id] = [];
       s.activePlanId = null;
       s.directives = [];
+      s.budgets = {};
     });
     // A plan draft or a rebalance proposal still being written would be thrown away: stop paying for it now.
     this.planController?.abort();
@@ -1505,6 +1509,7 @@ export class Company extends EventEmitter {
       liveTail: this.liveTail.get(key) ?? "",
       liveTotal: this.liveTotal.get(key) ?? 0,
       taskStages,
+      budget: this.state.budgets[plan.id] ?? null,
     };
   }
 
@@ -1909,7 +1914,7 @@ export class Company extends EventEmitter {
             if (active >= limit) break;
             if (this.workers.has(id)) continue;
             const task = await this.load(id);
-            if (!task || isTerminal(task) || isWaitingForHuman(task) || task.lastError) continue;
+            if (!task || isTerminal(task) || isWaitingForHuman(task) || task.lastError || this.budgetStopped(task)) continue;
             const deps = await this.dependencyState(task);
             if (deps.state !== "ready") continue;
             // Also when an upstream task was redone and handed off again: this task must build on the new version, not the first.
@@ -1942,7 +1947,8 @@ export class Company extends EventEmitter {
   private async runWorker(task: TaskRecord, w: Worker): Promise<void> {
     this.emit("slot", w.slotId);
     try {
-      while (!isWaitingForHuman(task) && !isTerminal(task) && !w.cancelled) {
+      // A plan out of calls lets the stage that was running finish, then starts no new one.
+      while (!isWaitingForHuman(task) && !isTerminal(task) && !w.cancelled && !this.budgetStopped(task)) {
         if (!(await this.runStage(task, w))) break;
       }
     } catch (err) {
@@ -1956,7 +1962,10 @@ export class Company extends EventEmitter {
       if (task.planRef) this.emitPlan();
       this.emit("engines");
       this.pump();
-      void this.afterWorker(task.id, w.slotId).catch((err) => console.error(`afterWorker ${task.id}: ${(err as Error).message}`));
+      const planId = task.planRef?.planId;
+      void this.afterWorker(task.id, w.slotId)
+        .then(() => (planId ? this.notifyIfPlanStalled(planId) : undefined))
+        .catch((err) => console.error(`afterWorker ${task.id}: ${(err as Error).message}`));
     }
   }
 
@@ -2122,6 +2131,91 @@ export class Company extends EventEmitter {
     }
   }
 
+  /** The blocking tasks last reported per plan: a plan that stays stuck the same way is reported once. */
+  private readonly stallReported = new Map<string, string>();
+
+  /**
+   * Paperclip's liveness check, report only: an approved plan where nothing moves on its own any more (no task
+   * running, queued, or waiting for a usage reset) while a failed or rejected task holds it up. A plan waiting only
+   * on the CEO's reviews is not reported: each of those already sent "Chờ bạn duyệt".
+   */
+  private async notifyIfPlanStalled(planId: string): Promise<void> {
+    if (this.state.paused || this.state.budgets[planId]?.stoppedAt) return;
+    const plan = await loadPlan(planId);
+    if (plan?.status !== "approved") return;
+    const ids = (plan.epics ?? []).flatMap((e) => [e.taskId, ...e.subtasks.map((s) => s.taskId)]).filter(Boolean) as string[];
+    const idx = await this.index();
+    let done = 0;
+    let waiting = 0;
+    const blocking: { text: string; failed: boolean }[] = [];
+    for (const id of ids) {
+      const t = idx.get(id) ?? (await this.load(id));
+      if (!t) continue;
+      const q = this.queueStateOf(t, await this.dependencyState(t, idx));
+      if (q === "running" || q === "queued" || (q === "error" && t.lastError?.resumeAt)) {
+        this.stallReported.delete(planId);
+        return;
+      }
+      if (q === "done") done++;
+      else if (q === "blocked" || q === "waiting_deps") waiting++;
+      else blocking.push({ failed: q !== "waiting_you", text: `${t.slotId ?? "?"} ${t.context.title} (${q === "error" ? "lỗi" : q === "rejected" ? "bị từ chối" : "chờ duyệt"})` });
+    }
+    if (!blocking.some((b) => b.failed)) return;
+    const key = blocking.map((b) => b.text).sort().join("|");
+    if (this.stallReported.get(planId) === key) return;
+    this.stallReported.set(planId, key);
+    const more = blocking.length > 3 ? ` và ${blocking.length - 3} task khác` : "";
+    this.notify(
+      "Kế hoạch đứng yên",
+      `${plan.goal.slice(0, 80)} — ${done}/${ids.length} task xong. Đang chặn: ${blocking.slice(0, 3).map((b) => b.text).join("; ")}${more}.${waiting ? ` ${waiting} task chờ theo.` : ""}`,
+      "/",
+    );
+  }
+
+  /** The plan this task belongs to has used its call budget: it starts no new stage until the CEO raises the limit. */
+  private budgetStopped(task: { planRef?: TaskRecord["planRef"] }): boolean {
+    const planId = task.planRef?.planId;
+    return Boolean(planId && this.state.budgets[planId]?.stoppedAt);
+  }
+
+  /** One agent call of a plan's task counted against the plan's budget (planning calls are not): a notice at 80 %, a stop at the limit. */
+  private async countGoalCall(taskId: string): Promise<void> {
+    const planId = this.running.get(taskId)?.planRef?.planId;
+    const b = planId ? this.state.budgets[planId] : undefined;
+    if (!planId || !b) return;
+    const warn = !b.warnedAt && b.used + 1 >= b.limit * 0.8;
+    const stop = !b.stoppedAt && b.used + 1 >= b.limit;
+    await this.mutateState(() => {
+      b.used++;
+      if (warn) b.warnedAt = nowIso();
+      if (stop) b.stoppedAt = nowIso();
+    });
+    if (!warn && !stop) return;
+    const goal = (await loadPlan(planId))?.goal.slice(0, 120) ?? planId;
+    if (warn && !stop) this.notify("Goal sắp hết hạn mức lượt gọi AI", `${goal} — đã dùng ${b.used}/${b.limit} lượt.`, "/");
+    if (stop) {
+      this.notify("Goal dừng vì hết hạn mức lượt gọi AI", `${goal} — ${b.used}/${b.limit} lượt. Bước đang chạy được làm xong, bước mới không bắt đầu; nâng hạn mức ở khung kế hoạch để chạy tiếp.`, "/");
+      for (const slot of SLOTS) this.emit("slot", slot.id);
+    }
+    this.emitPlan();
+  }
+
+  /** The CEO sets a plan's call budget; above what the plan has used, a stop is lifted and its tasks go on. */
+  async setPlanBudget(planId: string, limit: number): Promise<GoalBudget> {
+    const b = this.state.budgets[planId];
+    if (!b) throw new UserError("Kế hoạch này không có hạn mức lượt gọi AI.");
+    if (!Number.isInteger(limit) || limit <= b.used) throw new UserError(`Hạn mức mới phải là số nguyên lớn hơn số lượt đã dùng (${b.used}).`);
+    await this.mutateState(() => {
+      b.limit = limit;
+      delete b.stoppedAt;
+      if (b.used < limit * 0.8) delete b.warnedAt;
+    });
+    this.emitPlan();
+    for (const slot of SLOTS) this.emit("slot", slot.id);
+    this.pump();
+    return { ...b };
+  }
+
   /** One notification when the last task of a plan is done. */
   /** Keeps the project ledger (what each goal built in this folder) current as tasks of a plan are approved. */
   private async updateLedger(task: TaskRecord): Promise<void> {
@@ -2262,7 +2356,11 @@ export class Company extends EventEmitter {
       const slots = [...new Set(t.inputsFrom.filter((i) => !i.handedOff).map((i) => i.slotId))];
       return { kind: "waiting_input", label: `Chờ ${slots.join(", ") || "đầu vào"}`, detail: "đang chờ đầu vào" };
     }
-    if (has("queued")) return this.state.paused ? { kind: "paused", label: "Tạm dừng" } : { kind: "ready", label: "Sẵn sàng", detail: "trong hàng đợi" };
+    if (has("queued")) {
+      if (this.state.paused) return { kind: "paused", label: "Tạm dừng" };
+      if (tasks.filter((x) => x.queueState === "queued").every((x) => this.budgetStopped(x))) return { kind: "paused", label: "Dừng: hết hạn mức", detail: "Goal đã dùng hết lượt gọi AI" };
+      return { kind: "ready", label: "Sẵn sàng", detail: "trong hàng đợi" };
+    }
     if (has("done")) return { kind: "done", label: "Xong" };
     return { kind: "idle", label: "Rảnh" };
   }
@@ -2391,6 +2489,7 @@ export class Company extends EventEmitter {
     void appendCall(rec)
       .then(() => this.emit("call", { taskId: rec.taskId }))
       .catch((err) => console.error(`Could not log call for ${rec.taskId}: ${err.message}`));
+    void this.countGoalCall(rec.taskId).catch((err) => console.error(`Could not count call for ${rec.taskId}: ${err.message}`));
     const run = this.currentRun.get(rec.taskId);
     if (!run) return;
     run.waitMs += rec.waitMs;

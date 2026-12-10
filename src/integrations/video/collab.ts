@@ -4,7 +4,7 @@ import { looksBlock, motionIssues, AGE_RULE_VI, MOTION_CAMERA, MOTION_LITERAL, M
 import { HOLD_SEC, MAX_HOLDS, SHOT_SEC, autoShots, normalizeShots } from "./shots.js";
 import { briefControls, referenceBlock } from "./brief.js";
 import { COMPARE_EXCEPTION_VI, NUMBER_RULE, NUMBER_RULE_VI, ONE_SUBJECT_VI, bibleText, lengthOf, extractJson, fieldResearchPrompt, filmPhotoRule, parseScript, photosOf, researchPrompt, scriptPrompt, styledOf, withLanguage, withSetting } from "./script.js";
-import { CLOSE_RULE, CLOSE_RULE_VI, SOURCE_FIELD_RULE, SOURCE_FIELD_RULE_VI, SOURCE_RULE, SOURCE_RULE_VI, hasSourceRefs } from "./script.js";
+import { CLOSE_RULE, CLOSE_RULE_VI, PLAIN_RULE, PLAIN_RULE_VI, SOURCE_FIELD_RULE, SOURCE_FIELD_RULE_VI, SOURCE_RULE, SOURCE_RULE_VI, hasSourceRefs } from "./script.js";
 import { langOf, type ClipFlag, type Script, type Series, type Shot, type VideoFormat, type VideoJob } from "./types.js";
 
 /**
@@ -383,6 +383,7 @@ GỢI Ý (tối đa 4 điều, người viết được nhận hoặc bỏ): ph�
 Hình của phim này được có chữ và số tiếng Việt (code vẽ chữ đúng): không góp ý đòi bỏ chữ khỏi hình, không đòi mỗi cảnh chỉ có một vật.
 "onScreenText" là con số hoặc từ khoá nổi bật duy nhất của cảnh, được vẽ liền vào hình (không phải thẻ chữ đè lên trên); nhãn nhỏ của sơ đồ nằm trong "visual". Cảnh đã có "onScreenText" thì "visual" không chép lại đúng những chữ đó. "beat" ("turn" hoặc "peak", nhiều nhất hai cảnh, không đặt ở cảnh 1) là chỗ giọng đọc ngừng gần một giây trước cú ngoặt hoặc lời giải: chỉ góp ý khi nó đặt sai chỗ.
 ${langOf(job) === "vi" ? `${NUMBER_RULE_VI} Câu viết sai luật này chỉ ghi ở GỢI Ý, không là mục PHẢI SỬA.` : ""}
+${PLAIN_RULE_VI} Câu viết sai luật này chỉ ghi ở GỢI Ý, không là mục PHẢI SỬA.
 ${SOURCE_RULE_VI} ${hasSourceRefs(job) ? SOURCE_FIELD_RULE_VI : ""} Dẫn nguồn mơ hồ ("theo báo Anh", "theo chuyên gia") trong khi bản nghiên cứu ghi rõ ai nói là mục PHẢI SỬA.
 ${reviewerNotes ? `--- Quyết định của Claude, người duyệt cuối (đã có hiệu lực) ---\n${requiredOf(reviewerNotes).slice(0, 4000)}\nKhông góp ý đòi làm ngược các điểm này. Kịch bản đã làm theo chúng là đúng; chỉ góp ý điều khác.\n` : ""}
 Nếu không có mục PHẢI SỬA nào, nói một câu (vẫn được ghi GỢI Ý).
@@ -401,6 +402,7 @@ ${JSON.stringify(script)}
 Two tiers. REJECT only for what would make the video wrong or unusable: a claim that does not match the brief (a new fact, uncertainty dropped), something misleading or unsafe, a title that promises more than the video delivers, a "visual" that does not say what is drawn or asks for what code cannot draw (${photosOf(job) ? "filmed footage, or a photograph that is not in the photo list and not a Commons search" : "a photograph, a real person, filmed footage"}), a "visual" that draws another idea than its scene's lines or goes against the agreed visual direction, a "triggerWord" that does not name what the picture shows, a vague attribution ("theo báo Anh", "theo chuyên gia") where the brief names who said it, a length far from the target, Vietnamese that reads wrong aloud${job.hook && job.hook !== "auto" ? ", an opening that is not the kind the owner chose" : ""}. Words and numbers drawn in the picture are fine, and so is a scene that holds several things.
 "onScreenText" is the scene's one hero number or key term, drawn into the picture rather than laid over it as a card; smaller labels of a diagram live in "visual", and a scene with an "onScreenText" does not quote the same words again in "visual". "beat" ("turn" or "peak", on at most two scenes and never on scene 1) puts a short silence into the narration before the scene where the story turns or the answer lands. Both are craft: a repeated label or a misplaced beat goes under "GỢI Ý", not into a rejection.
 ${langOf(job) === "vi" ? `${NUMBER_RULE.slice(2)} A number written against this goes under GỢI Ý, never a reason to reject.` : ""}
+${PLAIN_RULE.slice(2)} A line written against this goes under GỢI Ý, never a reason to reject.
 Everything else is craft, and a matter of judgement rather than a checklist — does the opening give a reason to stay within about 3 seconds (no greeting), do the lines sound like someone talking, does the pace hold, do the words fit the audience, does the picture make the idea quicker to grasp than the words alone, does the film feel directed rather than slides (the pictures vary what they do, each motion reveals, compares or points, the on-screen words only label what is drawn), does the ending land (${CLOSE_RULE.slice(2)}). A script can break a rule of thumb and still be good: judge the result, not the rule. Craft alone is never a reason to reject.
 ${SOURCE_RULE}${hasSourceRefs(job) ? `\n${SOURCE_FIELD_RULE}` : ""}
 When you reject: list the required changes in Vietnamese, numbered, blocking ones only. With either verdict you may add, under "GỢI Ý:", up to 4 craft suggestions the retention editor can take or leave.
