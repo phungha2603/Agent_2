@@ -57,7 +57,7 @@ export async function planCleanup(jobsRoot: string, jobs: CleanupJob[], opts: { 
     const dir = path.join(root, job.id);
     if (!(await exists(path.join(dir, job.output)))) continue;
     if (job.engine === "styled") {
-      for (const rel of ["film/out", "film-review", "film/film.mp4"]) await add(path.join(dir, rel), "intermediate", job.id);
+      for (const rel of ["film/out", "film-review", "film/film.mp4", "highlight"]) await add(path.join(dir, rel), "intermediate", job.id);
       continue;
     }
     for (const name of await readdir(dir).catch(() => [] as string[])) {

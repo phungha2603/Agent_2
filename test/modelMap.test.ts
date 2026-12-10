@@ -38,6 +38,13 @@ describe("videoModelMap", () => {
     expect(row(rows, "Nhạc nền")).toMatchObject({ on: false, fallback: "Nhạc CC0 từ Openverse" });
   });
 
+  it("lists the two steps of the cut with real goals only when it is on", () => {
+    const on = videoModelMap({ ...base, styled: "claude-opus-5-5", claude: "", highlightCut: { locate: "gemini-4-hydrogen-medium" } });
+    expect(row(on, "Tìm giây bàn thắng trong highlight chính chủ (bản có highlight)")).toMatchObject({ who: "Gemini", model: "gemini-4-hydrogen-medium", env: "VIDEO_HIGHLIGHT_LOCATE_MODEL", on: true });
+    expect(row(on, "Ghép bàn thắng với cảnh của phim (bản có highlight)")).toMatchObject({ who: "Claude", on: true });
+    expect(row(videoModelMap({ ...base, styled: "claude-opus-5-5", claude: "" }), "Tìm giây bàn thắng trong highlight chính chủ (bản có highlight)").on).toBe(false);
+  });
+
   it("says how the styled film is watched: frames through agy, or the whole video on Gemini web", () => {
     const styled = { ...base, styled: "claude-opus-5-5", styledReview: "gemini-4-hydrogen-medium" };
     expect(row(videoModelMap(styled), "Xem khung hình của phim: chữ tiếng Việt, phụ đề, hình khớp lời")).toMatchObject({ via: expect.stringContaining("Antigravity"), on: true });

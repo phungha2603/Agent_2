@@ -260,6 +260,21 @@
       "version": "1.15.0",
       "where": "npx (không cài vào repo)",
       "fork": ""
+    },
+    {
+      "name": "yt-dlp/yt-dlp",
+      "url": "https://github.com/yt-dlp/yt-dlp",
+      "area": "Auto Video",
+      "process": "Bản có highlight (cắt bàn thắng vào phim)",
+      "purpose": "Chương trình tải video YouTube: tải highlight của kênh giải hoặc câu lạc bộ chính chủ ở 360p (để Gemini tìm giây bàn thắng) và 1080p (để cắt đoạn chèn vào phim phong cách).",
+      "how": "Gọi như một chương trình bên ngoài (VIDEO_YTDLP, mặc định yt-dlp trên PATH), mỗi video hai lần tải; lỗi khi YouTube đổi thì cập nhật bằng brew upgrade yt-dlp. Chỉ tải video của kênh trong highlightClubs.json hoặc link CEO đã xác nhận.",
+      "files": [
+        "src/integrations/video/highlightCut.ts"
+      ],
+      "license": "Unlicense",
+      "version": "2026.12.06",
+      "where": "Homebrew (brew install yt-dlp)",
+      "fork": ""
     }
   ],
   "rejected": [

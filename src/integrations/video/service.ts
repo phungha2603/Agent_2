@@ -47,7 +47,9 @@ import { CLOSE_PAUSE_SEC, STYLE_CHANGE, isStyleChange, countingClaude, listStyle
 import { fileURLToPath } from "node:url";
 import { langOf, type Language } from "./types.js";
 import { spokenScores } from "./spokenText.js";
+import type { HeavyLock } from "./heavy.js";
 import type { HighlightJob } from "./highlights.js";
+import type { CutJob } from "./highlightCut.js";
 import type { ShareTarget } from "./share.js";
 import type { Callout, Character, ClipFlag, RenderInput, SceneAsset, Script, Series, SourcePhoto, VideoDuration, VideoFormat, VideoJob, VideoStage } from "./types.js";
 
@@ -142,6 +144,8 @@ export interface VideoDeps {
   styledFilm?: { lib: string; model?: string };
   /** For reading the links in the CEO's reference material. */
   fetch?: typeof fetch;
+  /** The one-heavy-job-at-a-time lock the render and rea-video share; the cut of real goals into a film takes it too. */
+  heavyLock?: HeavyLock;
 }
 
 export interface LumreelsRef {
@@ -396,6 +400,32 @@ export class VideoService extends EventEmitter {
       format: job.format,
     };
   }
+
+  /** What the cut of real goals needs of a job; undefined when the job is unknown. */
+  cutSource(id: string): CutJob | undefined {
+    const job = this.jobs.find((j) => j.id === id);
+    if (!job) return undefined;
+    return {
+      id: job.id,
+      dir: this.jobDir(job.id),
+      output: job.output,
+      engine: job.engine,
+      stage: job.stage,
+      published: Boolean(job.publish.youtube?.id || job.publish.facebook?.id),
+      title: job.seo?.title || job.script?.title || job.topic,
+    };
+  }
+
+  /** Styled films made in the last `hours` that are built and reviewed or later: the ones whose match may have a highlight (the text is what names the clubs). */
+  highlightCandidates(hours = 72): { id: string; text: string }[] {
+    const from = Date.now() - hours * 3_600_000;
+    return this.jobs
+      .filter((j) => j.engine === "styled" && j.output && ["final_review", "approved", "published"].includes(j.stage) && Date.parse(j.createdAt) >= from)
+      .map((j) => ({ id: j.id, text: `${j.topic}\n${j.seo?.title || j.script?.title || ""}\n${j.sources ?? ""}` }));
+  }
+
+  /** Set by the dashboard: the film file (in the job folder) to publish instead of `output`, e.g. the cut with real goals the CEO chose for YouTube/Facebook. */
+  publishFileOverride?: (jobId: string) => string | undefined;
 
   /** What the highlight search reads of a job; undefined when the job is unknown. */
   highlightSource(id: string): HighlightJob | undefined {
@@ -2687,7 +2717,9 @@ export class VideoService extends EventEmitter {
         throw new Error("Giờ hẹn đăng đã quá gần hoặc qua rồi trong lúc chờ hàng đợi — hãy chọn lại giờ hẹn đăng mới rồi bấm Đăng lại.");
       }
     }
-    const video = path.join(this.jobDir(job.id), job.output!);
+    const override = this.publishFileOverride?.(job.id);
+    if (override) this.log(job, "Đăng bản có highlight (bạn đã chọn \"Cả YouTube/Facebook\").");
+    const video = path.join(this.jobDir(job.id), override ?? job.output!);
     const thumb = job.thumbnail ? path.join(this.jobDir(job.id), job.thumbnail) : undefined;
     const photoLines = job.engine === "styled" ? photoCreditLines(await readFile(path.join(this.jobDir(job.id), "film", "CREDITS"), "utf8").catch(() => "")) : [];
     const meta = { script: publishText(job.script!, job.seo, job.musicCredit, langOf(job), photoLines, job.engine === "styled" ? newsSourceLines(job) : undefined), niche: job.niche, privacy: pending.privacy, publishAt: pending.publishAt, language: langOf(job) };

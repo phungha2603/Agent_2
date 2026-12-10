@@ -30,6 +30,8 @@ describe("Auto Video cleanup", () => {
     await put(root, "vid-styled/film/film.mp4", 50);
     await put(root, "vid-styled/film/out/stem_music.wav", 200);
     await put(root, "vid-styled/film-review/frame.jpg", 30);
+    await put(root, "vid-styled/highlight/src.mp4", 40); // work folder of the cut with real goals
+    await put(root, "vid-styled/film-hl-abc12345.mp4"); // the cut itself stays
     // The same, but ended yesterday; and one still running.
     await put(root, "vid-fresh/film-abc.mp4");
     await put(root, "vid-fresh/film/out/x.wav", 200);
@@ -53,11 +55,11 @@ describe("Auto Video cleanup", () => {
     ];
     const plan = await planCleanup(root, jobs, { nowMs: now, busy: new Set(["vid-running"]) });
     const rels = plan.items.map((x) => path.relative(root, x.path)).sort();
-    expect(rels).toEqual(["vid-collab/muse-clip-1.mp4", "vid-collab/muse-tmp-zz", "vid-collab/review", "vid-orphan", "vid-styled/film-review", "vid-styled/film/film.mp4", "vid-styled/film/out"].sort());
-    expect(plan.totalBytes).toBe(100 + 70 + 20 + 20 + 30 + 50 + 200);
+    expect(rels).toEqual(["vid-collab/muse-clip-1.mp4", "vid-collab/muse-tmp-zz", "vid-collab/review", "vid-orphan", "vid-styled/film-review", "vid-styled/film/film.mp4", "vid-styled/film/out", "vid-styled/highlight"].sort());
+    expect(plan.totalBytes).toBe(100 + 70 + 20 + 20 + 30 + 50 + 200 + 40);
     const freed = await applyCleanup(root, plan.items);
     expect(freed).toBe(plan.totalBytes);
-    for (const keep of ["notes/readme.txt", "vid-styled/film-abc.mp4", "vid-styled/narration-1.wav", "vid-styled/film/index.html", "vid-styled/film/poster.jpg", "vid-styled/film/subtitles_vi.srt", "vid-fresh/film/out/x.wav", "vid-running/film/out/x.wav", "vid-collab/final.mp4", "vid-collab/thumbnail.png", "vid-collab/scene-1-a.wav", "vid-nocut/muse-clip-1.mp4"]) {
+    for (const keep of ["notes/readme.txt", "vid-styled/film-abc.mp4", "vid-styled/film-hl-abc12345.mp4", "vid-styled/narration-1.wav", "vid-styled/film/index.html", "vid-styled/film/poster.jpg", "vid-styled/film/subtitles_vi.srt", "vid-fresh/film/out/x.wav", "vid-running/film/out/x.wav", "vid-collab/final.mp4", "vid-collab/thumbnail.png", "vid-collab/scene-1-a.wav", "vid-nocut/muse-clip-1.mp4"]) {
       expect(await exists(path.join(root, keep)), keep).toBe(true);
     }
     expect(await exists(path.join(root, "vid-orphan"))).toBe(false);

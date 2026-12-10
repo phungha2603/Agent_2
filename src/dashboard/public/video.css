@@ -171,3 +171,6 @@
 .vid-voices .vid-voice-row:has(.vid-range) > .muted { grid-column: 1 / -1; }
 @media (max-width: 720px) { .vid-voices .vid-voice-row:has(.vid-range) { grid-template-columns: minmax(0, 1fr); } }
 @media (max-width: 720px) { .vid-health { min-height: 40px; } }
+
+.vid-hlcut { margin-top: 12px; }
+.vid-hlcut video { display: block; max-width: 100%; max-height: 360px; margin-top: 6px; border-radius: 6px; background: #000; }
