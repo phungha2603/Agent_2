@@ -1,5 +1,6 @@
 import { briefControls } from "./brief.js";
 import { formatDate } from "./newsSources.js";
+import { lessonBlock, type LessonRef } from "./lessonBlock.js";
 import { langOf, type Language } from "./types.js";
 import type { Callout, Character, Scene, SceneBeat, SceneKind, Script, Series, ShotType, SourcePhoto, VideoDuration, VideoFormat, VideoJob } from "./types.js";
 
@@ -58,6 +59,7 @@ export const SOURCE_FIELD_RULE_VI = `"source": cảnh nào có thông tin lấy 
 export const hasSourceRefs = (job: object): boolean => !!styledOf(job) && ((job as { sourceDocs?: { text?: string }[] }).sourceDocs ?? []).some((d) => d.text);
 
 /** The closing and source rules a styled film's script prompts add (the writer, the retention editor). */
+export const scriptLessonTexts = (job: object): string[] => (styledOf(job) ? ((job as { styled?: { lessons?: { script?: LessonRef[] } } }).styled?.lessons?.script ?? []).map((l) => l.text) : []);
 const closeRules = (job: object): string => `${CLOSE_RULE}\n${SOURCE_RULE}\n${hasSourceRefs(job) ? `${SOURCE_FIELD_RULE}\n` : ""}`;
 
 export const ONE_BEAT_RULE = `- One beat per scene: a scene is one animated beat of the film, and its "visual" draws what its lines say, as they say it. When the narration moves on to another idea, that starts a new scene.`;
@@ -282,7 +284,7 @@ ${SPOKEN_RULES}
 ${PLAIN_RULE}
 ${BREATH_RULE}
 ${langOf(job) === "vi" ? `${NUMBER_RULE}\n` : ""}${film ? ONE_BEAT_RULE : `${ONE_SUBJECT_RULE}${script.scenes.some((s) => s.kind) ? COMPARE_EXCEPTION : ""}`} (Splitting a scene for this is allowed.)
-${film ? `${DIRECTED_RULE}\n${FILM_TEXT_RULE}\n${BEAT_RULE}\n${closeRules(job)}` : ""}
+${film ? `${DIRECTED_RULE}\n${FILM_TEXT_RULE}\n${BEAT_RULE}\n${closeRules(job)}${lessonBlock(scriptLessonTexts(job), "script")}` : ""}
 Answer in two parts:
 NOTES: up to 6 Vietnamese bullet points — where viewers would leave and what you changed${reviewerNotes ? ", and one line per reviewer change saying it is done" : ""}.
 Then exactly one \`\`\`json block: the full revised script in the same JSON shape.`));
@@ -505,7 +507,7 @@ ${series ? '- The first scene opens on the concrete question or conflict within 
 ${BREATH_RULE}
 ${langOf(job) === "vi" ? `${NUMBER_RULE}\n` : ""}${film ? `${ONE_BEAT_RULE}\n${DIRECTED_RULE}` : `${ONE_SUBJECT_RULE}${series ? "" : COMPARE_EXCEPTION}`}
 - Each scene: 1–4 lines and one picture. visual: ${visual}${kinds}
-${film ? `${FILM_TEXT_RULE}\n${closeRules(job)}`.trimEnd() : `- onScreenText: a small one-line card at the top of the frame, at most 5 words (~28 characters) — a number with its unit or a short key phrase (e.g. "3 nguyên lý chính", "Chênh lệch 40%"), never a repeat of the whole line. Optional: "" on most scenes. A card on every scene looks like a template; give one only where seeing it written helps — a number, a term to remember, the main takeaway.`}
+${film ? `${FILM_TEXT_RULE}\n${closeRules(job)}${lessonBlock(scriptLessonTexts(job), "script")}`.trimEnd() : `- onScreenText: a small one-line card at the top of the frame, at most 5 words (~28 characters) — a number with its unit or a short key phrase (e.g. "3 nguyên lý chính", "Chênh lệch 40%"), never a repeat of the whole line. Optional: "" on most scenes. A card on every scene looks like a template; give one only where seeing it written helps — a number, a term to remember, the main takeaway.`}
 - title: at most 70 characters, honest — it must not promise what the video does not deliver.
 - description: 2–4 sentences, then 3–5 hashtags on the last line.
 - tags: 5–12 short tags. thumbnailText: at most 5 words, different from the title.

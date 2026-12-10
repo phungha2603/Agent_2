@@ -1,3 +1,5 @@
+import { execFile } from "node:child_process";
+import { promisify } from "node:util";
 import { chmod, mkdir, mkdtemp, readFile, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
@@ -11,7 +13,7 @@ import { BED_LUFS, createSfxLibrary, gainUnder, pickSound, voiceDb } from "../sr
 import { parseEditPlan } from "../src/integrations/video/collab.js";
 import { loadPromptLibrary } from "../src/integrations/video/promptLibrary.js";
 import { hyperframesScenePrompt } from "../src/integrations/video/hyperframes.js";
-import { CLOSE_PAUSE_SEC, FILM_REVIEW_ROUNDS, FOOTAGE_CATEGORY, OUTRO_SEC, SAME_STYLE_TURNS, STYLE_TURNS, autoStyles, checkIssues, cuesSrt, filmCues, filmFixPrompt, filmReviewPrompt, filmWatchPrompt, guideExcerpt, isStyleChange, listStyles, mixProblem, parseBlack, parseFilmCheck, parseFilmReview, parseFilmWatch, parseProposal, realitySection, reviewTimes, safeArg, safeZone, styleDebate, styledFilmPrompt } from "../src/integrations/video/styledFilm.js";
+import { CLOSE_PAUSE_SEC, FILM_REVIEW_ROUNDS, FOOTAGE_CATEGORY, FREEZE_NOTE, OUTRO_SEC, SAME_STYLE_TURNS, STYLE_TURNS, autoStyles, checkIssues, cuesSrt, filmCues, filmFixPrompt, filmReviewPrompt, freezeIssues, parseFreeze, filmWatchPrompt, guideExcerpt, isStyleChange, listStyles, mixProblem, parseBlack, parseFilmCheck, parseFilmReview, parseFilmWatch, parseProposal, realitySection, reviewTimes, safeArg, safeZone, styleDebate, styledFilmPrompt } from "../src/integrations/video/styledFilm.js";
 import { rightsChecks } from "../src/integrations/video/seo.js";
 import { filmMetrics, formatFilmMetrics } from "../src/integrations/video/filmMetrics.js";
 import { scriptCritiquePrompt, scriptReviewPrompt } from "../src/integrations/video/collab.js";
@@ -468,6 +470,59 @@ describe("video tools: parsing and prompts", () => {
     expect(rights("")).toMatchObject({ ok: false, text: expect.stringContaining("film/CREDITS") });
   });
 
+  it("reads the still stretches ffmpeg's freezedetect printed, and keeps those where the voice speaks", () => {
+    const log = "[Parsed_freezedetect_1 @ 0x7a] lavfi.freezedetect.freeze_start: 1.958333\n[Parsed_freezedetect_1 @ 0x7a] lavfi.freezedetect.freeze_duration: 3.041667\n[Parsed_freezedetect_1 @ 0x7a] lavfi.freezedetect.freeze_end: 5";
+    expect(parseFreeze(log, 9)).toEqual([{ start: 1.958333, end: 5 }]);
+    expect(parseFreeze(`${log}\nlavfi.freezedetect.freeze_start: 40`, 45)).toEqual([{ start: 1.958333, end: 5 }, { start: 40, end: 45 }]);
+    const spans = [{ scene: 1, start: 0, end: 10 }, { scene: 2, start: 10, end: 20, pauseBefore: 1 }];
+    const one = freezeIssues([{ start: 3, end: 6.2 }], spans, []);
+    expect(one).toHaveLength(1);
+    expect(one[0]).toMatchObject({ scene: 1, at: 3, source: "check" });
+    expect(one[0].problem.startsWith(FREEZE_NOTE)).toBe(true);
+    expect(one[0].problem).toContain("3.2 giây");
+    expect(freezeIssues([{ start: 8.5, end: 11.4 }], spans, [])).toEqual([]); // 9–10 is the silence before the beat
+    expect(freezeIssues([{ start: 19, end: 24 }], spans, [])).toEqual([]); // the outro
+    expect(freezeIssues([{ start: 12, end: 15 }], spans, [{ start: 11.5, end: 15 }])).toEqual([]);
+    expect(freezeIssues([{ start: 12, end: 14.4 }], spans, [])).toEqual([]);
+    const long = [{ scene: 1, start: 0, end: 40 }];
+    const many = Array.from({ length: 8 }, (_, k) => ({ start: k * 4 + 0.5, end: k * 4 + 3.5 }));
+    const six = freezeIssues(many, long, []);
+    expect(six).toHaveLength(6);
+    expect(six.map((x) => x.at)).toEqual([...six.map((x) => x.at)].sort((a, b) => a - b));
+  });
+
+  it("holds a credit line (credit: true) to the safe zone even though it is not timed for reading", async () => {
+    const lib = await tmp();
+    await mkdir(path.join(lib, "core", "render"), { recursive: true });
+    await writeFile(
+      path.join(lib, "core", "render", "page.mjs"),
+      `export async function openDemo() {
+  globalThis.window = { DUR: 3, render() {}, TEXTS: () => [
+    { id: "src", text: "Nguồn: X", x0: 60, y0: 20, x1: 500, y1: 60, pass: true, credit: true },
+    { id: "deco", text: "trang trí", x0: 600, y0: 20, x1: 900, y1: 60, pass: true },
+    { id: "__subtitle__", text: "x", x0: 100, y0: 1440, x1: 900, y1: 1600, pass: true },
+  ] };
+  return { browser: { close: async () => {} }, page: { evaluate: async (fn, arg) => fn(arg) } };
+}
+export function closeServer() {}
+`,
+    );
+    const project = await tmp();
+    const out = await promisify(execFile)(process.execPath, ["src/integrations/video/filmCheck.mjs", project, "--lib", lib, "--size", "1080x1920", "--safe", safeArg("short"), "--json"]).then((r) => r.stdout, (e) => e.stdout as string);
+    const report = parseFilmCheck(out)!;
+    expect(report.defects.some((d) => d.kind === "outside" && d.text === "Nguồn: X" && d.edge === "top")).toBe(true);
+    expect(report.defects.some((d) => d.text === "trang trí")).toBe(false);
+  });
+
+  it("asks for credit: true on credit lines and for a moving frame while the voice speaks", () => {
+    const style = { slug: "blueprint", name: "Blueprint", category: "Lines", line: "A plan draws itself.", uses: [] };
+    const base = { lib: "/lib", style, project: "/job/film", script: script as any, format: "short" as const, seconds: 12, check: true };
+    const p = styledFilmPrompt({ ...base, outro: OUTRO_SEC, sourceLine: "Nguồn: Dân trí, 09/12/2026" } as any);
+    expect(p).toContain("pass: true and credit: true");
+    expect(p).toContain("Never let the whole frame stand still for 2.5 s");
+    expect(styledFilmPrompt(base as any)).not.toContain("Nguồn: Dân trí");
+  });
+
   it("writes a film script with its one hero text and its two silences, and polishes it as a film", () => {
     const job: any = { topic: "Vì sao trời xanh", format: "short", duration: "60s", feedback: [], engine: "styled", styled: { slug: "blueprint", name: "Blueprint", idea: "Bản vẽ kỹ thuật tự hiện nét." } };
     const write = scriptPrompt({ job, brief: "bản nghiên cứu" });
@@ -493,7 +548,7 @@ describe("video tools: parsing and prompts", () => {
     expect(run(["concept", "concept", "concept", "compare", "concept"])).not.toMatch(/cùng loại/);
   });
 
-  it("reads the six indicators of a built film from what the job stores", () => {
+  it("reads the seven indicators of a built film from what the job stores", () => {
     const at = (min: number) => new Date(Date.UTC(2026, 11, 8, 10, min)).toISOString();
     const use = (turns: number) => ({ input: 1, output: 2000, cacheRead: 3_000_000, cacheWrite: 0, turns, calls: 1 });
     const job: any = {
@@ -514,10 +569,15 @@ describe("video tools: parsing and prompts", () => {
       },
     };
     const m = filmMetrics(job)!;
-    expect(m).toMatchObject({ seconds: 61, round1: { issues: 3, measured: 1, geometry: 2 }, declined: { notes: 2, of: 3, midDraw: 1 }, rounds: { fixes: 1, clean: true }, mix: { ok: true }, build: { turns: 40 }, producingMin: 47, ownerFix: { calls: 1, turns: 6, minutes: 7 } });
+    expect(m).toMatchObject({ seconds: 61, round1: { issues: 3, measured: 1, geometry: 2, real: 0 }, declined: { notes: 2, of: 3, midDraw: 1 }, rounds: { fixes: 1, clean: true }, mix: { ok: true }, build: { turns: 40 }, producingMin: 47, ownerFix: { calls: 1, turns: 6, minutes: 7 } });
     const text = formatFilmMetrics(m);
     expect(text).toContain("abcd · Blueprint · 61 giây · Vì sao trời xanh");
     expect(text).toContain("3 lỗi, trong đó 2 về vị trí chữ (máy đo 1)");
+    expect(text).toContain("thật 0");
+    expect(text).toContain("7. Bài học đã dùng: chưa dùng");
+    const taught = filmMetrics({ ...job, styled: { ...job.styled, lessons: { script: [], build: [{ id: "a", text: "x" }, { id: "b", text: "y" }] } } })!;
+    expect(taught.lessons).toEqual({ script: 0, build: 2 });
+    expect(formatFilmMetrics(taught)).toContain("kịch bản 0, dựng 2");
     expect(text).toContain("-14,6 LUFS, đỉnh -1,4 dBTP — đạt");
     expect(text).toContain("1 lần, 6 lượt, 7 phút");
     expect(filmMetrics({ ...job, styled: { ...job.styled, mix: { lufs: -17, truePeak: -1.4 } } })!.mix!.ok).toBe(false);
@@ -966,6 +1026,7 @@ export function closeServer() {}
     await writeFile(path.join(dataDir, "fonts", "BeVietnamPro-Regular.ttf"), "font");
     const svc = new VideoService(deps({ claude: agent("claude"), gemini: agent("gemini"), muse, strong, ffmpeg: bin, aiFixModels: { review: "r", propose: "x" }, collab: { claudeModel: "c", geminiModel: "g", rounds: 2, reviewRounds: 1 }, styledFilm: { lib } }, dataDir));
     await svc.init();
+    await svc.lessons.add({ stage: "build", text: "Khi dựng, chừa khoảng hở quanh chữ.", status: "accepted", by: "ceo" });
     const job: any = await svc.createExplainer({ topic: "Vì sao trời xanh", engine: "styled", style: "blueprint", notes: "dành cho học sinh cấp 2" });
     await until(() => job.stage === "script_review");
     expect(job.script.scenes[1].beat).toBe("turn");
@@ -989,6 +1050,8 @@ export function closeServer() {}
     expect(built.check).toContain("window.TEXTS");
     // The builder is told what the owner set and what the thing looks like.
     const brief = prompts.find((p) => p.startsWith("STYLED FILM:"))!;
+    expect(brief).toContain("Khi dựng, chừa khoảng hở quanh chữ.");
+    expect(job.styled.lessons.build.map((l: any) => l.text)).toEqual(["Khi dựng, chừa khoảng hở quanh chữ."]);
     for (const text of ["dành cho học sinh cấp 2", "Lăng kính thuỷ tinh hình tam giác.", "trầm, piano", path.join(dataDir, "fonts"), '"beat":"turn"']) expect(brief).toContain(text);
 
     // Gemini saw nothing wrong; code read the page's text boxes and found the number under the buttons: one fix, then a clean look.
@@ -1004,12 +1067,17 @@ export function closeServer() {}
     await expect(svc.decideFinal(job.id, "revise_film", " ")).rejects.toThrow(/Ghi rõ/);
     const scriptPrompts = prompts.filter((p) => p.startsWith("VIDEO SCRIPT:")).length;
     const first = job.output;
+    // A lesson approved now is not part of this film: it neither rebuilds it nor reaches the fix.
+    await svc.lessons.add({ stage: "build", text: "Khi vẽ mũi tên, tránh đi qua chữ.", status: "accepted", by: "ceo" });
     await svc.decideFinal(job.id, "revise_film", "số 40% to hơn\nnhạc nhỏ lại");
     await until(() => job.stage === "final_review" && job.output !== first);
     expect(builds).toBe(1);
     expect(prompts.filter((p) => p.startsWith("VIDEO SCRIPT:")).length).toBe(scriptPrompts);
     expect(fixes.length).toBe(2);
     expect(fixes[1]).toContain("The channel owner has watched it");
+    expect(fixes[1]).toContain("Khi dựng, chừa khoảng hở quanh chữ.");
+    expect(fixes[1]).not.toContain("Khi vẽ mũi tên, tránh đi qua chữ.");
+    expect(job.styled.lessons.build).toHaveLength(1);
     expect(fixes[1]).toContain("1. số 40% to hơn\n2. nhạc nhỏ lại");
     expect(job.feedback).toEqual([]);
     expect(job.styled.ceoFix).toBeUndefined();

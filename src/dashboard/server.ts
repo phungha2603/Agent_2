@@ -630,6 +630,21 @@ app.get("/api/video/cleanup", route(async (_req, res) => {
   res.json({ totalBytes: plan.totalBytes, items: plan.items.map((x) => ({ bytes: x.bytes, reason: x.reason, what: path.basename(x.path), title: x.jobId ? jobs.get(x.jobId) ?? x.jobId : "Thư mục không còn video" })) });
 }));
 app.post("/api/video/cleanup", route(async (_req, res) => ok(res, { freed: await video.cleanup() })));
+const lessonsSent = () => ({ script: video.lessons.forPrompt("script").map((l) => l.id), build: video.lessons.forPrompt("build").map((l) => l.id) });
+app.get("/api/video/lessons", route(async (_req, res) => res.json({ lessons: video.lessons.list(), sent: lessonsSent() })));
+app.post("/api/video/lessons", route(async (req, res) => {
+  await video.lessons.add({ stage: req.body?.stage, text: String(req.body?.text ?? ""), status: "accepted", by: "ceo" });
+  video.emit("change");
+  ok(res);
+}));
+app.post("/api/video/lessons/:id/:decision", route(async (req, res) => {
+  const decision = req.params.decision;
+  if (decision !== "accept" && decision !== "dismiss" && decision !== "remove") throw new UserError("Quyết định không hợp lệ.");
+  await video.lessons.decide(req.params.id, decision, { text: typeof req.body?.text === "string" ? req.body.text : undefined, stage: req.body?.stage });
+  video.emit("change");
+  ok(res);
+}));
+app.post("/api/video/jobs/:id/lessons", route(async (req, res) => ok(res, await video.proposeLessons(req.params.id, { force: true }))));
 /** What the "Bản có highlight" block needs besides the cut itself. */
 const cutInfo = (id: string) => {
   const cut = highlights.cut(id);

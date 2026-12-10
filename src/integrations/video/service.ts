@@ -43,7 +43,8 @@ import { cutFlags, FIX_KINDS, fixedScenes, parseProposal, parseReview, proposePr
 import { renderHyperframesScene } from "./hyperframes.js";
 import { loadPromptLibrary, type PromptLibrary } from "./promptLibrary.js";
 import { produceStyled, type StyledHost } from "./styledRun.js";
-import { CLOSE_PAUSE_SEC, STYLE_CHANGE, isStyleChange, countingClaude, listStyles, styleDebate, type FilmStyle, type StyledState } from "./styledFilm.js";
+import { VideoLessons, lessonProposalPrompt, parseLessonProposal } from "./lessons.js";
+import { CLOSE_PAUSE_SEC, STYLE_CHANGE, declinedNotes, isStyleChange, countingClaude, listStyles, styleDebate, type FilmStyle, type StyledState } from "./styledFilm.js";
 import { fileURLToPath } from "node:url";
 import { langOf, type Language } from "./types.js";
 import { spokenScores } from "./spokenText.js";
@@ -286,6 +287,9 @@ export const exists = (p: string) => access(p).then(() => true, () => false);
 export class VideoService extends EventEmitter {
   readonly dataDir: string;
   private readonly store: VideoStore;
+  /** Lessons drawn from the problems of earlier films (docs/plan-video-lessons.md); only the accepted ones reach a prompt. */
+  readonly lessons: VideoLessons;
+  private proposing = new Set<string>();
   private jobs: JobWithSource[] = [];
   private series: Series[] = [];
   private queue: string[] = [];
@@ -302,6 +306,7 @@ export class VideoService extends EventEmitter {
     super();
     this.dataDir = deps.dataDir ?? path.resolve(process.cwd(), "data", "video");
     this.store = new VideoStore(this.dataDir);
+    this.lessons = new VideoLessons(path.join(this.dataDir, "lessons.json"));
   }
 
   private trackBg(key: string): { ac: AbortController; done: () => void } {
@@ -331,6 +336,7 @@ export class VideoService extends EventEmitter {
     this.jobs = await this.store.readJson("jobs.json", []);
     this.series = await this.store.readJson("series.json", []);
     this.voiceFx = await this.store.readJson("voice-settings.json", {});
+    await this.lessons.init();
     if (this.deps.promptLibraryDir) this.library = await loadPromptLibrary(this.deps.promptLibraryDir, this.dataDir).catch(() => undefined);
     await mkdir(this.musicDir(), { recursive: true }).catch(() => {});
     this.musicCache = await this.musicTracks();
@@ -762,6 +768,7 @@ export class VideoService extends EventEmitter {
   snapshot() {
     const cap = videoCapabilities(this.deps);
     return {
+      lessons: this.lessons.counts(),
       config: {
         writer: this.deps.claude && this.deps.gemini ? "real" : "mock",
         tts: this.deps.tts.kind,
@@ -1303,6 +1310,7 @@ export class VideoService extends EventEmitter {
       this.cancelBg(`aifix:${job.id}`);
       this.setStage(job, "approved", wasReviewed ? "Bạn đánh dấu video này là đã duyệt." : "Bạn đã duyệt bản cuối (chưa đăng).");
       await this.save();
+      if (job.engine === "styled" && this.deps.claude) void this.proposeLessons(job.id).catch(() => {});
     } else if (action === "revise_film") {
       if (job.engine !== "styled" || !job.styled?.builtKey) throw new UserError("Chỉ sửa được bản dựng của phim phong cách đã dựng xong.");
       const note = (feedback ?? "").trim();
@@ -1773,6 +1781,8 @@ export class VideoService extends EventEmitter {
       // The script of a styled film is written for its style: that is settled first.
       if (job.engine === "styled") await this.chooseStyle(job, signal);
       if (signal.aborted) return;
+      // Each rewrite of the script takes the lessons approved by now; they are kept on the film for the record.
+      if (job.engine === "styled" && job.styled) job.styled.lessons = { ...job.styled.lessons, script: this.lessons.forPrompt("script") };
       // Notes on the cut name scenes of the old script.
       if (job.collab) job.collab.editNotes = undefined;
       // A rewrite the owner asked for starts from Claude's last notes, so the new round does not undo them.
@@ -2753,6 +2763,7 @@ export class VideoService extends EventEmitter {
     if (errors.length) throw new Error(errors.join(" · "));
     delete (job as any).pendingPublish;
     this.setStage(job, "published", "Đã đăng.");
+    if (job.engine === "styled" && this.deps.claude) void this.proposeLessons(job.id).catch(() => {});
     this.emit("finished", job);
     await this.deps.endGeminiSession?.(geminiSessionOf(job.id)).catch(() => undefined);
   }
@@ -2786,6 +2797,68 @@ export class VideoService extends EventEmitter {
    * added to `job.styled.usage` under the step they were made in (the stage,
    * or `step` for the build and its fixes); every other video gets the plain agent.
    */
+  /**
+   * Draws lessons for the next films from what went wrong in this one, as proposals the owner decides on.
+   * The notes Claude declined are left out: it must not learn from what it has just argued against.
+   */
+  async proposeLessons(id: string, opts: { force?: boolean } = {}): Promise<{ added: number; merged: number; declined: number }> {
+    const job = this.needJob(id);
+    if (job.engine !== "styled" || !job.styled) throw new UserError("Chỉ rút được bài học từ phim phong cách.");
+    const none = { added: 0, merged: 0, declined: 0 };
+    if (!opts.force && job.styled.lessonsAt) return none;
+    if (this.proposing.has(id)) throw new UserError("Đang rút bài học cho video này.");
+    this.proposing.add(id);
+    try {
+      const title = job.script?.title || job.topic;
+      let declined = 0;
+      const rounds = (job.styled.review?.rounds ?? []).map((r) => {
+        const no = new Set(declinedNotes(r.answer));
+        declined += no.size;
+        return { issues: r.issues.filter((_, k) => !no.has(k + 1)), answer: r.answer.split("\n").filter((l) => !/^\s*\d+\.\s*Không sửa/.test(l)).join("\n") };
+      });
+      let ownerNotes = [...job.feedback.filter((f) => !isStyleChange(f)), ...(job.styled.filmNotes ?? []), ...(job.styled.ceoFix ? [job.styled.ceoFix] : [])].map((n) => n.slice(0, 600));
+      let total = 0;
+      ownerNotes = ownerNotes.filter((n) => (total += n.length) <= 3000);
+      const left = rounds.reduce((n, r) => n + r.issues.length, 0);
+      if (!left && !ownerNotes.length) {
+        this.log(job, `Không có lỗi nào để rút bài học${declined ? ` (${declined} ghi chú Claude bác, xem ở khung Gemini xem phim)` : ""}.`);
+        job.styled.lessonsAt = now();
+        await this.save();
+        return { ...none, declined };
+      }
+      const existing = this.lessons.list();
+      const ids = new Set(existing.map((l) => l.id));
+      const prompt = lessonProposalPrompt({ title, styleName: job.styled.name, rounds, ownerNotes, scriptIssues: job.scriptIssues?.map((x) => x.text) ?? [], scriptNotApproved: job.collab?.claudeApproved === false, existing });
+      let found;
+      try {
+        found = await this.askJson(this.claudeFor(job, "lesson"), prompt, `${title} · bài học`, (t) => parseLessonProposal(t, ids));
+      } catch (err) {
+        const m = (err as Error).message;
+        this.log(job, m.includes("Kịch bản không hợp lệ sau 2 lần") ? "⚠ Không rút được bài học: Claude trả lời sai mẫu JSON sau 2 lần." : `⚠ Không rút được bài học: ${m}`);
+        throw err;
+      }
+      if (!this.jobs.includes(job)) return { ...none, declined };
+      let added = 0;
+      let merged = 0;
+      for (const p of found) {
+        if (p.same_as) {
+          await this.lessons.merge(p.same_as, { jobId: job.id, title });
+          merged++;
+        } else {
+          await this.lessons.add({ stage: p.stage, text: p.text, evidence: p.evidence, status: "pending", by: "ai", sources: [{ jobId: job.id, title }] });
+          added++;
+        }
+      }
+      job.styled.lessonsAt = now();
+      await this.save();
+      this.log(job, `Rút bài học: ${added} bài mới chờ duyệt, ${merged} bài trùng bài đã có (cộng thêm video này)${declined ? `; ${declined} ghi chú Claude bác không dùng để rút bài học, xem ở khung Gemini xem phim` : ""}.`);
+      this.emit("change");
+      return { added, merged, declined };
+    } finally {
+      this.proposing.delete(id);
+    }
+  }
+
   claudeFor(job: JobWithSource, step?: string): Agent {
     const claude = this.deps.claude!;
     if (job.engine !== "styled") return claude;

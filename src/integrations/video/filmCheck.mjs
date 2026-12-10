@@ -7,8 +7,9 @@
 //   outside   lies outside the safe zone (the subtitle box included);
 //   subtitle  lies under the subtitle box;
 //   overlap   lies over another text.
-// Text marked pass: true (not meant to be read in full) is left alone, the subtitle box excepted, and so
-// is text with less than a quarter of its box in the frame (a page whose camera moves keeps reporting
+// Text marked pass: true (not meant to be read in full) is left alone, the subtitle box excepted, unless it
+// also carries credit: true (a credit line: not timed by readcheck, but held to the safe zone and kept clear
+// of other text and of the subtitles), and so is text with less than a quarter of its box in the frame (a page whose camera moves keeps reporting
 // what it has passed).
 // --safe: pixels kept free at each edge, and optionally a wider right margin below a share of the
 // height (the column of buttons on a vertical video). Default: 5 % of the frame on every side.
@@ -51,7 +52,7 @@ const res = await page.evaluate(({ STEP }) => {
     window.render(t);
     frames.push({
       t: Math.round(t * 1000) / 1000,
-      boxes: (window.TEXTS(t) || []).map((b) => ({ id: String(b.id), text: String(b.text ?? ""), x0: Number(b.x0), y0: Number(b.y0), x1: Number(b.x1), y1: Number(b.y1), pass: Boolean(b.pass) })),
+      boxes: (window.TEXTS(t) || []).map((b) => ({ id: String(b.id), text: String(b.text ?? ""), x0: Number(b.x0), y0: Number(b.y0), x1: Number(b.x1), y1: Number(b.y1), pass: Boolean(b.pass), credit: Boolean(b.credit) })),
     });
   }
   return { frames };
@@ -86,7 +87,7 @@ for (const f of res.frames) {
   const shown = (b) => Math.max(0, Math.min(b.x1, W) - Math.max(b.x0, 0)) * Math.max(0, Math.min(b.y1, H) - Math.max(b.y0, 0)) >= 0.25 * (b.x1 - b.x0) * (b.y1 - b.y0);
   const boxes = f.boxes.filter((b) => [b.x0, b.y0, b.x1, b.y1].every(Number.isFinite) && b.x1 > b.x0 && b.y1 > b.y0 && shown(b));
   const sub = boxes.find((b) => b.id === SUBTITLE);
-  const read = boxes.filter((b) => b.id !== SUBTITLE && !b.pass);
+  const read = boxes.filter((b) => b.id !== SUBTITLE && (!b.pass || b.credit));
   if (sub) subtitleSeen = true;
   texts = Math.max(texts, read.length);
   for (const b of sub ? [...read, sub] : read) {
