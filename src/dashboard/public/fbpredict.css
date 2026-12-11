@@ -12,6 +12,7 @@
 .fb-stat b { font-family: var(--mono); font-weight: 500; color: var(--text); font-variant-numeric: tabular-nums; }
 .fb-stepper { display: flex; flex-wrap: wrap; gap: 4px 14px; list-style: none; margin: 0; padding: 0; font-size: 13px; color: var(--text-dim); }
 .fb-stepper li { display: inline-flex; align-items: center; gap: 4px; }
+.fb-stepper li.is-done { color: var(--text-soft); }
 .fb-stepper li.is-active { color: var(--accent-ink); font-weight: 600; }
 .fb-stepper .ico { width: 12px; height: 12px; }
 .fb-note { display: flex; align-items: flex-start; gap: 8px; margin: 0 0 6px; font-size: 13px; line-height: 1.55; color: var(--text-soft); max-width: 110ch; }
@@ -26,9 +27,17 @@
 /* match cards */
 .fb-list { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 8px; }
 .fb-empty { font-size: 13px; color: var(--text-dim); padding: 16px; }
-.fb-match { background: var(--card-bg); border: 1px solid var(--card-border); border-radius: 8px; padding: 12px 16px; }
-.fb-match-head { display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px 12px; margin-bottom: 8px; font-size: 13px; }
-.fb-title { margin: 0; font-size: 15px; font-weight: 600; line-height: 1.4; }
+.fb-match { background: var(--card-bg); border: 1px solid var(--card-border); border-radius: 8px; scroll-margin-top: 96px; }
+.fb-match-h { margin: 0; font: inherit; }
+.fb-match-head { display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px 12px; width: 100%; text-align: left; font: inherit; font-size: 13px; color: var(--text); background: transparent; border: 0; border-radius: 8px; padding: 10px 16px; cursor: pointer; }
+.fb-match-head > .ico { flex: none; margin-left: auto; align-self: center; color: var(--text-dim); }
+.fb-match-head:hover > .ico { color: var(--text); }
+.fb-match-head:hover .fb-title { text-decoration: underline; text-underline-offset: 3px; }
+.fb-time { min-width: 52px; font-family: var(--mono); font-size: 15px; font-weight: 600; }
+.fb-title { font-size: 15px; font-weight: 600; line-height: 1.4; }
+.fb-match-body { padding: 0 16px 12px; }
+.fb-tag.fb-sum-bet { color: var(--green); }
+.fb-tag.fb-sum-consider { color: var(--yellow-soft); }
 .fb-scroll { overflow-x: auto; }
 .fb-grid { width: 100%; border-collapse: collapse; font-size: 13px; table-layout: fixed; min-width: 560px; }
 .fb-grid th { text-align: left; font-weight: 500; font-size: 12px; color: var(--text-dim); padding: 4px 8px; }
@@ -51,12 +60,13 @@
 .fb-tag.fb-has-quote { color: var(--accent-ink); }
 
 /* the advice on a price, and where the team news moves a cell */
-.fb-advice { display: flex; flex-wrap: wrap; align-items: baseline; gap: 2px 8px; font-size: 13px; border-left: 3px solid var(--card-border); padding: 2px 0 2px 8px; }
+.fb-advice { display: flex; flex-wrap: wrap; align-items: baseline; gap: 2px 8px; font-size: 13px; border: 1px solid var(--card-border); border-radius: 6px; padding: 4px 8px; }
+.fb-advice > b::before { content: ""; display: inline-block; width: 6px; height: 6px; border-radius: 50%; margin-right: 6px; vertical-align: 1px; background: var(--text-muted); }
 .fb-advice b { font-weight: 600; }
 .fb-advice-why { flex-basis: 100%; font-size: 12px; color: var(--text-dim); }
-.fb-advice-bet { border-left-color: var(--green); }
+.fb-advice-bet > b::before { background: var(--green); }
 .fb-advice-bet b { color: var(--green); }
-.fb-advice-consider { border-left-color: var(--yellow-soft); }
+.fb-advice-consider > b::before { background: var(--yellow-soft); }
 .fb-advice-consider b { color: var(--yellow-soft); }
 .fb-advice-skip b { color: var(--text-dim); }
 .fb-shift { font-size: 12px; color: var(--text-soft); }
@@ -90,8 +100,49 @@
 @media (max-width: 720px) {
   .topbar-sub { display: none; }
   .fb-status .fb-actions-bar { margin-left: 0; }
-  .fb-grid th.fb-grid-label { width: 96px; }
+  .fb-grid { min-width: 0; }
+  .fb-grid thead { display: none; }
+  .fb-grid, .fb-grid tbody, .fb-grid tr, .fb-grid th, .fb-grid td { display: block; width: auto; }
+  .fb-grid th[scope="row"] { padding: 10px 8px 2px; font-size: 13px; color: var(--text); }
+  td.fb-cell::before { content: attr(data-period); display: block; font-size: 12px; color: var(--text-dim); padding: 0 4px 2px; }
   .fb-form input { font-size: 16px; min-height: 40px; }
   .fb-status .btn, .fb-form .btn { min-height: 40px; }
   .fb-chip { padding: 6px 12px; }
+  .fb-match-head, .fb-next-match { min-height: 44px; }
+  .fb-next-matches { flex-basis: 100%; }
+  .fb-next-match { flex: 1 1 100%; }
 }
+
+.fb-quote-line { display: block; font-size: 12px; color: var(--text-soft); }
+.fb-more { display: flex; align-items: center; gap: 12px; padding-top: 8px; font-size: 13px; }
+
+/* tabs, grouped days, chips */
+.fb-tabs { display: flex; flex-wrap: wrap; }
+.fb-tabs .tab { font-family: inherit; color: var(--text-dim); cursor: pointer; }
+.fb-tabs .tab[aria-selected="true"] { color: var(--text); font-weight: 600; }
+.fb-tabs .tab[aria-selected="true"]::after { transform: scaleX(1); }
+.fb-pane { display: flex; flex-direction: column; gap: 12px; }
+.fb-pane[hidden] { display: none; }
+.fb-days { display: flex; flex-direction: column; gap: 16px; }
+.fb-day-head { margin: 0; font-size: 15px; font-weight: 600; color: var(--text); }
+.fb-slot { margin: 10px 0 6px; font-size: 13px; font-weight: 500; color: var(--text-dim); }
+.fb-started-btn { display: inline-flex; align-items: center; gap: 6px; font: inherit; color: var(--text-soft); background: none; border: 0; padding: 0; cursor: pointer; }
+.fb-started .fb-list { margin-top: 8px; }
+
+/* the next kick-off, above the list */
+.fb-next { display: flex; flex-direction: column; gap: 8px; background: var(--card-bg); border: 1px solid var(--card-border); border-radius: 8px; padding: 12px 16px; font-size: 13px; color: var(--text-soft); }
+.fb-next:empty { display: none; }
+.fb-next-row { display: flex; flex-wrap: wrap; align-items: baseline; gap: 6px 12px; }
+.fb-next-label { min-width: 64px; font-size: 12px; color: var(--text-dim); }
+.fb-next-time { font-family: var(--mono); font-size: 15px; font-weight: 500; color: var(--text); }
+.fb-next-row.is-first .fb-next-time { font-size: 20px; font-weight: 600; }
+.fb-next-when b { font-weight: 600; color: var(--text); }
+.fb-next-matches { display: flex; flex-wrap: wrap; gap: 6px; }
+.fb-next-match { display: inline-flex; align-items: baseline; gap: 8px; font: inherit; font-size: 13px; text-align: left; color: var(--text); background: var(--panel); border: 1px solid transparent; border-radius: 6px; padding: 4px 10px; cursor: pointer; }
+.fb-next-match:hover { border-color: var(--border-hover); }
+.fb-next-match .fb-dim { font-size: 12px; }
+.fb-count { align-self: center; font-size: 13px; margin-left: auto; }
+.fb-reset { align-self: center; }
+.fb-chip[aria-pressed="true"] { color: var(--accent-ink); border-color: var(--accent-ink); }
+.fb-cell.is-faded { opacity: 0.5; }
+.fb-note-line { margin: 0; font-size: 13px; line-height: 1.55; color: var(--text-soft); }

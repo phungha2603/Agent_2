@@ -330,7 +330,7 @@ trends?.on("finished", (run: TrendRun, fresh: TrendTopic[]) => {
   notifier?.(`Xu hướng · ${fresh.length} chủ đề mới`, fresh[0].title);
   phone?.(`Xu hướng · ${fresh.length} chủ đề mới`, lines.join("\n"), "/trends");
 });
-fbPredict?.on("change", debounced(300, () => broadcast("fbpredict", fbPredict.snapshot()), "fbpredict"));
+fbPredict?.on("change", debounced(300, () => broadcast("fbpredict", fbPredict.statusSnapshot()), "fbpredict"));
 fbPredict?.on("finished", (run: FbRun) => {
   if (!run.ok && !run.userStopped) notifier?.("FbPredict · Lỗi", run.error ?? "");
 });

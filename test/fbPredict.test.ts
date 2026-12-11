@@ -1,7 +1,7 @@
 import { chmodSync, cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { FbPredictService, sanitizeBacktest, sanitizeLedger, sanitizePredictions, type FbRun } from "../src/integrations/fbPredict.js";
 
 const side = (name: string, over: Record<string, unknown> = {}) => ({ side: name, win: 0.5, halfWin: 0, push: 0, halfLoss: 0, loss: 0.5, fair: 2, ...over });
@@ -59,7 +59,7 @@ echo "$3 \${API_FOOTBALL_KEY:-none}" >> env.log
 case "$3" in
   api-pull)
     if [ "${opts.apiExit ?? 0}" != "0" ]; then echo '{"ok": false, "command": "api-pull", "error": {"code": "${opts.apiExit === 2 ? "usage" : "data"}", "message": "${opts.apiExit === 2 ? "lệnh lạ: api-pull" : "API-Football không trả lời"}"}}'; exit ${opts.apiExit ?? 0}; fi
-    echo '{"ok": true, "command": "api-pull", "requests": 81, "budgetExhausted": false, "fixtureFiles": 3, "odds": 54, "injuries": 2, "lineups": 0, "players": 386, "stats": 27, "labels": 27, "unmapped": [], "failed": [{"request": "odds__fixture-1", "error": "HTTP 500"}], "quotes": {"added": 12, "unchanged": 0, "rejected": []}}' ;;
+    echo '{"ok": true, "command": "api-pull", "requests": 81, "budgetExhausted": false, "fixtureFiles": 3, "odds": 54, "injuries": 2, "lineups": 0, "players": 386, "stats": 27, "labels": 27, "unmapped": ["E0:999:New Team FC"], "failed": [{"request": "odds__fixture-1", "error": "HTTP 500"}], "quotes": {"added": 12, "unchanged": 0, "rejected": []}}' ;;
   check) echo '{"ok": true, "command": "check", "problems": [], "seasonFiles": 30}' ;;
   update) echo '{"ok": true, "command": "update", "downloaded": [], "kept": 27, "failed": ${opts.failed ? '[{"file": "D1_2627.csv", "error": "HTTP 503"}]' : "[]"}}' ;;
   settle) echo '{"ok": true, "command": "settle", "settled": 0, "open": 0, "noResult": 0}' ;;
@@ -201,7 +201,7 @@ describe("FbPredict: running the tool", () => {
       await svc.init();
       expect(svc.snapshot().api).toBe(true);
       const run = await runOnce(svc);
-      expect(run).toMatchObject({ ok: true, api: { requests: 81, quotes: 12, labels: 27, failed: 1 } });
+      expect(run).toMatchObject({ ok: true, api: { requests: 81, quotes: 12, labels: 27, failed: 1, lineups: 0, injuries: 2, budgetExhausted: false, unmapped: ["E0:999:New Team FC"] } });
       expect(tool.calls().filter((c) => c !== "check")).toEqual(["update", "api-pull", "settle", "predict", "backtest"]);
       expect(tool.envSeen().filter((l) => !l.startsWith("check"))).toEqual(["update none", "api-pull test-key", "settle none", "predict none", "backtest none"]);
       svc.close();
@@ -257,7 +257,7 @@ describe("FbPredict: running the tool", () => {
     now = Date.parse("2026-12-05T14:36:00Z");
     let done = new Promise<FbRun>((resolve) => svc.once("finished", resolve));
     svc.tick();
-    expect(await done).toMatchObject({ kind: "lineup", trigger: "timer", ok: true });
+    expect(await done).toMatchObject({ kind: "lineup", trigger: "timer", ok: true, kickoffs: ["2026-12-05T15:00:00Z"] });
     expect(tool.calls().filter((c) => c !== "check")).toEqual(["api-pull", "predict"]);
     svc.tick();
     expect(svc.snapshot()).toMatchObject({ current: null, nextLineupAt: "2026-12-05T14:50:00.000Z" });
@@ -361,6 +361,132 @@ describe("FbPredict: quotes the owner types in", () => {
     await expect(svc.addQuote({ ...base, book: "a b" })).rejects.toThrow("Tên nhà cái");
     expect(tool.calls()).not.toContain("odds-add");
     await expect(svc.addQuote(base)).rejects.toThrow("Công cụ từ chối kèo: mốc phải là bội số");
+    svc.close();
+  });
+});
+
+describe("FbPredict: restarts, timer and data cleanup", () => {
+  const withData = (tool: ReturnType<typeof fakeTool>, extra: Record<string, unknown> = {}) => {
+    mkdirSync(path.join(tool.dir, "data"), { recursive: true });
+    cpSync(path.join(tool.dir, "predictions.fixture.json"), path.join(tool.dir, "data", "predictions.json"));
+    cpSync(path.join(tool.dir, "backtest.fixture.json"), path.join(tool.dir, "data", "backtest.json"));
+    for (const [name, doc] of Object.entries(extra)) writeFileSync(path.join(tool.dir, "data", `${name}.json`), JSON.stringify(doc));
+  };
+  const lineupRun = { id: "run-1", kind: "lineup", trigger: "timer", startedAt: "2026-12-05T14:36:00.000Z", endedAt: "2026-12-05T14:37:00.000Z", ok: true, kickoffs: ["2026-12-05T15:00:00Z"] };
+
+  it("reads FBPREDICT_LINEUP_LEAD: empty means 25, none and off turn it off, a bad number is refused", async () => {
+    vi.stubEnv("FBPREDICT_DIR", "/tmp/x");
+    vi.stubEnv("FBPREDICT_SLOTS", "");
+    try {
+      const { buildFbPredictDeps } = await import("../src/config.js");
+      for (const [value, want] of [["", 25], ["none", undefined], ["off", undefined], ["0", undefined], ["40", 40]] as const) {
+        vi.stubEnv("FBPREDICT_LINEUP_LEAD", value);
+        expect(buildFbPredictDeps()!.lineupLeadMin).toBe(want);
+      }
+      vi.stubEnv("FBPREDICT_LINEUP_LEAD", "5");
+      expect(() => buildFbPredictDeps()).toThrow("FBPREDICT_LINEUP_LEAD");
+    } finally {
+      vi.unstubAllEnvs();
+    }
+  });
+
+  it("starts the timer for the line-up runs alone, with no daily slot", async () => {
+    const tool = fakeTool({ api: true });
+    withData(tool);
+    const svc = service(tool.dir, { slots: [], apiPull: true, lineupLeadMin: 25, now: () => Date.parse("2026-12-05T14:36:00Z") });
+    vi.useFakeTimers({ toFake: ["setInterval", "clearInterval"] });
+    try {
+      await svc.init();
+      vi.advanceTimersByTime(60_000);
+      expect(svc.snapshot().current?.kind).toBe("lineup");
+    } finally {
+      vi.useRealTimers();
+    }
+    await svc.idle();
+    svc.close();
+  });
+
+  it("after a restart does not repeat the first try, and keeps the retry", async () => {
+    const tool = fakeTool({ api: true });
+    withData(tool);
+    const dataDir = mkdtempSync(path.join(tmpdir(), "fb-state-"));
+    writeFileSync(path.join(dataDir, "runs.json"), JSON.stringify([lineupRun]));
+    const svc = service(tool.dir, { dataDir, apiPull: true, lineupLeadMin: 25, now: () => Date.parse("2026-12-05T14:40:00Z") });
+    await svc.init();
+    expect(svc.snapshot().nextLineupAt).toBe("2026-12-05T14:50:00.000Z");
+    svc.close();
+  });
+
+  it("survives a runs.json that is not a list of runs", async () => {
+    const tool = fakeTool();
+    const dataDir = mkdtempSync(path.join(tmpdir(), "fb-state-"));
+    writeFileSync(path.join(dataDir, "runs.json"), JSON.stringify({ x: 1 }));
+    const a = service(tool.dir, { dataDir });
+    await a.init();
+    expect(a.snapshot().runs).toEqual([]);
+    a.close();
+    writeFileSync(path.join(dataDir, "runs.json"), JSON.stringify([1, null, { ...lineupRun, kickoffs: undefined }]));
+    const b = service(tool.dir, { dataDir });
+    await b.init();
+    expect(b.snapshot().runs).toHaveLength(1);
+    b.close();
+  });
+
+  it("takes a voided quote off the cell it was priced in, and refuses to void it twice", async () => {
+    const tool = fakeTool();
+    const block = { line: -0.5, prices: { home: 1.9, away: 1.95 }, margin: 0.03, sides: [side("home"), side("away")], pick: null };
+    const quote = { id: "q-x", book: "1xbet", takenAt: "2026-12-04T07:00:00Z", ...block };
+    const pred = { ...PREDICTIONS, matches: [match("e0-20261205-aston-villa-crystal-palace", { markets: { ...match("x").markets, ah: { ht: cellOf("home", "away"), ft: cellOf("home", "away", { quotes: [quote] }) } } })] };
+    const ledgerQuote = { id: "q-x", matchId: "e0-20261205-aston-villa-crystal-palace", league: "E0", date: "2026-12-05", home: "A", away: "B", market: "ah", period: "ft", line: -0.5, prices: { home: 1.9, away: 1.95 }, book: "1xbet", takenAt: "2026-12-04T07:00:00Z", margin: 0.03, evaluation: null, settlement: null, status: "open" };
+    withData(tool, { predictions: pred, ledger: { schemaVersion: 1, quotes: [ledgerQuote], summary: [] } });
+    const svc = service(tool.dir);
+    await svc.init();
+    const ids = () => svc.snapshot().predictions!.matches[0].markets.ah.ft.quotes!.map((q) => q.id);
+    expect(ids()).toEqual(["q-x"]);
+    await svc.voidQuote("q-x");
+    expect(ids()).toEqual([]);
+    await expect(svc.voidQuote("q-x")).rejects.toThrow("đã huỷ");
+    svc.close();
+  });
+
+  it("keeps the newest 2000 quotes, drops other leagues, and reads the test-season log-loss", () => {
+    const row = (i: number, over: Record<string, unknown> = {}) => ({ id: `q-${i}`, matchId: "m", league: "E0", date: "2026-12-02", home: "A", away: "B", market: "ah", period: "ft", line: -0.5, prices: { home: 1.9, away: 1.95 }, book: "1xbet", takenAt: new Date(Date.UTC(2026, 11, 1) + i * 60_000).toISOString().replace(".000", ""), status: "open", ...over });
+    const quotes = Array.from({ length: 2001 }, (_, i) => row(i));
+    const l = sanitizeLedger({ schemaVersion: 1, quotes: [...quotes, row(9000, { league: "SP1" })], summary: [] });
+    expect(l.quotes).toHaveLength(2000);
+    expect(l.quotes[0].id).toBe("q-2000");
+    expect(l.quotes.some((q) => q.league === "SP1")).toBe(false);
+    const b = sanitizeBacktest({ ...BACKTEST, cells: [{ ...BACKTEST.cells[0], pmfLogLossTest: { n: 100, model: 1.9, baseline0: 2, baseline1: 1.95 } }, BACKTEST.cells[1]] })!;
+    expect(b.cells[0].pmfLogLossTest).toEqual({ n: 100, model: 1.9, baseline0: 2, baseline1: 1.95 });
+    expect(b.cells[1].pmfLogLossTest).toBeNull();
+  });
+
+  it("runs one check at a time", async () => {
+    const tool = fakeTool();
+    const svc = service(tool.dir);
+    await svc.init();
+    await svc.check();
+    const n = tool.calls().filter((c) => c === "check").length;
+    await Promise.all([svc.check(), svc.check()]);
+    expect(tool.calls().filter((c) => c === "check").length).toBe(n + 1);
+    svc.close();
+  });
+
+  it("sends the page a small status, and a new rev only when the data files were read again", async () => {
+    const tool = fakeTool();
+    const svc = service(tool.dir);
+    await svc.init();
+    expect(svc.statusSnapshot()).not.toHaveProperty("predictions");
+    const start = svc.statusSnapshot().rev;
+    const seen: number[] = [];
+    svc.on("change", () => seen.push(svc.statusSnapshot().rev));
+    await runOnce(svc);
+    expect(seen.length).toBeGreaterThan(3);
+    expect(seen.slice(0, -1).every((r) => r === start)).toBe(true);
+    expect(seen[seen.length - 1]).toBe(start + 1);
+    expect(JSON.stringify(svc.statusSnapshot()).length).toBeLessThan(20_000);
+    await svc.addQuote({ matchId: "e0-20261205-aston-villa-crystal-palace", market: "ah", period: "ht", line: -0.25, prices: { home: 1.93, away: 1.91 } });
+    expect(svc.statusSnapshot().rev).toBe(start + 2);
     svc.close();
   });
 });

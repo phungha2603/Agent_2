@@ -101,6 +101,8 @@ export interface FbBacktestCell {
   evidence: FbCell["evidence"];
   n: number;
   pmfLogLoss: { model: number; baseline0: number; baseline1: number } | null;
+  /** The same measure on the test seasons alone. */
+  pmfLogLossTest: { n: number; model: number; baseline0: number; baseline1: number } | null;
   vsMarket: { n: number; model: number; market: number; margin: number; noSkill: number } | null;
   economics: { minEdge: number; bets: number; roi: number | null; roiLow: number | null; roiHigh: number | null } | null;
   ece: number | null;
@@ -160,11 +162,13 @@ export interface FbRun {
   /** Files the source did not give this time; the run went on with the files it already had. */
   failedFiles?: string[];
   /** What the API-Football step did; `error` when it failed (the run then went on without it). */
-  api?: { requests: number; quotes: number; labels: number; failed: number; error?: string };
+  api?: { requests: number; quotes: number; labels: number; failed: number; error?: string; lineups?: number; injuries?: number; budgetExhausted?: boolean; unmapped?: string[] };
+  /** The kickoffs a `lineup` run serves; a restart rebuilds the retry bookkeeping from them. */
+  kickoffs?: string[];
 }
 
-export interface FbPredictSnapshot {
-  dir: string;
+export interface FbPredictStatus {
+  rev: number;
   /** False until the tool has its command line (`maxwell/__main__.py`): nothing can run yet. */
   ready: boolean;
   /** True when what is shown is the sample files of the tool's contract, not a real run. */
@@ -178,6 +182,10 @@ export interface FbPredictSnapshot {
   check: { ok: boolean; problems: string[]; checkedAt: string } | null;
   current: FbRun | null;
   runs: FbRun[];
+}
+
+export interface FbPredictSnapshot extends FbPredictStatus {
+  dir: string;
   predictions: { generatedAt: string; today: string; dataThrough: Record<string, string | null>; minEdge: number; matches: FbMatch[] } | null;
   backtest: { generatedAt: string; evalSeasons: string[]; testSeasons: string[]; ablation: boolean; cells: FbBacktestCell[] } | null;
   ledger: { quotes: FbQuote[]; summary: FbLedgerRow[] };
@@ -384,6 +392,8 @@ export function sanitizeBacktest(raw: unknown): FbPredictSnapshot["backtest"] {
     const league = text(c.league, 4);
     if (!(FB_LEAGUES as readonly string[]).includes(league) || !isMarket(c.market) || !isPeriod(c.period)) continue;
     const ll = obj(c.pmfLogLoss);
+    const lt = obj(c.pmfLogLossTest);
+    const four = lt ? [num(lt.n), num(lt.model), num(lt.baseline0), num(lt.baseline1)] : [];
     const vm = obj(c.vsMarket);
     const ec = obj(c.economics);
     const three = ll ? [num(ll.model), num(ll.baseline0), num(ll.baseline1)] : [];
@@ -395,6 +405,7 @@ export function sanitizeBacktest(raw: unknown): FbPredictSnapshot["backtest"] {
       evidence: (["market", "baseline", "derived"] as const).find((e) => e === c.evidence) ?? "derived",
       n: num(c.n) ?? 0,
       pmfLogLoss: three.length && three.every((x) => x !== null) ? { model: three[0]!, baseline0: three[1]!, baseline1: three[2]! } : null,
+      pmfLogLossTest: four.length && four.every((x) => x !== null) ? { n: four[0]!, model: four[1]!, baseline0: four[2]!, baseline1: four[3]! } : null,
       vsMarket: vs.length && vs.every((x) => x !== null) ? { n: vs[0]!, model: vs[1]!, market: vs[2]!, margin: vs[3]!, noSkill: vs[4]! } : null,
       economics: ec ? { minEdge: num(ec.minEdge) ?? 0, bets: num(ec.bets) ?? 0, roi: num(ec.roi), roiLow: num(ec.roiLow), roiHigh: num(ec.roiHigh) } : null,
       ece: num(obj(c.calibration)?.ece),
@@ -415,6 +426,7 @@ export function sanitizeLedger(raw: unknown): FbPredictSnapshot["ledger"] {
     const id = text(q.id, 64);
     const line = num(q.line);
     if (!ID_RE.test(id) || !isMarket(q.market) || !isPeriod(q.period) || line === null) continue;
+    if (!(FB_LEAGUES as readonly string[]).includes(text(q.league, 4))) continue;
     const market = q.market;
     const ev = obj(q.evaluation);
     const st = obj(q.settlement);
@@ -449,7 +461,6 @@ export function sanitizeLedger(raw: unknown): FbPredictSnapshot["ledger"] {
           : null,
       status: (["open", "settled", "no_result", "void"] as const).find((s) => s === q.status) ?? "open",
     });
-    if (quotes.length >= MAX_QUOTES) break;
   }
   const summary: FbLedgerRow[] = [];
   for (const r of list(doc.summary)) {
@@ -474,7 +485,7 @@ export function sanitizeLedger(raw: unknown): FbPredictSnapshot["ledger"] {
     if (summary.length >= 18) break;
   }
   // Newest quote first.
-  return { quotes: quotes.sort((a, b) => b.takenAt.localeCompare(a.takenAt) || b.id.localeCompare(a.id)), summary };
+  return { quotes: quotes.sort((a, b) => b.takenAt.localeCompare(a.takenAt) || b.id.localeCompare(a.id)).slice(0, MAX_QUOTES), summary };
 }
 
 export class FbPredictService extends EventEmitter {
@@ -486,6 +497,8 @@ export class FbPredictService extends EventEmitter {
   private abort: AbortController | null = null;
   private timer: NodeJS.Timeout | null = null;
   private bootMs = 0;
+  /** Changes whenever the files the page shows were read again; the page reloads its data only then. */
+  private dataRev = 0;
   /** Pre-kickoff runs already started, by kickoff time: how many and when the last one began. */
   private lineupTries = new Map<string, { n: number; at: number }>();
   /** One quote command at a time, and never beside a run: the tool holds a lock on its data folder. */
@@ -507,9 +520,19 @@ export class FbPredictService extends EventEmitter {
 
   async init(): Promise<void> {
     try {
-      this.runs = JSON.parse(await readFile(path.join(this.stateDir, "runs.json"), "utf8"));
+      const parsed: unknown = JSON.parse(await readFile(path.join(this.stateDir, "runs.json"), "utf8"));
+      this.runs = Array.isArray(parsed) ? (parsed.filter((r) => obj(r)) as FbRun[]) : [];
     } catch {
       this.runs = [];
+    }
+    // A restart must not repeat the line-up fetch a run already made for a kickoff still ahead.
+    for (const r of this.runs) {
+      if (r.kind !== "lineup") continue;
+      for (const k of Array.isArray(r.kickoffs) ? r.kickoffs : []) {
+        if (typeof k !== "string" || !(Date.parse(k) > this.now())) continue;
+        const prev = this.lineupTries.get(k);
+        this.lineupTries.set(k, { n: (prev?.n ?? 0) + 1, at: Math.max(prev?.at ?? 0, Date.parse(r.startedAt)) });
+      }
     }
     for (const r of this.runs) {
       if (!r.endedAt) Object.assign(r, { endedAt: this.iso(), ok: false, error: "Dashboard đã dừng khi lượt này đang chạy." });
@@ -517,7 +540,7 @@ export class FbPredictService extends EventEmitter {
     await this.reload();
     if (this.ready()) void this.check();
     this.bootMs = this.now();
-    if (this.deps.slots.length) {
+    if (this.deps.slots.length || (this.deps.lineupLeadMin && this.deps.apiPull)) {
       this.timer = setInterval(() => this.tick(), TICK_MS);
       this.timer.unref();
     }
@@ -534,10 +557,15 @@ export class FbPredictService extends EventEmitter {
   }
 
   snapshot(): FbPredictSnapshot {
+    return { ...this.statusSnapshot(), dir: this.deps.dir, predictions: this.predictions, backtest: this.backtest, ledger: this.ledger };
+  }
+
+  /** Everything but the three data files: what the page is sent on each change; it reloads the rest when `rev` moves. */
+  statusSnapshot(): FbPredictStatus {
     const next = this.nextRunMs();
     const lineup = this.lineupDue();
     return {
-      dir: this.deps.dir,
+      rev: this.dataRev,
       ready: this.ready(),
       sample: this.sample,
       slots: this.deps.slots.map(formatSlot),
@@ -547,14 +575,18 @@ export class FbPredictService extends EventEmitter {
       check: this.lastCheck,
       current: this.current,
       runs: this.runs.slice(0, 10),
-      predictions: this.predictions,
-      backtest: this.backtest,
-      ledger: this.ledger,
     };
   }
 
   /** The tool's own `check`: configuration reads and every season file is there — no network. */
-  async check(): Promise<FbPredictSnapshot["check"]> {
+  private checkInFlight: Promise<FbPredictSnapshot["check"]> | null = null;
+  check(): Promise<FbPredictSnapshot["check"]> {
+    return (this.checkInFlight ??= this.runCheck().finally(() => {
+      this.checkInFlight = null;
+    }));
+  }
+
+  private async runCheck(): Promise<FbPredictSnapshot["check"]> {
     if (!this.ready()) {
       this.lastCheck = { ok: false, problems: ["Công cụ chưa có dòng lệnh (thiếu maxwell/__main__.py): chờ Công ty AI viết xong Goal 5."], checkedAt: this.iso() };
     } else {
@@ -568,10 +600,11 @@ export class FbPredictService extends EventEmitter {
   }
 
   /** Starts a run and returns at once; the page follows it through `change` events. */
-  startRun(trigger: FbRun["trigger"] = "manual", kind: FbRun["kind"] = "daily"): FbRun {
+  startRun(trigger: FbRun["trigger"] = "manual", kind: FbRun["kind"] = "daily", opts: { kickoffs?: string[] } = {}): FbRun {
     if (!this.ready()) throw new UserError("Công cụ chưa có dòng lệnh (thiếu maxwell/__main__.py). Trang đang hiện dữ liệu mẫu.");
     if (this.current || this.busy) throw new UserError("Đang chạy — chờ lượt này xong đã.");
     const run: FbRun = { id: `run-${this.now()}`, trigger, kind, startedAt: this.iso() };
+    if (opts.kickoffs?.length) run.kickoffs = [...opts.kickoffs];
     this.current = run;
     this.abort = new AbortController();
     this.emit("change");
@@ -619,7 +652,9 @@ export class FbPredictService extends EventEmitter {
 
   /** Marks a quote as void (typed wrong): it stays in the ledger but no longer counts. */
   async voidQuote(id: string): Promise<{ voided: boolean }> {
-    if (!this.ledger.quotes.some((q) => q.id === id) || this.sample) throw new UserError("Không có kèo mang mã này.");
+    const found = this.ledger.quotes.find((q) => q.id === id);
+    if (!found || this.sample) throw new UserError("Không có kèo mang mã này.");
+    if (found.status === "void") throw new UserError("Kèo này đã huỷ rồi.");
     await this.oddsAdd([{ id, void: true }]);
     return { voided: true };
   }
@@ -677,12 +712,13 @@ export class FbPredictService extends EventEmitter {
 
   tick(): void {
     if (this.closed || !this.ready() || this.current || this.busy) return;
+    for (const k of this.lineupTries.keys()) if (Date.parse(k) <= this.now()) this.lineupTries.delete(k);
     const at = this.deps.slots.length ? catchUpAt(this.now(), this.deps.slots, this.daily(), this.bootMs) : null;
     if (at !== null && this.now() >= at) return void this.startRun("timer");
     const due = this.lineupDue();
     if (!due || this.now() < due.at) return;
     for (const k of due.kickoffs) this.lineupTries.set(k, { n: (this.lineupTries.get(k)?.n ?? 0) + 1, at: this.now() });
-    this.startRun("timer", "lineup");
+    this.startRun("timer", "lineup", { kickoffs: due.kickoffs });
   }
 
   /**
@@ -781,7 +817,10 @@ export class FbPredictService extends EventEmitter {
     if (signal.aborted) throw new Error("Đã dừng.");
     if (r.code === 4) throw new Error("Công cụ đang có một lượt chạy khác giữ khoá (data/.lock).");
     const pulled = obj(r.json) ?? {};
-    if (r.code === 0) run.api = { requests: num(pulled.requests) ?? 0, quotes: num(obj(pulled.quotes)?.added) ?? 0, labels: num(pulled.labels) ?? 0, failed: list(pulled.failed).length };
+    if (r.code === 0) {
+      const unmapped = (Array.isArray(pulled.unmapped) ? pulled.unmapped : []).filter((s): s is string => typeof s === "string").map((s) => text(s, 80)).filter(Boolean).slice(0, 20);
+      run.api = { requests: num(pulled.requests) ?? 0, quotes: num(obj(pulled.quotes)?.added) ?? 0, labels: num(pulled.labels) ?? 0, failed: list(pulled.failed).length, lineups: num(pulled.lineups) ?? 0, injuries: num(pulled.injuries) ?? 0, budgetExhausted: pulled.budgetExhausted === true, unmapped };
+    }
     else if (obj(pulled.error)?.code !== "usage") run.api = { requests: 0, quotes: 0, labels: 0, failed: 0, error: `mã ${r.code}${r.error ? `: ${r.error}` : ""}`.slice(0, 300) };
   }
 
@@ -802,6 +841,15 @@ export class FbPredictService extends EventEmitter {
     this.predictions = sanitizePredictions(p);
     this.backtest = sanitizeBacktest(b);
     this.ledger = sanitizeLedger(l);
+    const voidIds = new Set(this.ledger.quotes.filter((q) => q.status === "void").map((q) => q.id));
+    if (voidIds.size && this.predictions) {
+      for (const m of this.predictions.matches) {
+        for (const market of Object.values(m.markets)) {
+          for (const cell of Object.values(market)) cell.quotes = cell.quotes?.filter((q) => !voidIds.has(q.id));
+        }
+      }
+    }
+    this.dataRev += 1;
   }
 
   private exec(args: string[], timeoutMs: number, signal?: AbortSignal, keep: string[] = []): Promise<{ code: number; json?: unknown; error?: string }> {
@@ -821,7 +869,8 @@ export class FbPredictService extends EventEmitter {
           }
           const message = text(obj(obj(json)?.error)?.message, 300);
           const tail = String(stderr).trim().split("\n").pop()?.slice(0, 300);
-          resolve({ code, json, error: code === 0 ? undefined : message || tail || (err as Error | null)?.message.slice(0, 300) });
+          const timedOut = Boolean(err && (err as { killed?: boolean }).killed && !signal?.aborted);
+          resolve({ code, json, error: code === 0 ? undefined : timedOut ? `Quá thời gian chờ (${Math.round(timeoutMs / 60_000)} phút).` : message || tail || (err as Error | null)?.message.slice(0, 300) });
         },
       );
     });

@@ -446,8 +446,9 @@ export function buildFbPredictDeps(): FbPredictDeps | undefined {
   } catch (err) {
     throw new Error((err as Error).message.replace("TRENDRADAR_SLOTS", "FBPREDICT_SLOTS").replace("09:00,21:00", "08:00"));
   }
-  const lead = (process.env.FBPREDICT_LINEUP_LEAD ?? "25").trim().toLowerCase();
-  const lineupLeadMin = lead === "off" || lead === "0" ? undefined : Number(lead);
+  const raw = (process.env.FBPREDICT_LINEUP_LEAD ?? "").trim().toLowerCase();
+  const lead = raw === "" ? "25" : raw;
+  const lineupLeadMin = /^(off|none|0)$/.test(lead) ? undefined : Number(lead);
   if (lineupLeadMin !== undefined && !(Number.isInteger(lineupLeadMin) && lineupLeadMin > LINEUP_RETRY_MIN && lineupLeadMin <= 180)) {
     throw new Error(`FBPREDICT_LINEUP_LEAD phải là số phút từ ${LINEUP_RETRY_MIN + 1} tới 180, hoặc off.`);
   }
