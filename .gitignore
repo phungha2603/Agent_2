@@ -10,6 +10,7 @@ data/video/
 
 # Local design tools (reinstall: see CLAUDE.md)
 .claude/settings.local.json
+CLAUDE.local.md
 .claude/skills/impeccable/
 .claude/agents/
 .impeccable/

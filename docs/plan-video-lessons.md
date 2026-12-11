@@ -452,7 +452,9 @@ Chỉ commit khi CEO bảo.
 | `7krp` | không | không (phim không lưu `styled.spans`) | — | — |
 | `35co` | 30,0→32,7 | không (phim không lưu `styled.spans` nên không biết giọng có đọc không) | giống hệt nhau (sơ đồ máy bay, mũi tên) | Đứng yên thật, máy chưa xét được vì thiếu spans |
 
-Không có ghi chú báo nhầm. Các phim `xqhg`, `naqz`, `dr8r` (nơi Gemini từng báo đứng hình) giờ không còn quãng nào vì bản cuối đã được sửa. Phần B9 và số đo sau 5 phim mới: chưa có.
+Không có ghi chú báo nhầm. Các phim `xqhg`, `naqz`, `dr8r` (nơi Gemini từng báo đứng hình) giờ không còn quãng nào vì bản cuối đã được sửa. Phần B9: chưa có.
+
+**Số đo sau 5 phim mới (2026-12-11, `npm run video:film-metrics`, 5 phim `pa5a` `0lnz` `evb0` `vv32` `28xu`, đều có 6 bài học Dựng).** Lỗi thật ở vòng 1: có bài học dựng 1,6 mỗi phim (4, 2, 2, 0, 0); không có 4,2 mỗi phim (13 phim); mốc 10/12 là 4,4. Cả 5 phim âm thanh đạt; 4/5 phim cần tối đa 1 vòng sửa, `pa5a` cần 3 vòng (6 lỗi vòng 1, 3/11 ghi chú bị bác). Mẫu nhỏ và chưa đo riêng ảnh hưởng của kịch bản, nhưng kịch bản của 5 phim này không đổi so với mốc (T0).
 
 ## 8. Việc làm sau (không làm trong việc 24)
 
