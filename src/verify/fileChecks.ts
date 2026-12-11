@@ -162,7 +162,7 @@ export async function docLinkProblems(root: string, files: { path: string; conte
       const target = m[1].split("#")[0];
       if (!target || /^[a-z][a-z0-9+.-]*:/i.test(target) || target.startsWith("//")) continue;
       const abs = target.startsWith("/") ? path.join(root, target) : path.join(root, path.dirname(f.path), target);
-      if (!abs.startsWith(path.resolve(root))) continue;
+      if (abs !== path.resolve(root) && !abs.startsWith(path.resolve(root) + path.sep)) continue; // not a sibling like <root>-extra
       try {
         await stat(abs);
       } catch {

@@ -43,6 +43,28 @@ describe("assertPublicUrl", () => {
   });
 
   it.each([
+    "http://198.18.0.1/",
+    "http://198.19.255.255/",
+    "http://192.0.0.1/",
+    "http://[64:ff9b::7f00:1]/",
+    "http://[64:ff9b::a00:1]/",
+    "http://[2002:7f00:1::]/",
+    "http://[2002:c0a8:101::1]/",
+  ])("rejects benchmarking, protocol-assignment and tunnelled internal address %s", async (u) => {
+    await expect(check(u)).rejects.toThrow("không cho phép truy cập địa chỉ nội bộ");
+  });
+
+  it.each([
+    "http://198.17.255.255/",
+    "http://198.20.0.1/",
+    "http://192.0.1.1/",
+    "http://[64:ff9b::808:808]/",
+    "http://[2002:808:808::]/",
+  ])("accepts a neighbouring public address %s", async (u) => {
+    await expect(check(u)).resolves.toBeInstanceOf(URL);
+  });
+
+  it.each([
     "http://2130706433/",
     "http://0x7f.1/",
   ])("rejects alternate spelling of 127.0.0.1: %s", async (u) => {
@@ -180,6 +202,10 @@ describe("parseAudience", () => {
     expect(parseAudience(value)).toBe(undefined);
   });
 
+  it.each(["toString", "constructor", "__proto__", "hasOwnProperty"])("rejects the inherited property %s", (value) => {
+    expect(parseAudience(value)).toBe(undefined);
+  });
+
   it("rejects a hook key", () => {
     expect(parseAudience("auto")).toBe(undefined);
   });
@@ -200,6 +226,10 @@ describe("parseHook", () => {
     { value: undefined },
     { value: {} },
   ])("rejects invalid value", ({ value }) => {
+    expect(parseHook(value)).toBe(undefined);
+  });
+
+  it.each(["toString", "constructor", "__proto__", "hasOwnProperty"])("rejects the inherited property %s", (value) => {
     expect(parseHook(value)).toBe(undefined);
   });
 

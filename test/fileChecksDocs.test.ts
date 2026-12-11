@@ -176,6 +176,13 @@ describe("docLinkProblems", () => {
     expect(out).toEqual([]);
   });
 
+  it("treats a sibling folder whose name starts with the root's name as outside the root", async () => {
+    const out = await docLinkProblems(root, [
+      { path: "README.md", content: "[s](../" + path.basename(root) + "-extra/missing.md)" },
+    ]);
+    expect(out).toEqual([]);
+  });
+
   it("ignores files that are not markdown", async () => {
     const out = await docLinkProblems(root, [
       { path: "notes.txt", content: "[a](missing.md)" },

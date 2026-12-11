@@ -32,8 +32,8 @@ export const HOOK: Record<Hook, { label: string; rule: string }> = {
   result: { label: "Nói kết quả trước, giải thích sau", rule: "Scene 1 gives the answer or result in one line; the rest of the video explains how and why, step by step." },
 };
 
-export const parseAudience = (v: unknown): Audience | undefined => (typeof v === "string" && v in AUDIENCE ? (v as Audience) : undefined);
-export const parseHook = (v: unknown): Hook | undefined => (typeof v === "string" && v in HOOK ? (v as Hook) : undefined);
+export const parseAudience = (v: unknown): Audience | undefined => (typeof v === "string" && Object.hasOwn(AUDIENCE, v) ? (v as Audience) : undefined);
+export const parseHook = (v: unknown): Hook | undefined => (typeof v === "string" && Object.hasOwn(HOOK, v) ? (v as Hook) : undefined);
 
 export const MAX_SOURCES = 20_000;
 const MAX_LINKS = 5;
@@ -48,7 +48,7 @@ function isPrivateIpv4(ip: string): boolean {
   if (parts.length !== 4) return true;
   const nums = parts.map((p) => Number(p));
   if (nums.some((n) => !Number.isInteger(n) || n < 0 || n > 255)) return true;
-  const [a, b] = nums;
+  const [a, b, c] = nums;
   return (
     a === 0 ||
     a === 10 ||
@@ -56,6 +56,8 @@ function isPrivateIpv4(ip: string): boolean {
     (a === 169 && b === 254) ||
     (a === 172 && b >= 16 && b <= 31) ||
     (a === 192 && b === 168) ||
+    (a === 192 && b === 0 && c === 0) || // 192.0.0.0/24 IETF protocol assignments
+    (a === 198 && (b === 18 || b === 19)) || // 198.18.0.0/15 benchmarking
     (a === 100 && b >= 64 && b <= 127) ||
     a >= 224
   );
@@ -106,6 +108,10 @@ function isPrivateIpv6(raw: string): boolean {
     const ipv4 = `${(groups[6] >> 8) & 0xff}.${groups[6] & 0xff}.${(groups[7] >> 8) & 0xff}.${groups[7] & 0xff}`;
     if (isPrivateIpv4(ipv4)) return true;
   }
+  // An IPv4 address carried inside an IPv6 one (NAT64 64:ff9b::/96, 6to4 2002::/16) reaches that IPv4 host through a gateway.
+  const v4 = (hi: number, lo: number) => `${(hi >> 8) & 0xff}.${hi & 0xff}.${(lo >> 8) & 0xff}.${lo & 0xff}`;
+  if (groups[0] === 0x64 && groups[1] === 0xff9b && groups.slice(2, 6).every((g) => g === 0) && isPrivateIpv4(v4(groups[6], groups[7]))) return true;
+  if (groups[0] === 0x2002 && isPrivateIpv4(v4(groups[1], groups[2]))) return true;
   if ((groups[0] & 0xfe00) === 0xfc00) return true; // fc00::/7 (ULA)
   if ((groups[0] & 0xffc0) === 0xfe80) return true; // fe80::/10 (link-local)
   if ((groups[0] & 0xffc0) === 0xfec0) return true; // fec0::/10 (site-local)
