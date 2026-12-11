@@ -1,6 +1,6 @@
 import { execFile } from "node:child_process";
 import { createHash } from "node:crypto";
-import { mkdir, stat, utimes } from "node:fs/promises";
+import { mkdir, rm, stat, utimes } from "node:fs/promises";
 import path from "node:path";
 import { promisify } from "node:util";
 import { writeFiles, type ParsedFile } from "../apply/applyFiles.js";
@@ -27,6 +27,19 @@ export interface IsolationConfig {
 
 export const DEFAULT_SYNC_EXCLUDE = [".build", ".swiftpm", ".venv", "node_modules", "DerivedData", "build", ".DS_Store"];
 
+/** A `.git` up to this size is copied into the shadow even when no command names git: test suites call git themselves. */
+export const SHADOW_GIT_MAX_KB = 64 * 1024;
+
+async function gitDirKb(src: string): Promise<number | undefined> {
+  try {
+    if (!(await stat(path.join(src, ".git"))).isDirectory()) return undefined;
+    const { stdout } = await execFileAsync("du", ["-sk", path.join(src, ".git")], { timeout: 30_000 });
+    return Number.parseInt(stdout, 10);
+  } catch {
+    return undefined;
+  }
+}
+
 /** One shadow per project directory, stable across attempts and restarts. */
 export function shadowDirFor(projectDir: string, iso: IsolationConfig): string {
   const abs = path.resolve(projectDir);
@@ -52,8 +65,13 @@ export async function prepareShadow(projectDir: string, iso: IsolationConfig, fi
   await mkdir(dst, { recursive: true });
   const used = new Date();
   await utimes(dst, used, used); // "last used": shadows untouched for weeks are pruned (see store/maintenance.ts)
-  // The repository history is not needed to build or test (and can be large); copied only for commands that use git.
-  const excludes = [...iso.exclude, ...(opts.copyGit ? [] : [".git"])].flatMap((e) => ["--exclude", e]);
+  // History is not needed to build or test and can be large, so it is copied only when asked for or small.
+  // Left out, a `.git` from an earlier copy would survive rsync --delete and make `git status` in the shadow
+  // describe an old HEAD, so it is removed instead.
+  const kb = await gitDirKb(src);
+  const withGit = opts.copyGit ? kb !== undefined : kb !== undefined && kb <= SHADOW_GIT_MAX_KB;
+  if (!withGit) await rm(path.join(dst, ".git"), { recursive: true, force: true });
+  const excludes = [...iso.exclude, ...(withGit ? [] : [".git"])].flatMap((e) => ["--exclude", e]);
   try {
     await execFileAsync("rsync", ["-a", "--delete", "--safe-links", ...excludes, `${src}/`, `${dst}/`], { maxBuffer: 10 * 1024 * 1024, timeout: 10 * 60 * 1000 });
   } catch (err: any) {
