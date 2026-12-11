@@ -429,3 +429,69 @@ và với **mỗi** từ mới của `REJECT` một dòng dạng `Tottenham 1-1 
 ### 6.2. Còn mở
 
 - B10 (thử thật) vẫn cần một video phim phong cách về một trận có nguồn. Barca–Man City không có nguồn xem được ở Việt Nam trên kênh giải/câu lạc bộ (K5), nên B10 chờ video bóng đá kế tiếp từ tab Xu hướng (trận giải quốc nội thường có highlight của câu lạc bộ trong 0,4–17 giờ; trận Ngoại hạng Anh có thêm FPT Bóng Đá sau 6–12 giờ).
+
+## 7. Highlight dài hơn và tình huống nguy hiểm (G7 của việc 25, chuyển sang 2026-12-10)
+
+> Góp ý G7 của [plan-video-film-feedback.md](plan-video-film-feedback.md): đoạn bàn thắng phải dài hơn (từ pha kiến tạo, giữ vài giây ăn mừng), thêm tình huống nguy hiểm và tình huống nổi bật. CEO chuyển phần này sang file này ngày 2026-12-10. Các quy ước của giai đoạn 0 bên file kia (mục 9.0: thư mục `~/film-feedback-trial/`, import tuyệt đối, `process.loadEnvFile`, `agy` với `workDir` riêng) áp dụng ở đây.
+
+**Mốc** (đo 2026-12-10): đoạn bàn thắng dài 3,0–5,8 giây (`naqz` 5,8/3,0/3,0; `mwvo` 5,0/5,3). Nguyên nhân: `WIN_MIN`/`WIN_MAX` = 3/6 (`highlightCut.ts`) và cửa sổ nằm trong một cảnh; `locatePrompt` bảo lấy "2-3 seconds before … 1-2 seconds after the ball hits the net".
+
+### 7.0. Phương án
+
+| Kiểu | Cách làm | Được | Mất |
+|---|---|---|---|
+| **Chèn** | Ở cuối câu kể về bàn thắng, phim dừng; đoạn trận đấu chạy với tiếng gốc; phim chạy tiếp | Đoạn dài bao nhiêu cũng được, nghe được tiếng sân | Phim dài thêm; cần trộn lại các stem |
+| **Thay hình kéo dài** | Như H4 hiện nay, nhưng cửa sổ được trải qua cảnh kể bàn thắng và cảnh kế tiếp | Độ dài phim, phụ đề, lời đọc giữ nguyên | Đoạn vẫn bị lời đọc giới hạn; tiếng gốc nhỏ |
+| **Kết hợp** | Bàn thắng theo kiểu Chèn, tình huống theo kiểu Thay hình | | |
+| Ô bàn thắng không lời, đặt sẵn lúc viết kịch bản | — | Không cần Chèn | Không làm được: highlight thường có sau khi phim đã dựng (H2) |
+
+### 7.1. Bước 0: giữ tư liệu (làm trước lần bấm "Dọn dữ liệu" đầu tiên sau 2026-12-13)
+
+Job `mwvo` có `updatedAt` 2026-12-10 02:53 UTC. Việc dọn chỉ chạy khi bấm nút "Dọn dữ liệu" (`POST /api/video/cleanup`, `CLEANUP_AFTER_DAYS = 3` ở `cleanup.ts`); từ khoảng 09:53 sáng 13/12 (giờ Việt Nam) nút này xoá được `film/out` và `highlight/` của job đó.
+- Chép sang `~/film-feedback-trial/t5/`: `data/video/jobs/vid-1796832293008-mwvo/film/out/` (hình và 4 stem), `film/narration.json`, file `job.output`, thư mục `highlight/` nếu có, và mục `jobs["vid-1796832293008-mwvo"]` của `data/video/highlights.json` (ghi ra `t5/highlight-entry.json`).
+- Chỉ chép, không sửa gì trong `data/`.
+- **Xong khi**: `t5/README.md` liệt kê file đã chép và dung lượng.
+
+### 7.2. T5. Thử hai kiểu chèn (ngoài repo)
+
+- **Tư liệu**: bản chép ở 7.1. Tải lại highlight bản 360p và 1080p bằng `yt-dlp` đúng tham số trong `HighlightCuts.make` (`highlightCut.ts`).
+- **Dùng lại**: `~/highlight-cut-trial/locate.mts` (mẫu gọi `agy`) và `goals.json`. `~/highlight-cut-trial/build_cut.py` viết cứng cho phim `naqz`: chép sang `t5/` rồi sửa đường dẫn và số giây. Chạy bằng `~/lemo-opuscar/.venv/bin/python -I`. ffmpeg trên máy không có `drawtext`: nhãn vẽ bằng PIL như `build_cut.py`.
+- **Tìm giây mới**: viết `t5/locate2.txt`, gọi `agy` với bản 360p như `d.locate`, tối đa 3 lượt. Với mỗi bàn, Gemini trả:
+  - `buildStart`: lúc bắt đầu pha tấn công dẫn tới bàn (đường chuyền hoặc pha đi bóng trước kiến tạo), không quá 12 giây trước bàn;
+  - `goalAt`;
+  - `end`: 3–5 giây sau bàn, gồm cả ăn mừng nếu cảnh quay trực tiếp có; không lấy đoạn quay chậm.
+  - Thêm tối đa 4 `chances` (sút trúng cột/xà, cứu thua xuất sắc, bỏ lỡ khó tin, thẻ đỏ, VAR), mỗi tình huống có `start`, `end`, `kind`, `note`.
+- **Dòng tỉ số**: tên cầu thủ và phút lấy từ `GoalEvent` (`player`, `minute`, `extra`); tỉ số tính theo thứ tự bàn và `team`. Không biết đội nhà/đội khách thì chỉ ghi "Kudus · phút 37".
+- **Hai bản**:
+  - `t5-chen.mp4` (kiểu Chèn): ở cuối câu kể về bàn thắng (câu kết thúc bằng `. ! ? …` đầu tiên tính từ `from` của cửa sổ đã đặt), phim dừng. Đoạn `buildStart → end` đặt trong khung `BOX` (1080×1200, y 250), nền là khung phim lúc đó làm mờ và tối. Giữ nhãn "Highlight: <kênh>", thêm dòng tỉ số ở dải phụ đề. Trong đoạn chèn: giọng, nhạc, tiếng động, tiếng nhấn tắt (dốc 0,3 giây); tiếng gốc to ngang giọng đọc của phim. Phụ đề đã in vào hình nên tự dừng theo; không cần file `.srt`.
+  - `t5-thay.mp4` (kiểu Thay hình kéo dài): cùng đoạn đó đè lên lời đọc, cửa sổ kéo qua cảnh kể bàn thắng và cảnh kế tiếp, tiếng gốc thấp hơn giọng 18 dB như H7.
+  - Mỗi bản thêm tối đa một tình huống nguy hiểm, chỉ khi lời đọc có nhắc tới (chọn tay, ghi lý do).
+- **Giao nộp**: 2 file và `t5/README.md`. Với mỗi bàn: giây chèn hoặc thay, độ dài đoạn, tổng độ dài phim, phần hình hoặc lời bị che. Kèm danh sách `chances` Gemini tìm được, và độ dài thật của các đoạn (làm căn cứ cho `WIN_MIN`/`WIN_MAX` mới).
+- **[dừng]** CEO chọn Chèn, Thay hình kéo dài hoặc Kết hợp, kèm trần tổng số giây highlight mỗi phim. Ghi vào bảng 7.5.
+
+### 7.3. C4. Sửa code (sau T5, khi CEO bảo)
+
+- **Không đụng luồng xác nhận.** `locatePrompt`/`parseLocate` còn phục vụ luồng "Gemini xác nhận" (M3), và `VerifiedGoal` chỉ có `start`/`end`. Thêm prompt và hàm đọc riêng cho bản cắt (`locateLongPrompt`, `parseLocateLong`: `buildStart`, `goalAt`, `end`, `chances`); hai hàm cũ giữ nguyên.
+- `make()` đang dựng `known` từ `verified.goals`. Khi bản cắt chỉ có giây của luồng xác nhận: gọi `locateLongPrompt` một lần trên cùng file 360p; lỗi thì dùng `start`/`end` cũ như hiện nay.
+- Thêm kiểu `Chance { start, end, kind, note }` (tối đa 4, mỗi tình huống 3–10 giây). `placePrompt` thêm danh sách tình huống: chỉ đặt một tình huống khi lời đọc kể đúng tình huống đó (tên cầu thủ hoặc loại tình huống).
+- Trần tổng số giây `MAX_HL_SEC` theo CEO chốt ở T5.
+- **Nếu Chèn** (hoặc Kết hợp, cho bàn thắng):
+  - Hàm thuần `insertPoints(narration, placed)`: giây cuối câu kể về bàn thắng.
+  - `insertVideoArgs`: ffmpeg `trim` + `concat` các phần phim và các đoạn trận đấu, đặt trong `BOX` trên nền khung phim làm mờ, tối; nhãn và dòng tỉ số vẽ bằng PIL (không có `drawtext`).
+  - `highlightMix.py` thêm chế độ `inserts`: cắt các stem, chèn quãng lặng; tiếng gốc chỉnh to ngang giọng đọc, dốc 0,3 giây.
+- **Nếu Thay hình kéo dài** (hoặc Kết hợp, cho tình huống): `WIN_MIN`/`WIN_MAX` lấy từ độ dài đo ở T5; `parsePlace` cho phép cửa sổ trải qua hai cảnh liền nhau; phần còn lại như cũ.
+- Ghi quyết định mới, thay H4 và H7, kèm ngày vào mục 1 file này và vào `docs/auto-video.md`.
+- **Test**: mở rộng `test/videoHighlightCut.test.ts`: đọc giây mới, tình huống, điểm chèn, tham số ffmpeg, trần tổng số giây; luồng xác nhận giữ nguyên kết quả.
+- **Xong khi**: `npx tsc -p . --noEmit` sạch; `npx vitest run test/videoHighlightCut.test.ts` qua; báo CEO rồi **[dừng]**. Commit và thử thật chỉ khi CEO bảo (như B10).
+
+### 7.4. Rủi ro
+
+- **Content ID**: đoạn dài tới khoảng 20 giây, ở kiểu Chèn còn có tiếng gốc to ngang giọng, nên khả năng bị YouTube nhận diện tăng so với 3–6 giây tiếng nhỏ hiện nay. Màn duyệt vẫn hỏi từng video (H3); CEO cân nhắc "Chỉ trang chia sẻ" cho bản dài.
+- Phim dài thêm ở kiểu Chèn: bản đăng có highlight dài hơn bản gốc.
+
+### 7.5. Kết quả T5
+
+| Mục | Kết quả | CEO chốt |
+|---|---|---|
+| 7.1 chép tư liệu | (chưa làm) | |
+| T5 kiểu chèn, trần số giây | (chưa làm) | |

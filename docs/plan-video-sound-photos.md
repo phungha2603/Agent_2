@@ -17,7 +17,7 @@
 | D8 | Bỏ lệnh cấm ảnh thật ("no photographs", "no logos, brands or real people") ở mọi prompt của phim phong cách **khi video bật ảnh thật**; thay bằng luật dùng ảnh có điều kiện. Vẫn không dùng ảnh do AI tạo | CEO chốt "cho phép dùng ảnh thật" |
 | D9 | Có ô chọn "Dùng ảnh thật…" khi tạo video phim phong cách, **mặc định bật**; nút "Làm video" từ tab Xu hướng cũng bật | Đề xuất đã duyệt |
 | D10 | Mỗi ảnh hiện trên hình phải có dòng ghi nguồn; ảnh dùng phải ghi vào `CREDITS`; mô tả YouTube có khối "Nguồn ảnh"; bước kiểm quyền (`rightsChecks`) cảnh báo khi có ảnh báo | Ảnh báo có bản quyền: chỉ trích dẫn tin tức (Điều 25 Luật SHTT), vẫn có thể bị khiếu nại trên YouTube. CC BY/BY-SA bắt buộc ghi công |
-| D11 | Khi bật ảnh, ảnh dùng trong phim **không bị cắt méo, đổi màu hay sửa nội dung** (logo giữ nguyên tỉ lệ, màu). Được lồng vào thế giới phong cách (ảnh in dán băng keo, kẹp trên bảng, khung trong cảnh), không phủ kín khung | Giữ phong cách; trích dẫn hợp lý |
+| D11 | Khi bật ảnh, ảnh dùng trong phim **không bị cắt méo, đổi màu hay sửa nội dung** (logo giữ nguyên tỉ lệ, màu). Được lồng vào thế giới phong cách (ảnh in dán băng keo, kẹp trên bảng, khung trong cảnh), không phủ kín khung. **Thay 2026-12-10 (việc 25, CEO chốt):** ở phim có `styled.viewer.photos`, ảnh báo đủ nét được làm ảnh chính cỡ lớn, tối đa `viewer.photos.max` ảnh mỗi phim; xem mục 4 của [plan-video-film-feedback.md](plan-video-film-feedback.md). Phim cũ giữ luật này | Giữ phong cách; trích dẫn hợp lý |
 
 ## 1. Việc không được làm
 
