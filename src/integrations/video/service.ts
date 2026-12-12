@@ -48,6 +48,8 @@ import { CLOSE_PAUSE_SEC, STYLE_CHANGE, declinedNotes, isStyleChange, countingCl
 import { fileURLToPath } from "node:url";
 import { langOf, type Language } from "./types.js";
 import { spokenScores } from "./spokenText.js";
+import { applySay } from "./pronounce.js";
+import { viewerOf } from "./viewerRules.js";
 import type { HeavyLock } from "./heavy.js";
 import type { HighlightJob } from "./highlights.js";
 import type { CutJob } from "./highlightCut.js";
@@ -2032,7 +2034,9 @@ export class VideoService extends EventEmitter {
       if (!stamps.has(voice)) stamps.set(voice, await this.voiceStamp(voice));
       const stamp = stamps.get(voice)!;
       const base = this.fxFor(voice);
-      const said = langOf(job) === "vi" ? spokenScores(line.text) : line.text;
+      // Names and abbreviations are respelled for the voice only (a film with the viewer rules); the captions below keep the written text.
+      const say = viewerOf(job)?.say;
+      const said = langOf(job) === "vi" ? spokenScores(say ? applySay(line.text, say) : line.text) : line.text;
       const lower = line.text.toLowerCase();
       const key = /\d/.test(line.text) || takeaway.some((w) => lower.includes(w));
       const fx = key ? { ...base, speed: Math.round(base.speed * KEY_LINE_SPEED * 1000) / 1000 } : base;

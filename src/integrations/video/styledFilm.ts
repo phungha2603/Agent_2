@@ -7,6 +7,7 @@ import type { CollabCtx, CollabWho } from "./collab.js";
 import type { PromptLibrary } from "./promptLibrary.js";
 import { FILM_WORDS, durationOf, extractJson, lengthOf, photosOf, withLanguage, withSetting } from "./script.js";
 import { claudeWorkSandboxProfile } from "./sandbox.js";
+import { SAY } from "./pronounce.js";
 import { FILM_PHOTOS, isMainPhoto, viewerOf, type PhotoRules, type ViewerRules } from "./viewerRules.js";
 import { lessonBlock, type LessonRef } from "./lessonBlock.js";
 import { sourceTag, type SourceRef } from "./newsSources.js";
@@ -168,7 +169,7 @@ export function newViewerRules(o: { format: VideoFormat; duration?: VideoDuratio
   const z = safeZone(o.format);
   const safeWidth = FRAME[o.format].w - z.left - z.right;
   const { max, main, check, pair, upscale } = FILM_PHOTOS;
-  return { ...(words ? { words } : {}), sight: 1, photos: { max, main, check, pair, minWidth: Math.ceil((main * safeWidth) / upscale) } };
+  return { ...(words ? { words } : {}), sight: 1, say: SAY.map((e) => ({ ...e })), photos: { max, main, check, pair, minWidth: Math.ceil((main * safeWidth) / upscale) } };
 }
 
 export interface StyledState {

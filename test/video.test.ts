@@ -273,6 +273,13 @@ describe("voiceScene spoken scores", () => {
     expect(texts).toEqual(["Man City vẫn thua Barcelona 1 2."]);
     expect(asset.captions.map((c: any) => c.text).join(" ")).toContain("1-2.");
   });
+  it("respells names for the voice of a film with the viewer rules, and keeps the written form in captions", async () => {
+    const say = [{ term: "Barcelona", say: "Bác-xê-lô-na" }];
+    const { texts, asset } = await run({ engine: "styled", styled: { viewer: { say } } });
+    expect(texts).toEqual(["Man City vẫn thua Bác-xê-lô-na 1 2."]);
+    expect(asset.captions.map((c: any) => c.text).join(" ")).toContain("Barcelona");
+    expect((await run({ engine: "styled", styled: {} })).texts).toEqual(["Man City vẫn thua Barcelona 1 2."]);
+  });
   it("leaves English text untouched", async () => {
     const { texts } = await run({ language: "en" });
     expect(texts).toEqual(["Man City vẫn thua Barcelona 1-2."]);

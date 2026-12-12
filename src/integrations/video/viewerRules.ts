@@ -3,6 +3,8 @@
  * The values are copied into the job when the film is ordered, so changing a number later does not make a film already built
  * be built again, and a film without this field keeps the older rules.
  */
+import type { SayEntry } from "./pronounce.js";
+
 export interface ViewerRules {
   /** The words the narration of the film should have: the range the writers aim at. */
   words?: [number, number];
@@ -10,6 +12,8 @@ export interface ViewerRules {
   sight?: 1;
   /** Real photographs come first and are shown large (see PhotoRules). */
   photos?: PhotoRules;
+  /** How the voice says names and abbreviations (pronounce.ts); a copy of the table at the order. */
+  say?: SayEntry[];
 }
 
 /**

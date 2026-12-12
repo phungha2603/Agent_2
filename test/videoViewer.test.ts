@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { filmReviewPrompt, filmWatchPrompt, newViewerRules, styledFilmPrompt } from "../src/integrations/video/styledFilm.js";
 import { scriptCritiquePrompt, scriptReviewPrompt } from "../src/integrations/video/collab.js";
+import { SAY, acronymSay, applySay } from "../src/integrations/video/pronounce.js";
 import { FILM_TEXT_RULE, filmPhotoRule, viewerRuleText, polishPrompt, scriptPrompt, lengthOf, scriptLint } from "../src/integrations/video/script.js";
 
 const base = { id: "v", niche: "explainer", format: "short", duration: "1-2m", topic: "Man City", stage: "writing", feedback: [], publish: {} };
@@ -145,5 +146,33 @@ describe("viewer rules, photographs (1D)", () => {
     expect(watch(true)).toContain("left small");
     expect(watch(true)).not.toContain("covering the whole frame");
     expect(watch(false)).toContain("covering the whole frame");
+  });
+});
+
+describe("how the voice says names (C1)", () => {
+  it("respells the names CEO chose in the trial and leaves the rest as written", () => {
+    expect(applySay("Barca thắng Man City trước Arsenal và Tottenham.", SAY)).toBe("Barsa thắng Man City trước Arsenal và Tottenham.");
+    expect(applySay("Điểm check-in này nổi tiếng, theo Znews.", SAY)).toBe("Điểm chếch-in này nổi tiếng, theo Dét niu.");
+    expect(applySay("Nhập OTP rồi quét QR, tin của CNBC và SJC.", SAY)).toBe("Nhập ô tê pê rồi quét kiu a, tin của xi en bi xi và ét di xi.");
+  });
+
+  it("matches whole words only, longest term first", () => {
+    expect(applySay("Barcelona không đổi, còn Barca đổi.", SAY)).toBe("Barcelona không đổi, còn Barsa đổi.");
+    expect(applySay("Ai biết đâu. AI là gì?", SAY)).toBe("Ai biết đâu. AI là gì?");
+    expect(applySay("QRX", [{ term: "QR", say: "kiu a" }, { term: "QRX", say: "x" }])).toBe("x");
+  });
+
+  it("spells out other abbreviations of 2-5 capitals the Vietnamese way, except those said as words", () => {
+    expect(acronymSay("VFF")).toBe("vi ép ép");
+    expect(acronymSay("CAHN")).toBe("xi a hát en");
+    expect(acronymSay("AI")).toBeUndefined();
+    expect(acronymSay("UEFA")).toBeUndefined();
+    expect(acronymSay("ABCDEF")).toBeUndefined();
+    expect(applySay("VFF và UEFA, V-League, 3G, TV.", SAY)).toBe("vi ép ép và UEFA, V-League, 3G, tê vi.");
+  });
+
+  it("is taken into the viewer rules of a Vietnamese film only", () => {
+    expect(newViewerRules({ format: "short", duration: "1-2m" })!.say).toEqual(SAY);
+    expect(newViewerRules({ format: "short", duration: "1-2m", language: "en" })).toBeUndefined();
   });
 });
