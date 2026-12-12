@@ -13,9 +13,10 @@ import { BED_LUFS, createSfxLibrary, gainUnder, pickSound, voiceDb } from "../sr
 import { parseEditPlan } from "../src/integrations/video/collab.js";
 import { loadPromptLibrary } from "../src/integrations/video/promptLibrary.js";
 import { hyperframesScenePrompt } from "../src/integrations/video/hyperframes.js";
-import { CLOSE_PAUSE_SEC, FILM_REVIEW_ROUNDS, FOOTAGE_CATEGORY, FREEZE_NOTE, OUTRO_SEC, SAME_STYLE_TURNS, STYLE_TURNS, autoStyles, checkIssues, cuesSrt, filmCues, filmFixPrompt, filmReviewPrompt, freezeIssues, parseFreeze, filmWatchPrompt, guideExcerpt, isStyleChange, listStyles, mixProblem, parseBlack, parseFilmCheck, parseFilmReview, parseFilmWatch, parseProposal, realitySection, reviewTimes, safeArg, safeZone, styleDebate, styledFilmPrompt } from "../src/integrations/video/styledFilm.js";
+import { CLOSE_PAUSE_SEC, FILM_REVIEW_ROUNDS, FOOTAGE_CATEGORY, FREEZE_NOTE, OUTRO_SEC, SMALL_PHOTO_NOTE, SAME_STYLE_TURNS, STYLE_TURNS, autoStyles, checkIssues, cuesSrt, filmCues, filmFixPrompt, filmReviewPrompt, freezeIssues, parseFreeze, filmWatchPrompt, guideExcerpt, isStyleChange, listStyles, mixProblem, parseBlack, parseFilmCheck, parseFilmReview, parseFilmWatch, parseProposal, realitySection, reviewTimes, safeArg, safeZone, styleDebate, styledFilmPrompt } from "../src/integrations/video/styledFilm.js";
 import { rightsChecks } from "../src/integrations/video/seo.js";
-import { filmMetrics, formatFilmMetrics } from "../src/integrations/video/filmMetrics.js";
+import { numbersIn, sentencesOf } from "../src/integrations/video/script.js";
+import { filmMetrics, formatFilmMetrics, isGeometry } from "../src/integrations/video/filmMetrics.js";
 import { scriptCritiquePrompt, scriptReviewPrompt } from "../src/integrations/video/collab.js";
 import { parseScript, polishPrompt, researchPrompt, scriptLint, scriptPrompt } from "../src/integrations/video/script.js";
 import type { Renderer } from "../src/integrations/video/render.js";
@@ -514,6 +515,40 @@ export function closeServer() {}
     expect(report.defects.some((d) => d.text === "trang trí")).toBe(false);
   });
 
+  it("measures how wide a main photograph is shown: one alone, a before/after pair, a logo, and no measuring without --photos", async () => {
+    const run = async (boxes: object[], extra: string[]) => {
+      const lib = await tmp();
+      await mkdir(path.join(lib, "core", "render"), { recursive: true });
+      await writeFile(path.join(lib, "core", "render", "page.mjs"), `export async function openDemo() {
+  globalThis.window = { DUR: 3, render() {}, TEXTS: () => ${JSON.stringify([{ id: "__subtitle__", text: "x", x0: 100, y0: 1440, x1: 900, y1: 1600, pass: true }, ...boxes])} };
+  return { browser: { close: async () => {} }, page: { evaluate: async (fn, arg) => fn(arg) } };
+}
+export function closeServer() {}
+`);
+      const project = await tmp();
+      const main = path.join(project, "main-photos.txt");
+      await writeFile(main, "src-1-2.jpg\nsrc-2-2.jpg\n");
+      const out = await promisify(execFile)(process.execPath, ["src/integrations/video/filmCheck.mjs", project, "--lib", lib, "--size", "1080x1920", "--safe", safeArg("short"), ...extra.map((x) => (x === "MAIN" ? main : x)), "--json"]).then((r) => r.stdout, (e) => e.stdout as string);
+      return parseFilmCheck(out)!;
+    };
+    const photo = (file: string, width: number, more: object = {}) => ({ id: `photo:${file}`, text: "", x0: 56, y0: 400, x1: 56 + width, y1: 900, pass: true, photo: true, ...more });
+    const flags = ["--photos", "0.70,0.40", "--main", "MAIN"];
+    // 400 px of a 968 px safe width is 41%: too small alone, enough as one of a pair.
+    const alone = await run([photo("src-1-2.jpg", 400)], flags);
+    expect(alone.defects).toMatchObject([{ kind: "small", text: "photo:src-1-2.jpg", share: 0.41 }]);
+    expect(alone.photos).toEqual([{ id: "photo:src-1-2.jpg", share: 0.41 }]);
+    expect((await run([photo("src-1-2.jpg", 900)], flags)).defects).toEqual([]);
+    expect((await run([photo("src-1-2.jpg", 440), photo("src-2-2.jpg", 440, { x0: 56 })], flags)).defects).toEqual([]);
+    expect((await run([photo("src-1-2.jpg", 440), photo("src-2-2.jpg", 300)], flags)).defects.map((d) => d.text)).toEqual(["photo:src-2-2.jpg"]);
+    expect((await run([photo("src-1-2.jpg", 200, { logo: true }), photo("headline-1.png", 200, { headline: true }), photo("other.jpg", 200)], flags)).defects).toEqual([]);
+    expect((await run([photo("src-1-2.jpg", 400)], [])).defects).toEqual([]);
+    const note = checkIssues(alone.defects, [{ start: 0, end: 10 }])[0];
+    expect(note.problem.startsWith(SMALL_PHOTO_NOTE)).toBe(true);
+    expect(note.problem).toContain("41%");
+    expect(note.fix).toContain("85%");
+    expect(isGeometry(note)).toBe(false);
+  });
+
   it("asks for credit: true on credit lines and for a moving frame while the voice speaks", () => {
     const style = { slug: "blueprint", name: "Blueprint", category: "Lines", line: "A plan draws itself.", uses: [] };
     const base = { lib: "/lib", style, project: "/job/film", script: script as any, format: "short" as const, seconds: 12, check: true };
@@ -582,6 +617,32 @@ export function closeServer() {}
     expect(text).toContain("1 lần, 6 lượt, 7 phút");
     expect(filmMetrics({ ...job, styled: { ...job.styled, mix: { lufs: -17, truePeak: -1.4 } } })!.mix!.ok).toBe(false);
     expect(filmMetrics({ id: "x", styled: { name: "B" } } as any)).toBeUndefined();
+  });
+
+  it("counts the numbers a listener hears and the sentences of a scene, and reads the narration and the photographs into the metrics", () => {
+    expect(numbersIn("Tỉ số 2-1, đội hình 4-3-3, giá 1.250.000 đồng từ 12/2026")).toBe(4);
+    expect(sentencesOf("Giá 1.250.000 đồng. Rẻ hơn hẳn! Vì sao?")).toEqual(["Giá 1.250.000 đồng.", "Rẻ hơn hẳn!", "Vì sao?"]);
+    const job = {
+      id: "vid-1-wxyz",
+      script: {
+        scenes: [
+          { lines: [{ text: "Một. Hai. Ba câu." }], onScreenText: "3" },
+          { lines: [{ text: "Tỉ số 2-1, đội hình 4-3-3." }, { text: "Hết." }] },
+        ],
+      },
+      styled: { name: "B", builtKey: "k", spans: [{ scene: 1, start: 0, end: 10 }] },
+    } as any;
+    const credits = "VOICE\nphoto: sources/headline-1.png | A\nphoto: sources/src-1-2.jpg | B\nphoto: sources/src-2-2.jpg | C\n";
+    const m = filmMetrics(job, Date.now(), { credits })!;
+    expect(m.script).toEqual({ words: 11, scenes: 2, withText: 1, longScenes: 1, manyNumbers: 1 });
+    expect(m.filmRate).toBe(1.1);
+    expect(m.photos).toEqual({ used: 2, headlines: 1 });
+    const text = formatFilmMetrics(m);
+    expect(text).toContain("8. Lời đọc: 11 tiếng, 1,1 tiếng/giây; chữ khoá 1/2 cảnh; 1 cảnh quá 2 câu; 1 câu nhiều số");
+    expect(text).toContain("9. Ảnh: 2 ảnh (+1 ảnh tiêu đề)");
+    const bare = formatFilmMetrics(filmMetrics({ id: "vid-1-wxyz", styled: { name: "B", builtKey: "k" } } as any)!);
+    expect(bare).toContain("8. Lời đọc: chưa có");
+    expect(bare).toContain("9. Ảnh: chưa có");
   });
 
   it("looks at a built film where its words are said, and turns what the reviewer saw into notes for the builder", () => {
@@ -945,16 +1006,17 @@ describe("video tools in the pipeline", () => {
     const muse: any = { role: "muse", media: async () => [], send: async () => ({ role: "muse", content: "AGREE: YES" }) };
     const svc = new VideoService(deps({ claude: agent("claude"), gemini: agent("gemini"), muse, collab: { claudeModel: "c", geminiModel: "g", rounds: 2 }, styledFilm: { lib } }, await tmp()));
     await svc.init();
-    const job: any = await svc.createExplainer({ topic: "Vì sao trời xanh", engine: "styled", style: "blueprint" });
+    const job: any = await svc.createExplainer({ topic: "Vì sao trời xanh", engine: "styled", style: "blueprint", duration: "1-2m" });
     await until(() => job.stage === "script_review");
-    expect(job.styled).toMatchObject({ slug: "blueprint", by: "ceo", agreed: true });
+    expect(job.styled).toMatchObject({ slug: "blueprint", by: "ceo", agreed: true, viewer: { words: [230, 300] } });
     expect(prompts.find((p) => p.startsWith("STYLE PICK:"))).toContain("chosen by the owner");
     await expect(svc.setFilmStyle(job.id, "blueprint")).rejects.toThrow(/đang dùng/);
     await expect(svc.setFilmStyle(job.id, "nope")).rejects.toThrow(/phong cách/);
     const before = prompts.length;
+    job.styled.viewer = { words: [230, 300] };
     await svc.setFilmStyle(job.id, "chalkboard");
     await until(() => job.stage === "script_review");
-    expect(job.styled).toMatchObject({ slug: "chalkboard", name: "Chalkboard", by: "ceo", idea });
+    expect(job.styled).toMatchObject({ slug: "chalkboard", name: "Chalkboard", by: "ceo", idea, viewer: { words: [230, 300] } });
     const rewrite = prompts.slice(before).find((p) => p.startsWith("VIDEO SCRIPT:"))!;
     expect(rewrite).toContain('animation draws in the "Chalkboard" style');
     expect(rewrite).toContain("Đổi phong cách phim sang");

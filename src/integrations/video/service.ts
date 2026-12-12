@@ -44,7 +44,7 @@ import { renderHyperframesScene } from "./hyperframes.js";
 import { loadPromptLibrary, type PromptLibrary } from "./promptLibrary.js";
 import { produceStyled, type StyledHost } from "./styledRun.js";
 import { VideoLessons, lessonProposalPrompt, parseLessonProposal } from "./lessons.js";
-import { CLOSE_PAUSE_SEC, STYLE_CHANGE, declinedNotes, isStyleChange, countingClaude, listStyles, styleDebate, type FilmStyle, type StyledState } from "./styledFilm.js";
+import { CLOSE_PAUSE_SEC, STYLE_CHANGE, declinedNotes, isStyleChange, countingClaude, listStyles, newViewerRules, styleDebate, type FilmStyle, type StyledState } from "./styledFilm.js";
 import { fileURLToPath } from "node:url";
 import { langOf, type Language } from "./types.js";
 import { spokenScores } from "./spokenText.js";
@@ -1128,7 +1128,7 @@ export class VideoService extends EventEmitter {
         voice: input.voice?.trim() || undefined,
         language,
         engine: "styled",
-        styled: { ...(style ? { slug: style.slug, name: style.name, by: "ceo" as const } : { slug: "", name: "", by: "ai" as const }), ...(input.autoApprove === true || String(input.autoApprove) === "true" ? { autoApprove: true } : {}), ending: 1 as const },
+        styled: { ...(style ? { slug: style.slug, name: style.name, by: "ceo" as const } : { slug: "", name: "", by: "ai" as const }), ...(input.autoApprove === true || String(input.autoApprove) === "true" ? { autoApprove: true } : {}), ending: 1 as const, viewer: newViewerRules({ format: parseFormat(input.format), duration: parseDuration(input.duration, parseFormat(input.format)), language }) },
         ...(input.sourcePhotos === true || String(input.sourcePhotos) === "true" ? { sourcePhotos: { on: true as const } } : {}),
         collab: { scenes: [], debate: [] },
         ...controls,
@@ -2110,7 +2110,7 @@ export class VideoService extends EventEmitter {
     if (job.stage !== "script_review") throw new UserError("Video này không còn ở bước duyệt kịch bản.");
     if (!style) throw new UserError("Chọn một phong cách phim.");
     if (style.slug === job.styled?.slug) throw new UserError("Phim đang dùng phong cách này.");
-    job.styled = { slug: style.slug, name: style.name, by: "ceo", autoApprove: job.styled?.autoApprove, usage: job.styled?.usage, ending: job.styled?.ending };
+    job.styled = { slug: style.slug, name: style.name, by: "ceo", autoApprove: job.styled?.autoApprove, usage: job.styled?.usage, ending: job.styled?.ending, viewer: job.styled?.viewer };
     // Only the last change of style stands: an earlier one would tell the writers to draw for a style the film no longer has.
     job.feedback = job.feedback.filter((f) => !isStyleChange(f));
     job.feedback.push(`${STYLE_CHANGE}"${style.name}": giữ lời đọc, viết lại phần hình ("visual") của từng cảnh cho hợp phong cách và hướng hình mới.`);

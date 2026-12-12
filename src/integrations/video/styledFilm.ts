@@ -5,11 +5,12 @@ import type { Agent, TokenUsage } from "../../types.js";
 import { AUDIENCE, referenceBlock } from "./brief.js";
 import type { CollabCtx, CollabWho } from "./collab.js";
 import type { PromptLibrary } from "./promptLibrary.js";
-import { extractJson, lengthOf, photosOf, withLanguage, withSetting } from "./script.js";
+import { FILM_WORDS, durationOf, extractJson, lengthOf, photosOf, withLanguage, withSetting } from "./script.js";
 import { claudeWorkSandboxProfile } from "./sandbox.js";
+import { FILM_PHOTOS, isMainPhoto, viewerOf, type PhotoRules, type ViewerRules } from "./viewerRules.js";
 import { lessonBlock, type LessonRef } from "./lessonBlock.js";
 import { sourceTag, type SourceRef } from "./newsSources.js";
-import { langOf, type Audience, type Language, type Script, type SourcePhoto, type VideoFormat, type VideoJob } from "./types.js";
+import { langOf, type Audience, type Language, type Script, type SourcePhoto, type VideoDuration, type VideoFormat, type VideoJob } from "./types.js";
 
 /**
  * Films in one of the code-made styles of Lemo-Opuscar
@@ -160,11 +161,23 @@ export function countingClaude(claude: Agent, st: () => StyledState | undefined,
 export const CLOSE_PAUSE_SEC = 1;
 export const OUTRO_SEC = 3;
 
+/** The viewer rules a new styled film gets: Vietnamese films of a length that has a target. */
+export function newViewerRules(o: { format: VideoFormat; duration?: VideoDuration; language?: Language }): ViewerRules | undefined {
+  if (langOf(o) !== "vi") return undefined;
+  const words = FILM_WORDS[durationOf(o)];
+  const z = safeZone(o.format);
+  const safeWidth = FRAME[o.format].w - z.left - z.right;
+  const { max, main, check, pair, upscale } = FILM_PHOTOS;
+  return { ...(words ? { words } : {}), sight: 1, photos: { max, main, check, pair, minWidth: Math.ceil((main * safeWidth) / upscale) } };
+}
+
 export interface StyledState {
   slug: string;
   name: string;
   /** Made under the ending rules of 2026-12-09: a pause before the last scene and an outro after the last word. Films built before it have none and are never rebuilt for it. */
   ending?: 1;
+  /** What the viewer-feedback rules fix for this film (viewerRules.ts); copied at the order, so a film without it keeps the older rules. */
+  viewer?: ViewerRules;
   /** Set in the form: the script review is approved by itself, the video runs on to the final review. */
   autoApprove?: boolean;
   /** Claude's token use over the whole making of this film. */
@@ -203,6 +216,8 @@ export interface StyledState {
   lessonsAt?: string;
   /** The measured mix of the film as it stands. */
   mix?: { lufs: number; truePeak: number };
+  /** Photographs the geometry check saw of a film with the photo rules: how many large ones were shown and the median share of the safe width they filled. */
+  photos?: { shown: number; medianShare: number };
 }
 
 // ---------------- the style and the look: Claude ↔ Gemini ----------------
@@ -266,7 +281,7 @@ function shortCatalog(styles: FilmStyle[], full: string[]): string {
 const IDEA_FIELD = `the visual direction in Vietnamese, 4–7 sentences: the world everything is drawn in; how the 3–6 things of the brief's section 6 look in this style; the one recurring element that carries the viewer from scene to scene; how numbers and key terms are shown; the opening image`;
 
 const head = (job: VideoJob, brief: string, role: string) =>
-  `You are ${role} of a Vietnamese explainer channel. The film is drawn in code (canvas / WebGL animation rendered frame by frame${photosOf(job) ? ", with a few real photographs or logos from the news sources placed in the style's world" : " — no photographs"}; never a generated picture) in ONE style of the Lemo-Opuscar library, over a narration recorded from a script that will be written after this choice.
+  `You are ${role} of a Vietnamese explainer channel. The film is drawn in code (canvas / WebGL animation rendered frame by frame${photosOf(job) ? (viewerOf(job)?.photos ? ", with real photographs from the news sources as the main picture of every scene about a real place, person or thing; the style lives in the photograph's border and in the strokes drawn over it" : ", with a few real photographs or logos from the news sources placed in the style's world") : " — no photographs"}; never a generated picture) in ONE style of the Lemo-Opuscar library, over a narration recorded from a script that will be written after this choice.
 Topic: ${job.topic}
 Format: ${lengthOf(job)}
 ${job.audience ? `Audience: ${AUDIENCE[job.audience].rule}\n` : ""}${job.notes ? `Notes from the channel owner: ${job.notes}\n` : ""}--- Research brief ---
@@ -503,6 +518,10 @@ export const safeArg = (format: VideoFormat): string => {
 /** The id the page gives the subtitle box in window.TEXTS, and the name of the geometry check copied into each project. */
 export const SUBTITLE_ID = "__subtitle__";
 export const FILM_CHECK = "film-check.mjs";
+/** The names of the photographs large enough to be a scene's main picture, one per line: the geometry check measures only those. */
+export const MAIN_PHOTOS = "main-photos.txt";
+/** What the geometry check takes to measure photograph sizes; empty for a film without the photo rules. */
+export const photoArgs = (r: PhotoRules | undefined, project: string): string => (r ? ` --photos ${r.check},${r.pair} --main ${q(`${project}/${MAIN_PHOTOS}`)}` : "");
 /** What the pipeline hands every build so the builder need not read narration.json or write the mixing plumbing again: a sheet of the scenes, and numpy helpers for the mix (mixKit.py). */
 export const SCENES_SHEET = "SCENES.md";
 export const MIX_KIT = "mixkit.py";
@@ -534,6 +553,10 @@ const filmScenes = (script: Script, refs?: SourceRef[], lang: Language = "vi") =
   script.scenes.map((s, i) => ({ scene: i + 1, kind: s.kind, beat: s.beat, sourceTag: sourceTag(s.source, refs, lang), narration: s.lines.map((l) => l.text).join(" "), onScreenText: s.onScreenText || undefined, picture: s.visual, showsWhenSaid: s.triggerWord }));
 
 export type FilmBrief = {
+  /** Photograph sizes of a film with the viewer rules; the build brief and the viewers' prompts read the numbers from here. */
+  photoRules?: PhotoRules;
+  /** The film is read with the sound off too (viewerRules.ts `sight`): key texts are labels fixed to the things they name. */
+  sight?: boolean;
   /** Lessons the owner approved for the build, as plain texts; not part of the build key. */
   lessons?: string[];
   /** Seconds of closing picture after the last word (films made under the ending rules). */
@@ -679,23 +702,32 @@ function safeZoneLine(format: VideoFormat): string {
 }
 
 /** Said to a reviewer of a film that may show real photographs, so that a photograph is not reported as a fault in itself. */
-const PHOTO_REVIEW = "in code, with real photographs from news sources or Wikimedia Commons placed in it on purpose (a photograph is not a fault, and neither is a screenshot of a news headline shown with its credit; one without a readable credit line, stretched, recoloured, covering the whole frame, or a headline too small or too short to read is)";
+const photoReview = (big?: boolean): string =>
+  `in code, with real photographs from news sources or Wikimedia Commons placed in it on purpose (a photograph is not a fault, and neither is a screenshot of a news headline shown with its credit; one without a readable credit line, stretched, recoloured, ${big ? "" : "covering the whole frame, "}or a headline too small or too short to read is${big ? "; so is a scene's main photograph left small, far below the width of the frame, where it could be large" : ""})`;
 
 /** The brief's section on real photographs: what may be shown, how it is placed and credited, and where the pictures lie. */
+/** The size rule of the main photograph, in pixels of this format's safe zone. */
+function bigPhotoRule(r: PhotoRules, format: VideoFormat, project: string): string {
+  const z = safeZone(format);
+  const { w, h } = FRAME[format];
+  const px = Math.round(r.main * (w - z.left - z.right));
+  return `A photograph marked [main] is the main picture of its scene: at least ${Math.round(r.main * 100)}% of the safe width wide (${px} px of ${w - z.left - z.right}), as tall as the drawing area allows (down to ${Math.round(z.drawing * h)} px), inside the safe zone${z.lowerRight ? " (the right margin is wider in the lower part)" : ""}. Crop it, never stretch it. Give it life: push in or drift 3–6% while it is shown. The style lives in its border (paper edge, tape, pin, frame) and in the strokes drawn over it (circle, arrow, label, number). It may be smaller only as one of a before/after pair (each at least ${Math.round(r.pair * 100)}% of the safe width), as a logo, as a headline screenshot, or when it is not marked [main]. Declare every photograph in window.TEXTS as {id: "photo:<file as in photos.json>", text: "", x0, y0, x1, y1, pass: true, photo: true} (logo: true for a logo, headline: true for a headline screenshot): the check reads its width from there and lists the names of the [main] ones in ${q(`${project}/${MAIN_PHOTOS}`)}.`;
+}
+
 function photoSection(o: FilmBrief): string {
   const items = o.photos?.items ?? [];
-  const list = items.slice(0, 24).map((p) => `  · sources/${p.file} · ${p.site} · ${(p.caption || p.alt || p.kind).replace(/\s+/g, " ").slice(0, 100)}`).join("\n");
+  const list = items.slice(0, 24).map((p) => `  · sources/${p.file}${isMainPhoto(p, o.photoRules) ? " [main]" : ""} · ${p.site} · ${(p.caption || p.alt || p.kind).replace(/\s+/g, " ").slice(0, 100)}`).join("\n");
   return `- Real photographs: the owner allows real photographs and logos in this film, never pictures made by an AI. ${items.length ? `${items.length} were downloaded from the news pages given as sources (the list is sources/photos.json, the pictures lie in ${q(`${o.project}/sources`)}):\n${list}\n  ` : "None could be downloaded from the sources. "}${o.photos?.commons ? `Pictures that fit a scene but are not in the list (a general view, an object) come from Wikimedia Commons: \`node commons-photo.mjs "<english search words>"\` run in ${q(o.project)} saves a few into sources/commons and adds them to photos.json with their author and licence. ` : ""}This script and this tool are the only ways a photograph reaches the film: download nothing else from the web.
-  · Look at a picture (Read it) before you use it. A scene whose "visual" says "photo: …", or whose narration names the very thing, event, person or team in a picture, may show it; a scene with nothing fitting is drawn as usual. At most one photograph per scene and six in the whole film.
-  · A photograph is an object inside the style's world — printed and taped on the page, pinned to the board, framed in the scene, as STYLE.md's materials allow — never filling the frame. Keep it as it is: no stretching, no recolouring, no editing of its content, a logo with its own proportions and colours. It arrives and leaves with the scene's trigger like any other element.
-${items.some((p) => p.kind === "headline") ? `  · Headline screenshots (sources/headline-*.png, kind "headline" in photos.json): a cut of the article's own page — section, headline, author and date. Show it as an object of the style's world (a clipping, a printout, a phone screen), never filling the frame, never recoloured or retouched, for at least 2.5 s, and mark the words the narration quotes (underline or highlight in the style's own mark). Its credit reads "Ảnh chụp: <site>, <date>" ("Screenshot: …" in English). At most two in the film, apart from the six photographs. If a screenshot is unreadable, cut off or covered by the site's own interface, draw a headline card instead: the outlet's name, the exact headline and the date from photos.json in the style's own type — never a paraphrase, never the outlet's logo redrawn. Its CREDITS line: \`photo: sources/<file> | <site> | © <site>, ảnh chụp tiêu đề, trích dẫn tin tức | <page url>\`.
+  · Look at a picture (Read it) before you use it. A scene whose "visual" says "photo: …", or whose narration names the very thing, event, person or team in a picture, may show it; a scene with nothing fitting is drawn as usual. ${o.photoRules ? `At most one photograph per scene (two only for a before/after pair) and ${o.photoRules.max} in the whole film.` : "At most one photograph per scene and six in the whole film."}
+  · ${o.photoRules ? bigPhotoRule(o.photoRules, o.format, o.project) : "A photograph is an object inside the style's world — printed and taped on the page, pinned to the board, framed in the scene, as STYLE.md's materials allow — never filling the frame."} Keep it as it is: no stretching, no recolouring, no editing of its content, a logo with its own proportions and colours. It arrives and leaves with the scene's trigger like any other element.
+${items.some((p) => p.kind === "headline") ? `  · Headline screenshots (sources/headline-*.png, kind "headline" in photos.json): a cut of the article's own page — section, headline, author and date. Show it as an object of the style's world (a clipping, a printout, a phone screen), never filling the frame, never recoloured or retouched, for at least 2.5 s, and mark the words the narration quotes (underline or highlight in the style's own mark). Its credit reads "Ảnh chụp: <site>, <date>" ("Screenshot: …" in English). At most two in the film, apart from the ${o.photoRules ? o.photoRules.max : "six"} photographs. If a screenshot is unreadable, cut off or covered by the site's own interface, draw a headline card instead: the outlet's name, the exact headline and the date from photos.json in the style's own type — never a paraphrase, never the outlet's logo redrawn. Its CREDITS line: \`photo: sources/<file> | <site> | © <site>, ảnh chụp tiêu đề, trích dẫn tin tức | <page url>\`.
 ` : ""}  · A credit line is on screen as long as a photograph is: "Ảnh: <site>" (or "Ảnh: <author> / Wikimedia Commons, <licence>"; in English "Photo: …"), small, inside the safe zone, declared in window.TEXTS with pass: true and credit: true.
   · Every photograph used gets one line in CREDITS, exactly: \`photo: sources/<file> | <site or author> | <licence, or "© <site>, news quotation"> | <page url>\`.
 `;
 }
 
 /** The command that checks the page's text boxes against the safe zone, as the builder runs it. */
-const checkCommand = (o: Pick<FilmBrief, "project" | "lib" | "format">) => `node ${q(`${o.project}/${FILM_CHECK}`)} ${q(o.project)} --lib ${q(o.lib)} --size ${sizeOf(o.format)} --safe ${safeArg(o.format)}`;
+const checkCommand = (o: Pick<FilmBrief, "project" | "lib" | "format" | "photoRules">) => `node ${q(`${o.project}/${FILM_CHECK}`)} ${q(o.project)} --lib ${q(o.lib)} --size ${sizeOf(o.format)} --safe ${safeArg(o.format)}${photoArgs(o.photoRules, o.project)}`;
 
 export function styledFilmPrompt(
   o: FilmBrief & {
@@ -740,7 +772,7 @@ ${o.audience ? `- Audience: ${AUDIENCE[o.audience].rule} It decides how many lab
 - Voice: already recorded — ${q(`${o.project}/narration.wav`)} (${o.seconds.toFixed(1)} s). Do not synthesize another voice, do not transcribe it, do not cut or stretch it. ${o.outro ? `The film lasts the narration plus the outro: ${o.outro} s after the last word (narration.json "outro"), so it ends at about ${(o.seconds + o.outro).toFixed(1)} s.` : "The film lasts the narration plus about one second."}
 - Timings: ${q(`${o.project}/narration.json`)}, in seconds from the start. "scenes": when each scene's narration starts and ends, for most a "trigger" — the words that name what the scene shows ("showsWhenSaid" below) and the second they are said — and, on a scene the script marks as a turn or a peak, "pauseBefore": the seconds of silence put in before it. "cues": the subtitles, already grouped (each holds at least 1.8 s and its spoken time plus 0.6 s). "lines" and "words": the same narration in short phrases and single words.${o.kit ? ` ${q(`${o.project}/${SCENES_SHEET}`)} lists every scene with its seconds, trigger, pause and what it shows: read it instead of parsing narration.json. ${q(`${o.project}/${MIX_KIT}`)} is ready-made plumbing for your mixing script (numpy, scipy, soundfile; run it with ${q(`${o.lib}/.venv/bin/python`)}): load_voice, spoken_mask, quiet_mask, duck, place, bp/lp/hp, write_stems, write_mix, gap_lu — its docstring shows the shape. The music, the foley and the accents themselves are still yours, in the instruments of the style.` : ""}
 - Trigger contract: each scene's picture runs over its own stretch, never before its scene starts. What the trigger words name — the thing itself and any word or number drawn on it — begins to appear 0.25–0.45 s BEFORE the trigger second and stands complete and readable 0.4 s after it at the latest. Nothing that belongs to a trigger is half-drawn or half-written 0.6 s after it.
-- "onScreenText" in the script is the scene's one hero number or key term: draw it once, as part of the picture and in the style's own type — not as a card or dark bar laid over the top, and not a second time beside the same words in the picture. Smaller labels on a diagram come from "picture".
+- "onScreenText" in the script is the scene's one hero number or key term: draw it once, as part of the picture and in the style's own type — not as a card or dark bar laid over the top, and not a second time beside the same words in the picture. Smaller labels on a diagram come from "picture".${o.sight ? `\n- Every key text is a label fixed to the thing it names (on the photograph, beside the bar, under the person), shown at its trigger word as above, and on screen at least 2 seconds. Capital letters at least 5% of the frame's short side tall (54 px on a 1080-wide frame), so a phone reads it. The picture shows the thing itself, as the script's "picture" says, not a figure of speech standing in for it.` : ""}
 - "kind" says what a scene's picture does (concept, compare, process, example, motion); "beat" marks the turn of the story or its peak, where the silence before it is yours to use.
 ${o.outro ? `- The ending (the last scene and the outro): the last scene is the close — the line the viewer leaves with. Before it the narration pauses (its "pauseBefore"): let the music and the foley fall away there so the line lands in near silence, then bring the score back under it. Over the outro nothing new arrives: the closing picture completes and holds — the film's main elements gathered into one final composition, or the opening picture returning changed by what the film showed — with only quiet ambient drift. The score reaches a final cadence in the style's instruments within the outro and decays naturally to silence on the last frame: never cut it off, never let it go silent before the outro is half over. The subtitles end with the voice. No end card, no call to subscribe, no channel logo.${o.sourceLine ? `\n  During the outro a small line reads exactly ${JSON.stringify(o.sourceLine)}: in the style's quiet type, inside the safe zone, away from the closing picture's focus, declared in window.TEXTS with pass: true and credit: true.` : ""}\n` : ""}${o.script.scenes.some((sc) => sourceTag(sc.source, o.sources, langOf(o))) ? `- Source tags: a scene with "sourceTag" shows it as written, small (about the size of a photograph's credit line), in the style's quiet type, inside the safe zone and clear of the subtitle box, from the scene's trigger (or its start) to its end; declare it in window.TEXTS with pass: true and credit: true. A scene that also shows a photograph may put its credit and the tag on one line.\n` : ""}- Motion craft (every scene; the narration is the clock, so none of this moves a trigger):
   · Easing by role: things that appear decelerate into place (ease-out); things that leave accelerate away (ease-in); things that move within the frame ease in and out. Linear only for loops and continuous drift.
@@ -774,7 +806,7 @@ const filmSandbox = (o: FilmBrief) =>
   });
 
 /** What the pipeline itself puts into a project folder: anything else there is the work of an earlier run. */
-const OURS = new Set(["narration.wav", "narration.json", "subtitles_vi.srt", "subtitles_en.srt", FILM_CHECK, "sources", "commons-photo.mjs", SCENES_SHEET, MIX_KIT]);
+const OURS = new Set(["narration.wav", "narration.json", "subtitles_vi.srt", "subtitles_en.srt", FILM_CHECK, MAIN_PHOTOS, "sources", "commons-photo.mjs", SCENES_SHEET, MIX_KIT]);
 
 /** Builds the film; returns its path. The project folder stays, so a retry continues from what was built. */
 export async function buildStyledFilm(claude: Agent, o: FilmBrief & { model?: string; resumed?: boolean }, signal?: AbortSignal): Promise<string> {
@@ -940,16 +972,18 @@ ${format === "short" ? `- Text or the subtitle where the app's own interface cov
 - A ${when} that is empty, broken or plainly unfinished, or drawn in another look than the rest.${tags ? "\n- A source tag or photo credit that is missing or unreadable." : ""}`;
 };
 
-export function filmReviewPrompt(o: { language?: Language; /** The film may show real photographs. */ photos?: boolean; title: string; style: FilmStyle; format: VideoFormat; idea?: string; frames: FilmFrame[]; /** Earlier rounds: what was reported and what the builder answered. */ earlier?: { issues: FilmIssue[]; answer: string }[] }): string {
+const SIGHT_REVIEW = "- With the sound off: a scene whose point cannot be got from its picture and key words (a figure of speech nobody would read, a missing key text, a key text too small to read on a phone).";
+
+export function filmReviewPrompt(o: { sight?: boolean; /** Photographs are meant to be large (viewer rules). */ bigPhotos?: boolean; language?: Language; /** The film may show real photographs. */ photos?: boolean; title: string; style: FilmStyle; format: VideoFormat; idea?: string; frames: FilmFrame[]; /** Earlier rounds: what was reported and what the builder answered. */ earlier?: { issues: FilmIssue[]; answer: string }[] }): string {
   const en = langOf(o) === "en";
-  return withLanguage(o, `FILM REVIEW: You are the second pair of eyes on a finished ${en ? "English" : "Vietnamese"} explainer film (${SIZE[o.format]}, title "${o.title}"). It was drawn ${o.photos ? PHOTO_REVIEW : "entirely in code"}, in the "${o.style.name}" style (${o.style.line || o.style.category}), by one builder who has only checked its own work. Open every image file listed below (they are in your current folder) and look at each before you answer.
+  return withLanguage(o, `FILM REVIEW: You are the second pair of eyes on a finished ${en ? "English" : "Vietnamese"} explainer film (${SIZE[o.format]}, title "${o.title}"). It was drawn ${o.photos ? photoReview(o.bigPhotos) : "entirely in code"}, in the "${o.style.name}" style (${o.style.line || o.style.category}), by one builder who has only checked its own work. Open every image file listed below (they are in your current folder) and look at each before you answer.
 ${o.idea ? `Agreed visual direction: ${o.idea}\n` : ""}
 ${o.frames
   .map((f) => `${path.basename(f.file)} — ${f.outro ? `outro, ${f.at.toFixed(1)} s (the narration has ended)` : `scene ${f.scene}, ${f.at.toFixed(1)} s`}\n  ${f.outro ? "heard and subtitled now: nothing" : `heard and subtitled now: "${f.said}"`}\n  the scene should show: ${f.picture}${f.trigger ? `\n  the words "${f.trigger}" were said ${TRIGGER_LOOK_SEC} s before this frame: what they name must be complete in it` : ""}`)
   .join("\n")}
 
 Report only what a viewer on a phone would see as a mistake:
-${reviewList(en, o.format, "frame")}
+${reviewList(en, o.format, "frame")}${o.sight ? `\n${SIGHT_REVIEW}` : ""}
 The style is deliberate: its palette, texture, simplification and sparse frames are not mistakes. When a frame is fine, leave it out.
 ${o.earlier?.length ? `--- Earlier rounds: your notes and what the builder answered after fixing ---\n${o.earlier.map((r, k) => `Round ${k + 1}:\n${r.issues.map((x, n) => `${n + 1}. Scene ${x.scene}, ${x.at.toFixed(1)} s — ${x.problem}`).join("\n")}\nBuilder: ${r.answer.slice(-1500) || "(no answer)"}`).join("\n")}\nThese frames are of the film as it is now. Report what is still wrong or newly wrong; a note the builder declined with a sound reason is closed — do not raise it again.\n` : ""}
 Answer in Vietnamese with exactly one \`\`\`json block ("issues": [] when nothing is wrong):
@@ -986,9 +1020,9 @@ export interface WatchScene {
  * looking at single frames: the same mistakes, plus the ones only a video shows — motion, the
  * meeting of picture and voice, the sound itself.
  */
-export function filmWatchPrompt(o: { /** A film with an outro: the closing picture held after the last word. */ outro?: { start: number; end: number; sourceLine?: string }; language?: Language; /** The film may show real photographs. */ photos?: boolean; title: string; style: FilmStyle; format: VideoFormat; idea?: string; seconds: number; scenes: WatchScene[]; earlier?: { issues: FilmIssue[]; answer: string }[] }): string {
+export function filmWatchPrompt(o: { sight?: boolean; bigPhotos?: boolean; /** A film with an outro: the closing picture held after the last word. */ outro?: { start: number; end: number; sourceLine?: string }; language?: Language; /** The film may show real photographs. */ photos?: boolean; title: string; style: FilmStyle; format: VideoFormat; idea?: string; seconds: number; scenes: WatchScene[]; earlier?: { issues: FilmIssue[]; answer: string }[] }): string {
   const en = langOf(o) === "en";
-  return withLanguage(o, `FILM REVIEW: You are the second pair of eyes on a finished ${en ? "English" : "Vietnamese"} explainer film (${SIZE[o.format]}, ${o.seconds.toFixed(0)} seconds, title "${o.title}"), attached as a video. It was drawn ${o.photos ? PHOTO_REVIEW : "entirely in code"}, in the "${o.style.name}" style (${o.style.line || o.style.category}), by one builder who has only checked its own work. Watch the whole video from start to end, with its sound, before you answer.
+  return withLanguage(o, `FILM REVIEW: You are the second pair of eyes on a finished ${en ? "English" : "Vietnamese"} explainer film (${SIZE[o.format]}, ${o.seconds.toFixed(0)} seconds, title "${o.title}"), attached as a video. It was drawn ${o.photos ? photoReview(o.bigPhotos) : "entirely in code"}, in the "${o.style.name}" style (${o.style.line || o.style.category}), by one builder who has only checked its own work. Watch the whole video from start to end, with its sound, before you answer.
 ${o.idea ? `Agreed visual direction: ${o.idea}\n` : ""}
 The scenes, in seconds from the start of the video:
 ${o.scenes
@@ -999,7 +1033,7 @@ Report only what a viewer on a phone would see or hear as a mistake:
 ${reviewList(en, o.format, "moment", o.scenes.some((sc) => sc.sourceTag))}
 - Motion: the picture standing completely still for more than about 2.5 s while the narration goes on, a move that stutters or jumps, a flash or a black frame between scenes.
 - Picture against voice: a label or drawing that arrives clearly after the words that name it, or is gone before it can be read.
-- Sound: a voice that is cut off or distorted, music or effects that cover the narration, an effect plainly out of step with what happens on screen.
+${o.sight ? `${SIGHT_REVIEW}\n` : ""}- Sound: a voice that is cut off or distorted, music or effects that cover the narration, an effect plainly out of step with what happens on screen.
 ${o.outro ? `- The ending: the last line should land and the film then hold and resolve for about ${(o.outro.end - o.outro.start).toFixed(0)} seconds. Report a film that stops abruptly (picture or music cut while still moving), an outro that is a dead still frame in silence, or new information arriving in it.\n` : ""}The style is deliberate: its palette, texture, simplification, sparse frames and movement held on purpose (stop-motion steps, a hold on a finished drawing) are not mistakes. When a moment is fine, leave it out.
 ${o.earlier?.length ? `--- Earlier rounds: your notes and what the builder answered after fixing ---\n${o.earlier.map((r, k) => `Round ${k + 1}:\n${r.issues.map((x, n) => `${n + 1}. Scene ${x.scene}, ${x.at.toFixed(1)} s — ${x.problem}`).join("\n")}\nBuilder: ${r.answer.slice(-1500) || "(no answer)"}`).join("\n")}\nThis video is the film as it is now. Report what is still wrong or newly wrong; a note the builder declined with a sound reason is closed — do not raise it again.\n` : ""}
 Answer in Vietnamese with exactly one \`\`\`json block ("issues": [] when nothing is wrong), "at" being the second of the video where the mistake shows:
@@ -1047,7 +1081,7 @@ export function filmFixPrompt(o: FilmBrief & { issues: FilmIssue[]; mode?: FixMo
 ${list}
 
 ${how}, and where one note points at a cause that affects other scenes (a font ${en ? "with missing glyphs" : "without Vietnamese diacritics"}, a subtitle band over the action), fix it everywhere.
-${measured ? `A note marked [measured by code] was not seen by an eye: a script read every text box the page reports (window.TEXTS) against the safe zone, or ffmpeg measured the film (black frames, stretches where the whole frame stands still while the voice speaks, loudness, and the stems in out/stems: music and foley against the voice, short-term loudness — fix the levels in your mixing script, write the stems again, then mux again). The numbers are exact — move or resize the text, or correct what the page reports if the box is wrong; text the viewer is not meant to read in full may carry pass: true; a credit line keeps credit: true.\n` : ""}${o.earlier?.length ? `What you answered in the earlier round${o.earlier.length > 1 ? "s" : ""} (a fix made then stays made; a note you declined then and that is back needs a second look):\n${o.earlier.map((a, k) => `Round ${k + 1}: ${a.slice(-1200)}`).join("\n")}\n` : ""}${o.photos ? `The film may show real photographs and logos from sources/photos.json (and Wikimedia Commons through commons-photo.mjs): keep the rules of the build — a credit line on screen for each, a line in CREDITS, no stretching or recolouring, never filling the frame, at most one per scene.\n` : ""}${lessonBlock(o.lessons ?? [], "build")}Keep everything else as it is: the narration (${q(`${o.project}/narration.wav`)} and narration.json are not yours to change)${o.outro ? " and the pause before the close and the outro (narration.json \"outro\") with its closing picture and final cadence" : ""}, the style, the scenes that have no note, ${SIZE[o.format]}, 24 fps, the loudness${mode === "ceo" ? " unless a request is about it" : ""}. Never edit anything inside ${q(o.lib)}.
+${measured ? `A note marked [measured by code] was not seen by an eye: a script read every text box the page reports (window.TEXTS) against the safe zone, or ffmpeg measured the film (black frames, stretches where the whole frame stands still while the voice speaks, loudness, and the stems in out/stems: music and foley against the voice, short-term loudness — fix the levels in your mixing script, write the stems again, then mux again). The numbers are exact — move or resize the text, or correct what the page reports if the box is wrong; text the viewer is not meant to read in full may carry pass: true; a credit line keeps credit: true.\n` : ""}${o.earlier?.length ? `What you answered in the earlier round${o.earlier.length > 1 ? "s" : ""} (a fix made then stays made; a note you declined then and that is back needs a second look):\n${o.earlier.map((a, k) => `Round ${k + 1}: ${a.slice(-1200)}`).join("\n")}\n` : ""}${o.photos ? `The film may show real photographs and logos from sources/photos.json (and Wikimedia Commons through commons-photo.mjs): keep the rules of the build — a credit line on screen for each, a line in CREDITS, no stretching or recolouring, ${o.photoRules ? `at most one per scene (two for a before/after pair), a scene's main photograph [main] at least ${Math.round(o.photoRules.main * 100)}% of the safe width` : "never filling the frame, at most one per scene"}.\n` : ""}${lessonBlock(o.lessons ?? [], "build")}Keep everything else as it is: the narration (${q(`${o.project}/narration.wav`)} and narration.json are not yours to change)${o.outro ? " and the pause before the close and the outro (narration.json \"outro\") with its closing picture and final cadence" : ""}, the style, the scenes that have no note, ${SIZE[o.format]}, 24 fps, the loudness${mode === "ceo" ? " unless a request is about it" : ""}. Never edit anything inside ${q(o.lib)}.
 ${safeZoneLine(o.format)}
 Render the film again to ${q(`${o.project}/film.mp4`)} through mux.sh, look at the frames you fixed, and update ${srt} if a subtitle changed${mode === "ceo" ? ` and ${q(`${o.project}/poster.jpg`)} (a frame without subtitles) if the look of the film changed` : ""}.${o.check ? ` Before that render, \`${checkCommand(o)}\` must report nothing (when the page defines window.TEXTS).` : ""}
 
@@ -1065,8 +1099,10 @@ export async function fixStyledFilm(claude: Agent, o: FilmBrief & { issues: Film
 
 /** A defect the geometry check (film-check.mjs) found in the page's text boxes. */
 export interface CheckDefect {
-  kind: "outside" | "subtitle" | "overlap";
+  kind: "outside" | "subtitle" | "overlap" | "small";
   at: number;
+  /** "small": the photograph's width as a share of the safe width. */
+  share?: number;
   seconds: number;
   text: string;
   other?: string;
@@ -1074,14 +1110,15 @@ export interface CheckDefect {
 }
 
 /** What film-check.mjs --json printed: undefined when it could not check, or when the output is not its report. */
-export function parseFilmCheck(out: string): { defects: CheckDefect[]; subtitleSeen: boolean } | undefined {
+export function parseFilmCheck(out: string): { defects: CheckDefect[]; subtitleSeen: boolean; photos: { id: string; share: number }[] } | undefined {
   try {
     const o = JSON.parse(out.slice(out.indexOf("{")));
     if (o?.checked !== true || !Array.isArray(o.defects)) return undefined;
     const defects = o.defects.flatMap((d: any): CheckDefect[] =>
-      ["outside", "subtitle", "overlap"].includes(d?.kind) && Number.isFinite(Number(d?.at)) ? [{ kind: d.kind, at: Number(d.at), seconds: Number(d.seconds) || 0, text: str(d.text).slice(0, 80), other: str(d.other).slice(0, 80) || undefined, edge: str(d.edge) || undefined }] : [],
+      ["outside", "subtitle", "overlap", "small"].includes(d?.kind) && Number.isFinite(Number(d?.at)) ? [{ kind: d.kind, at: Number(d.at), seconds: Number(d.seconds) || 0, text: str(d.text).slice(0, 80), other: str(d.other).slice(0, 80) || undefined, edge: str(d.edge) || undefined, share: Number.isFinite(Number(d.share)) ? Number(d.share) : undefined }] : [],
     );
-    return { defects, subtitleSeen: o.subtitleSeen === true };
+    const photos = Array.isArray(o.photos) ? o.photos.flatMap((x: any) => (str(x?.id) && Number.isFinite(Number(x?.share)) ? [{ id: str(x.id), share: Number(x.share) }] : [])) : [];
+    return { defects, subtitleSeen: o.subtitleSeen === true, photos };
   } catch {
     return undefined;
   }
@@ -1090,7 +1127,10 @@ export function parseFilmCheck(out: string): { defects: CheckDefect[]; subtitleS
 const EDGE_VI: Record<string, string> = { left: "mép trái", right: "mép phải", top: "mép trên", bottom: "mép dưới" };
 
 /** The measured defects as notes for the builder, the longest-lasting first; a film has at most `max` of them in one round. */
-export function checkIssues(defects: CheckDefect[], scenes: { start: number; end: number }[], max = 12): FilmIssue[] {
+/** The start of the note about a main photograph shown small; the metrics leave these out of the text-position count. */
+export const SMALL_PHOTO_NOTE = 'Ảnh "';
+
+export function checkIssues(defects: CheckDefect[], scenes: { start: number; end: number }[], max = 12, mainShare = FILM_PHOTOS.main): FilmIssue[] {
   const sceneAt = (t: number) => {
     const k = scenes.findIndex((sc) => t >= sc.start && t < sc.end);
     return (k < 0 ? scenes.length : k + 1) || 1;
@@ -1103,7 +1143,9 @@ export function checkIssues(defects: CheckDefect[], scenes: { start: number; end
       const span = `trong ${d.seconds.toFixed(1)} giây`;
       const edge = EDGE_VI[d.edge ?? ""] ?? "mép khung";
       const text =
-        d.kind === "subtitle"
+        d.kind === "small"
+          ? { problem: `${SMALL_PHOTO_NOTE}${d.text.replace(/^photo:/, "")}" chỉ rộng ${Math.round((d.share ?? 0) * 100)}% bề ngang vùng an toàn ${span}`, fix: `Phóng ảnh chính lên ít nhất ${Math.round(mainShare * 100)}% bề ngang vùng an toàn (cắt khung, không kéo méo)` }
+          : d.kind === "subtitle"
           ? { problem: `Chữ "${d.text}" bị hộp phụ đề đè lên ${span}`, fix: "Dời chữ và hình lên trên dải phụ đề" }
           : d.kind === "overlap"
             ? { problem: `Chữ "${d.text}" đè lên chữ "${d.other ?? ""}" ${span}`, fix: "Tách hai khối chữ ra, hoặc cho hiện lệch thời điểm" }
