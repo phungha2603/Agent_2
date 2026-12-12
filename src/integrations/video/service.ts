@@ -18,11 +18,13 @@ import { sanitizeYoutubeTags, type Publisher } from "./publish.js";
 import type { Renderer } from "./render.js";
 import { lumreelsContent, lumreelsDuration, narrationMatch, type LumreelsClient, type LumreelsTemplate } from "./lumreels.js";
 import { spawn } from "node:child_process";
+import { readFileSync } from "node:fs";
 import { parsePolish, polishPrompt, scriptLint, biblePrompt, mockWriter, outlinePrompt, parseBible, parseScript, researchPrompt, scriptPrompt, spokenWords } from "./script.js";
 import { estimates, FLOW, type Engine } from "./eta.js";
 import { buildChapters, chapterBriefs, keyPointsBlock, mergeSeo, mockSeo, parseSeo, photoCreditLines, planChapters, publishText, rightsChecks, seoChecks, seoPrompt, type SeoPart } from "./seo.js";
 import { applyFx, cleanFx, NO_FX, isPlain, type VoiceFx } from "./voiceFx.js";
 import { downloadSourcePhotos } from "./sourcePhotos.js";
+import { OWN_BYTES, OWN_EXT, OWN_MAX, cleanOwnInput, mergeOwn, nextOwnFile, ownAsSource, ownNote, ownUsed } from "./ownPhotos.js";
 import { mergeBrowsed, type BrowseOptions, type BrowsedDoc } from "./newsShots.js";
 import { writeFileAtomic } from "../../store/atomicWrite.js";
 import { newsSourceLines } from "./newsSources.js";
@@ -54,7 +56,7 @@ import type { HeavyLock } from "./heavy.js";
 import type { HighlightJob } from "./highlights.js";
 import type { CutJob } from "./highlightCut.js";
 import type { ShareTarget } from "./share.js";
-import type { Callout, Character, ClipFlag, RenderInput, SceneAsset, Script, Series, SourcePhoto, VideoDuration, VideoFormat, VideoJob, VideoStage } from "./types.js";
+import type { Callout, Character, ClipFlag, RenderInput, OwnPhoto, SceneAsset, Script, Series, SourcePhoto, VideoDuration, VideoFormat, VideoJob, VideoStage } from "./types.js";
 
 /**
  * The Auto Video tab. One job at a time moves through
@@ -368,6 +370,7 @@ export class VideoService extends EventEmitter {
     // Clean up orphaned reference uploads older than 7 days in the background.
     const activeRefs = new Set(this.jobs.map((j) => j.reference).filter((r): r is string => Boolean(r)));
     void this.store.pruneOrphanRefs(activeRefs).catch(() => undefined);
+    void this.store.pruneOldUploads("photos").catch(() => undefined);
   }
 
   /** awesome-opus5-5-videos, written to data/video/prompt-library.md for Claude to search. */
@@ -393,6 +396,12 @@ export class VideoService extends EventEmitter {
     if (!FILE_RE.test(name) || !/^[\w-]+$/.test(id)) return undefined;
     const known = kind === "job" ? this.jobs.some((j) => j.id === id) : this.series.some((s) => s.id === id);
     return known ? path.join(kind === "job" ? this.jobDir(id) : this.seriesDir(id), name) : undefined;
+  }
+
+  /** Absolute path of a photograph the owner attached to a known job; undefined for anything else. */
+  ownFilePath(id: string, file: string): string | undefined {
+    if (!/^own-\d+\.(jpg|png|webp)$/.test(file) || !/^[\w-]+$/.test(id) || !this.jobs.some((j) => j.id === id)) return undefined;
+    return path.join(this.jobDir(id), "own", file);
   }
 
   /** What a share link shows of a job; undefined when the job is unknown. */
@@ -834,9 +843,11 @@ export class VideoService extends EventEmitter {
   }
 
   /** What the list leaves out of a video: the research and the AIs' talk. */
-  jobDetail(id: string): { research: string; debate: DebateEntry[] } {
+  jobDetail(id: string): { research: string; debate: DebateEntry[]; ownUsed?: string[] } {
     const job = this.needJob(id);
-    return { research: job.research ?? "", debate: job.collab?.debate ?? [] };
+    const own = job.sourcePhotos?.own ?? [];
+    const credits = own.length && job.styled?.builtKey ? (() => { try { return readFileSync(path.join(this.jobDir(job.id), "film", "CREDITS"), "utf8"); } catch { return ""; } })() : undefined;
+    return { research: job.research ?? "", debate: job.collab?.debate ?? [], ...(credits !== undefined ? { ownUsed: ownUsed(credits, own) } : {}) };
   }
 
   private flowOf(j: JobWithSource): VideoStage[] {
@@ -1072,6 +1083,8 @@ export class VideoService extends EventEmitter {
     autoApprove?: boolean | string;
     /** Styled films: real photographs and logos from the sources and Wikimedia Commons. */
     sourcePhotos?: boolean | string;
+    /** Styled films: photographs the owner uploaded (ids from addPhotoUpload) with their captions. */
+    ownPhotos?: unknown;
   }): Promise<VideoJob> {
     const topic = (input.topic ?? "").trim();
     if (topic.length < 4) throw new UserError("Nhập chủ đề cần giải thích.");
@@ -1121,7 +1134,9 @@ export class VideoService extends EventEmitter {
       const auto = !input.style || input.style === "auto";
       const style = auto ? undefined : (await this.filmStyles()).find((s) => s.slug === input.style);
       if (!auto && !style) throw new UserError("Chọn một phong cách phim, hoặc để AI chọn.");
-      return this.addJob({
+      const attached = cleanOwnInput(input.ownPhotos, { use: false });
+      for (const a of attached) if (!(await this.pathExists(path.join(this.dataDir, "photos", a.id)))) throw new UserError("Ảnh đã hết hạn, tải lại.");
+      const job = await this.addJob({
         niche: "explainer",
         topic,
         format: parseFormat(input.format),
@@ -1136,6 +1151,12 @@ export class VideoService extends EventEmitter {
         ...controls,
         sceneGraphics: undefined,
       });
+      if (attached.length) {
+        const own = await this.storeOwn(job, [], attached);
+        job.sourcePhotos = { ...(job.sourcePhotos ?? { on: true as const, fetched: true }), own };
+        await this.save();
+      }
+      return job;
     }
     if (input.engine === "collab") {
       if (!this.collabReady()) throw new UserError("Kiểu AI phối hợp cần Claude, Gemini và Muse thật (VIDEO_WRITER=real, MUSE_PROVIDER=real).");
@@ -1484,7 +1505,7 @@ export class VideoService extends EventEmitter {
   async postText(id: string): Promise<{ name: string; text: string }> {
     const job = this.needJob(id);
     if (!job.script || !job.seo) throw new UserError("Video này chưa có gói xuất bản.");
-    const photoLines = job.engine === "styled" ? photoCreditLines(await readFile(path.join(this.jobDir(job.id), "film", "CREDITS"), "utf8").catch(() => "")) : [];
+    const photoLines = job.engine === "styled" ? photoCreditLines(await readFile(path.join(this.jobDir(job.id), "film", "CREDITS"), "utf8").catch(() => ""), job.sourcePhotos?.own) : [];
     const t = publishText(job.script, job.seo, job.musicCredit, langOf(job), photoLines, job.engine === "styled" ? newsSourceLines(job) : undefined);
     return { name: `${fileSlug(job.script.title)}-noi-dung-dang.txt`, text: [t.title, "", t.description, "", `Từ khoá: ${t.tags.join(", ")}`].join("\n") };
   }
@@ -1708,6 +1729,7 @@ export class VideoService extends EventEmitter {
       await this.save();
       this.log(job, `Đã lấy ${job.sourcePhotos.items.length} ảnh từ các trang nguồn (giữ cả logo).`);
     }
+    await this.syncOwnPhotos(job);
     await this.addHeadlineShots(job);
     // An episode's outline needs no fact-check debate: Gemini writes it from the bible and the episodes before.
     if ((job.engine === "collab" && !series) || job.engine === "styled") {
@@ -1763,6 +1785,95 @@ export class VideoService extends EventEmitter {
     await this.save();
     this.log(job, `Mở lại bằng Chrome: đọc được ${read.length}/${failedBefore.length} link lỗi${read.length ? ` (${read.map((i) => job.sourceDocs![i].url.slice(0, 60)).join(", ")})` : ""}, chụp ${shots.length} tiêu đề bài báo.`);
     for (const i of failedBefore) if (!job.sourceDocs![i].text) this.log(job, `⚠ Vẫn không đọc được ${job.sourceDocs![i].url}: ${browsed.find((b) => b.index === i)?.error ?? job.sourceDocs![i].error}. AI sẽ chỉ dùng phần chữ bạn dán.`);
+  }
+
+  private async pathExists(p: string): Promise<boolean> {
+    return access(p).then(() => true, () => false);
+  }
+
+  /** Moves uploaded photographs from the scratch folder into the job's own/ folder under the next free names; returns the full list. */
+  private async storeOwn(job: VideoJob, existing: OwnPhoto[], added: { id: string; caption: string; credit?: string; use?: string }[], stamp?: string): Promise<OwnPhoto[]> {
+    const dir = path.join(this.jobDir(job.id), "own");
+    await mkdir(dir, { recursive: true });
+    const all = [...existing];
+    for (const a of added) {
+      const file = nextOwnFile(all, path.extname(a.id));
+      const dest = path.join(dir, file);
+      await copyFile(path.join(this.dataDir, "photos", a.id), dest);
+      const size = await imageSize(dest).catch(() => undefined);
+      all.push({ file, caption: a.caption, ...(a.credit ? { credit: a.credit } : {}), ...(a.use ? { use: a.use } : {}), ...(size ?? {}), ...(stamp ? { added: stamp } : {}) });
+    }
+    return all;
+  }
+
+  /** The photographs the owner attached go into film/sources and photos.json (first in the list), whether or not the film has news links. */
+  private async syncOwnPhotos(job: VideoJob): Promise<void> {
+    const own = job.sourcePhotos?.own ?? [];
+    if (!job.sourcePhotos || !own.length) return;
+    const sources = path.join(this.jobDir(job.id), "film", "sources");
+    await mkdir(sources, { recursive: true });
+    for (const p of own) {
+      const dest = path.join(sources, p.file);
+      if (!(await this.pathExists(dest))) await copyFile(path.join(this.jobDir(job.id), "own", p.file), dest).catch(() => undefined);
+    }
+    const listFile = path.join(sources, "photos.json");
+    const list = await readFile(listFile, "utf8").then((t) => JSON.parse(t) as SourcePhoto[], () => [] as SourcePhoto[]);
+    await writeFileAtomic(listFile, JSON.stringify([...own.map(ownAsSource), ...list.filter((p) => p.kind !== "own")], null, 1));
+    job.sourcePhotos.items = mergeOwn(job.sourcePhotos.items ?? [], own);
+    await this.save();
+  }
+
+  /** A photograph uploaded for a film, kept in a scratch folder until a job takes it. */
+  async addPhotoUpload(data: Buffer, ext: string): Promise<{ id: string; width: number; height: number }> {
+    const e = ext.toLowerCase().replace(/[^a-z0-9]/g, "");
+    if (e === "heic" || e === "heif") throw new UserError("Ảnh HEIC chưa nhận được: đổi sang JPG hoặc chụp màn hình rồi dán.");
+    const dotExt = OWN_EXT[e];
+    if (!dotExt) throw new UserError("Ảnh phải là JPG, PNG hoặc WebP.");
+    if (!Buffer.isBuffer(data) || data.length < 200) throw new UserError("File ảnh rỗng hoặc hỏng.");
+    if (data.length > OWN_BYTES) throw new UserError("Ảnh lớn quá 8 MB.");
+    const id = `${createHash("sha1").update(data).digest("hex").slice(0, 16)}${dotExt}`;
+    const dir = path.join(this.dataDir, "photos");
+    await mkdir(dir, { recursive: true });
+    const file = path.join(dir, id);
+    if (!(await this.pathExists(file))) await writeFile(file, data);
+    const size = await imageSize(file).catch(() => undefined);
+    if (!size) {
+      await rm(file, { force: true });
+      throw new UserError("File không phải ảnh đọc được.");
+    }
+    if (Math.min(size.width, size.height) < 64) {
+      await rm(file, { force: true });
+      throw new UserError("Ảnh quá nhỏ.");
+    }
+    return { id, ...size };
+  }
+
+  /**
+   * Photographs added after the order, at a review: the script is written again with them (the owner accepted the cost),
+   * and the film is rebuilt because job.feedback is part of its key.
+   */
+  async addOwnPhotos(id: string, raw: unknown, note?: string): Promise<void> {
+    const job = this.needJob(id);
+    if (job.engine !== "styled") throw new UserError("Chỉ phim phong cách nhận ảnh đính kèm.");
+    if (job.stage !== "script_review" && job.stage !== "final_review") throw new UserError("Chỉ thêm ảnh được ở bước duyệt kịch bản hoặc duyệt video.");
+    const incoming = cleanOwnInput(raw, { use: true });
+    if (!incoming.length) throw new UserError("Chưa có ảnh nào.");
+    const have = job.sourcePhotos?.own ?? [];
+    if (have.length + incoming.length > OWN_MAX) throw new UserError(`Mỗi video nhận tối đa ${OWN_MAX} ảnh đính kèm (đang có ${have.length}).`);
+    for (const a of incoming) if (!(await this.pathExists(path.join(this.dataDir, "photos", a.id)))) throw new UserError("Ảnh đã hết hạn, tải lại.");
+    const own = await this.storeOwn(job, have, incoming, new Date().toISOString());
+    job.sourcePhotos = { ...(job.sourcePhotos ?? { on: true as const, fetched: true }), own };
+    await this.syncOwnPhotos(job);
+    const added = own.slice(have.length);
+    if (job.stage === "final_review") {
+      this.cancelBg(`ailook:${job.id}`);
+      this.cancelBg(`aifix:${job.id}`);
+    }
+    if (job.styled?.autoApprove) job.styled.autoApprove = false;
+    job.feedback.push(this.withReviewerNotes(job, ownNote(added, note)));
+    this.setStage(job, "writing", `Thêm ${added.length} ảnh đính kèm, viết lại kịch bản.`);
+    await this.save();
+    this.enqueue(id);
   }
 
   /** The headline screenshots in film/sources/photos.json belong to the photographs the film may show (they are counted apart). */
@@ -2735,7 +2846,7 @@ export class VideoService extends EventEmitter {
     if (override) this.log(job, "Đăng bản có highlight (bạn đã chọn \"Cả YouTube/Facebook\").");
     const video = path.join(this.jobDir(job.id), override ?? job.output!);
     const thumb = job.thumbnail ? path.join(this.jobDir(job.id), job.thumbnail) : undefined;
-    const photoLines = job.engine === "styled" ? photoCreditLines(await readFile(path.join(this.jobDir(job.id), "film", "CREDITS"), "utf8").catch(() => "")) : [];
+    const photoLines = job.engine === "styled" ? photoCreditLines(await readFile(path.join(this.jobDir(job.id), "film", "CREDITS"), "utf8").catch(() => ""), job.sourcePhotos?.own) : [];
     const meta = { script: publishText(job.script!, job.seo, job.musicCredit, langOf(job), photoLines, job.engine === "styled" ? newsSourceLines(job) : undefined), niche: job.niche, privacy: pending.privacy, publishAt: pending.publishAt, language: langOf(job) };
     const errors: string[] = [];
     if (pending.youtube && !job.publish.youtube?.id) {

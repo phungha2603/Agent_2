@@ -84,4 +84,19 @@ export class VideoStore {
     }
     return removed;
   }
+
+  /** Removes files older than `maxAgeMs` from `data/video/<dirName>` (uploads a job has already copied). */
+  async pruneOldUploads(dirName: string, maxAgeMs = 7 * 24 * 3600_000): Promise<number> {
+    const dir = path.join(this.dataDir, dirName);
+    const cutoff = Date.now() - maxAgeMs;
+    let removed = 0;
+    for (const name of await readdir(dir).catch(() => [] as string[])) {
+      const p = path.join(dir, name);
+      const st = await stat(p).catch(() => undefined);
+      if (!st || st.mtimeMs > cutoff) continue;
+      await rm(p, { recursive: true, force: true }).catch(() => undefined);
+      removed++;
+    }
+    return removed;
+  }
 }

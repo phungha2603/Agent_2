@@ -228,9 +228,12 @@ export function rightsChecks(
   if (job.engine === "lumreels") checks.push({ ok: true, text: "Hình: LumReels tự dựng bằng code (không dùng ảnh của người khác)." });
   else if (job.engine === "styled") {
     const photos = photoCredits(ctx.filmCredits);
-    if (!photos.news.length && !photos.open.length && !photos.headlines.length) checks.push({ ok: true, text: "Hình: Claude dựng cả phim bằng code (không dùng ảnh của người khác)." });
+    const others = photos.news.length || photos.open.length || photos.headlines.length;
+    if (!others && !photos.own.length) checks.push({ ok: true, text: "Hình: Claude dựng cả phim bằng code (không dùng ảnh của người khác)." });
     else {
-      checks.push({ ok: true, text: photos.news.length || photos.open.length ? "Hình: Claude dựng bằng code, có chèn ảnh thật từ nguồn tin hoặc Wikimedia Commons (xem mục Ảnh thật)." : "Hình: Claude dựng cả phim bằng code, có ảnh chụp tiêu đề bài báo làm nguồn." });
+      if (!others) checks.push({ ok: true, text: "Hình: Claude dựng bằng code, có chèn ảnh bạn đính kèm." });
+      else checks.push({ ok: true, text: photos.news.length || photos.open.length ? "Hình: Claude dựng bằng code, có chèn ảnh thật từ nguồn tin hoặc Wikimedia Commons (xem mục Ảnh thật)." : "Hình: Claude dựng cả phim bằng code, có ảnh chụp tiêu đề bài báo làm nguồn." });
+      if (photos.own.length) checks.push({ ok: true, text: `Ảnh bạn đính kèm: ${photos.own.length} ảnh. Quyền dùng ảnh do bạn chịu trách nhiệm.` });
       if (photos.headlines.length) checks.push({ ok: true, text: `Ảnh chụp tiêu đề: ${photos.headlines.length} bài báo (trích dẫn tin tức, đã ghi nguồn trên hình và trong mô tả).` });
       if (photos.news.length || photos.open.length) checks.push(
         photos.news.length
@@ -275,18 +278,25 @@ const OPEN_PHOTO = /\bCC0\b|public domain|\bCC[ -]BY(-SA)?\b/i;
  * The `photo:` lines of a film's CREDITS (`photo: sources/<file> | <site or author> | <licence> | <page url>`),
  * split into photographs under an open licence (a credit is owed) and those of a news site (quoted, © the site).
  */
-export function photoCredits(credits: string | undefined): { news: string[]; open: string[]; headlines: string[] } {
+export function photoCredits(credits: string | undefined): { news: string[]; open: string[]; headlines: string[]; own: string[] } {
   const lines = (credits ?? "").split("\n").map((l) => l.trim()).filter((l) => /^photo:/i.test(l));
+  // The owner's own photographs are theirs to answer for: they are not a newspaper's and need no licence credit.
+  const own = lines.filter((l) => /^photo:\s*sources\/own-/i.test(l));
+  const others = lines.filter((l) => !own.includes(l));
   // A screenshot of an article's headline is a news quotation, kept apart from the article's own photographs.
-  const headlines = lines.filter((l) => /^photo:\s*sources\/headline-/i.test(l));
-  const rest = lines.filter((l) => !headlines.includes(l));
-  return { news: rest.filter((l) => !OPEN_PHOTO.test(l)), open: rest.filter((l) => OPEN_PHOTO.test(l)), headlines };
+  const headlines = others.filter((l) => /^photo:\s*sources\/headline-/i.test(l));
+  const rest = others.filter((l) => !headlines.includes(l));
+  return { news: rest.filter((l) => !OPEN_PHOTO.test(l)), open: rest.filter((l) => OPEN_PHOTO.test(l)), headlines, own };
 }
 
-/** One line per photograph for a description: who, under which licence, where. */
-export function photoCreditLines(credits: string | undefined): string[] {
-  const { news, open, headlines } = photoCredits(credits);
-  return [...open, ...news, ...headlines].map((l) => l.replace(/^photo:\s*/i, "").split("|").slice(1).map((x) => x.trim()).filter(Boolean).join(" — ")).filter(Boolean);
+/**
+ * One line per photograph for a description: who, under which licence, where. The owner's own photographs are listed
+ * only when the owner wrote a credit (`own`), and then the line is that credit as written.
+ */
+export function photoCreditLines(credits: string | undefined, own?: { file: string; credit?: string }[]): string[] {
+  const { news, open, headlines, own: ownLines } = photoCredits(credits);
+  const mine = (own ?? []).filter((o) => o.credit && ownLines.some((l) => l.toLowerCase().includes(`sources/${o.file.toLowerCase()}`))).map((o) => o.credit as string);
+  return [...open, ...news, ...headlines].map((l) => l.replace(/^photo:\s*/i, "").split("|").slice(1).map((x) => x.trim()).filter(Boolean).join(" — ")).filter(Boolean).concat(mine);
 }
 
 /** The articles a styled film was made from, one per line ("Dân trí — Headline (09/12/2026) — link"). */

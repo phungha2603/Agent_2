@@ -9,12 +9,22 @@ import { childEnv } from "./env.js";
 import { outroSourceLine, sourceRefs, sourceTag } from "./newsSources.js";
 import { FILM_CHECK, FILM_REVIEW_ROUNDS, MAIN_PHOTOS, MIX_KIT, OUTRO_SEC, SCENES_SHEET, sceneSheet, FRAME, buildStyledFilm, checkIssues, cuesSrt, filmCues, isStyleChange, mixProblem, stemProblems, STEM_RULES, filmReviewPrompt, filmWatchPrompt, fixStyledFilm, endingProblem, FREEZE, freezeIssues, parseBlack, parseFreeze, parseFilmCheck, parseRmsSeries, parseFilmReview, parseFilmWatch, realitySection, reviewTimes, safeArg, type FilmBrief, type FilmCue, type FilmFrame, type FilmIssue, type FilmStyle, type FixMode } from "./styledFilm.js";
 import { langOf } from "./types.js";
+import { ownUsed } from "./ownPhotos.js";
 import { isMainPhoto, viewerOf } from "./viewerRules.js";
 import type { SceneAsset } from "./types.js";
 import { COMMONS_PHOTO_SRC, MIX_KIT_SRC, FILM_CHECK_SRC, exists, hash, now, type FilmSpan, type JobWithSource, type VideoService } from "./service.js";
 
 /** The members of VideoService the styled-film steps use. */
 export type StyledHost = Pick<VideoService, "deps" | "dataDir" | "library" | "log" | "setPhase" | "save" | "jobDir" | "lessons" | "claudeFor" | "frameAt" | "clipTools" | "voiceScene" | "narrationFile" | "filmStyles" | "failScenes" | "beatPauses" | "afterRender">;
+
+/** After a build: how many of the attached photographs the film shows, for the owner to see; nothing depends on it. */
+async function logOwnUsed(host: StyledHost, job: JobWithSource, project: string): Promise<void> {
+  const own = job.sourcePhotos?.own ?? [];
+  if (!own.length) return;
+  const used = ownUsed(await readFile(path.join(project, "CREDITS"), "utf8").catch(() => ""), own);
+  const left = own.map((p) => p.file).filter((f) => !used.includes(f));
+  host.log(job, `Ảnh đính kèm: dùng ${used.length}/${own.length}${left.length ? ` (chưa dùng: ${left.join(", ")})` : ""}.`);
+}
 
 /**
  * A styled film: our voice for every scene, joined into one narration with
@@ -146,6 +156,7 @@ export async function produceStyled(
     if (signal.aborted) return;
     st.builtKey = key;
     await host.save();
+    await logOwnUsed(host, job, project);
   } else if (st.ceoFix) {
     const asked = st.ceoFix.split("\n").map((l) => l.trim()).filter(Boolean);
     host.log(job, "Claude sửa bản dựng theo yêu cầu của bạn, giữ kịch bản và giọng — thường 5–10 phút…");
@@ -153,6 +164,7 @@ export async function produceStyled(
     const answer = await fixStyledFilm(host.claudeFor(job, "ceofix"), { ...brief, mode: "ceo", issues: asked.map((problem) => ({ scene: 1, at: 0, problem, fix: "" })) }, signal);
     if (signal.aborted) return;
     if (answer) host.log(job, `Claude: ${answer.slice(-1200)}`);
+    await logOwnUsed(host, job, project);
     st.filmNotes = [...(st.filmNotes ?? []), st.ceoFix];
     st.ceoFix = undefined;
     // The cut changed: one more look at it, and one more fix at most.
@@ -412,7 +424,7 @@ async function reviewStyledFilm(
         const scopedEarlier = earlier
           .map((r) => ({ issues: r.issues.filter((it) => groupScenes.has(it.scene)), answer: r.answer }))
           .filter((r) => r.issues.length > 0);
-        const prompt = filmReviewPrompt({ sight: !!viewerOf(job)?.sight, bigPhotos: !!viewerOf(job)?.photos, language: job.language, photos: !!job.sourcePhotos?.on, title: job.script!.title, style, format: job.format, idea: job.styled?.idea, frames: group, earlier: scopedEarlier });
+        const prompt = filmReviewPrompt({ sight: !!viewerOf(job)?.sight, bigPhotos: !!viewerOf(job)?.photos, ownPhotos: !!job.sourcePhotos?.own?.length, language: job.language, photos: !!job.sourcePhotos?.on, title: job.script!.title, style, format: job.format, idea: job.styled?.idea, frames: group, earlier: scopedEarlier });
         const extra = { model, files: group.map((f) => f.file) };
         const res = await host.deps.strong!.ask(prompt, signal, undefined, extra);
         try {
@@ -482,7 +494,7 @@ async function watchStyledFilm(
   }));
   const voiceEnd = spans[spans.length - 1]?.end ?? 0;
   const outro = job.styled?.ending ? { start: voiceEnd, end: voiceEnd + OUTRO_SEC, sourceLine: outroSourceLine(refs, langOf(job)) } : undefined;
-  const prompt = filmWatchPrompt({ sight: !!viewerOf(job)?.sight, bigPhotos: !!viewerOf(job)?.photos, outro, language: job.language, photos: !!job.sourcePhotos?.on, title: job.script!.title, style, format: job.format, idea: job.styled?.idea, seconds, scenes, earlier });
+  const prompt = filmWatchPrompt({ sight: !!viewerOf(job)?.sight, bigPhotos: !!viewerOf(job)?.photos, ownPhotos: !!job.sourcePhotos?.own?.length, outro, language: job.language, photos: !!job.sourcePhotos?.on, title: job.script!.title, style, format: job.format, idea: job.styled?.idea, seconds, scenes, earlier });
   host.log(job, `Vòng ${earlier.length + 1}/${cap}: Gemini ${model} xem cả phim (${Math.round(seconds)} giây) trên gemini.google.com${earlier.length ? " sau khi Claude sửa" : ""}: chữ tiếng Việt, phụ đề, hình khớp lời, chuyển động và âm thanh…`);
   const text = await watch(prompt, [small], signal);
   let issues: FilmIssue[];

@@ -557,6 +557,17 @@ app.get("/api/video/lumreels/thumb/:id", route(async (req, res) => {
 app.post("/api/video/voices", express.raw({ type: () => true, limit: "20mb" }), route(async (req, res) => {
   ok(res, await video.addVoice(String(req.query.name ?? ""), req.body as Buffer, String(req.query.ext ?? "").toLowerCase(), String(req.query.lang ?? "")));
 }));
+// A photograph the owner attaches to a styled film; it waits in a scratch folder until the film is created.
+app.post("/api/video/photos", express.raw({ type: () => true, limit: "9mb" }), route(async (req, res) => {
+  ok(res, await video.addPhotoUpload(req.body as Buffer, String(req.query.ext ?? "")));
+}));
+app.post("/api/video/jobs/:id/photos", route(async (req, res) => ok(res, await video.addOwnPhotos(String(req.params.id), req.body?.photos, typeof req.body?.note === "string" ? req.body.note : undefined))));
+app.get("/api/video/jobs/:id/own/:file", route(async (req, res) => {
+  const p = video.ownFilePath(String(req.params.id), String(req.params.file));
+  if (!p) throw new UserError("Không có ảnh này.");
+  res.sendFile(p);
+}));
+
 // A reference video for "make it feel like this one" (rea-video breaks it down when the job starts).
 app.post(
   "/api/video/refs",

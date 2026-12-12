@@ -247,6 +247,21 @@ export interface SeoPack {
   at: string;
 }
 
+/** A photograph the owner attached to a styled film, with the caption the writers treat as fact. */
+export interface OwnPhoto {
+  /** File name in film/sources and in <job>/own: own-1.jpg, own-2.png… The number never changes once given. */
+  file: string;
+  caption: string;
+  /** Shown as the credit line only when the owner wrote one. */
+  credit?: string;
+  /** Added after the film was made: what the owner wants it to stand in for. */
+  use?: string;
+  width?: number;
+  height?: number;
+  /** ISO time when it was added after the order; absent for photographs attached at the order. */
+  added?: string;
+}
+
 /** A picture taken from a news page the owner gave as a source, or found on Wikimedia Commons, for a styled film to use. */
 export interface SourcePhoto {
   /** File name inside film/sources (relative to that folder). */
@@ -259,7 +274,10 @@ export interface SourcePhoto {
   site: string;
   caption?: string;
   alt?: string;
-  kind: "og" | "figure" | "img" | "commons" | "headline";
+  kind: "og" | "figure" | "img" | "commons" | "headline" | "own";
+  /** Own photographs only: the credit line the owner wrote (none when left empty) and what the photograph should stand in for. */
+  credit?: string;
+  use?: string;
   /** Headline screenshots only: the article's publication date as the page gives it. */
   published?: string;
   width?: number;
@@ -306,7 +324,7 @@ export interface VideoJob {
   /** Styled films: unreadable links were reopened in a headless Chrome and headlines screenshotted (done once). */
   sourcesBrowsed?: true;
   /** Styled films: use real photographs and logos from the sources (and Wikimedia Commons). `items` are the ones downloaded. */
-  sourcePhotos?: { on: true; fetched?: boolean; items?: SourcePhoto[] };
+  sourcePhotos?: { on: true; fetched?: boolean; items?: SourcePhoto[]; own?: OwnPhoto[] };
   /** The CEO's wish for the background music's mood (any language); the writer must follow it. */
   musicMood?: string;
   /** Background music: "auto" (a track from the music folder), "none", or a file name there. */

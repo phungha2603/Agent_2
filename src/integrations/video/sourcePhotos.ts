@@ -135,7 +135,7 @@ export async function downloadSourcePhotos(
   const f = opts.fetchImpl ?? fetch;
   const resolveDns = f === fetch;
   await mkdir(dir, { recursive: true });
-  const keep = ((await readFile(path.join(dir, "photos.json"), "utf8").then((t) => JSON.parse(t) as SourcePhoto[]).catch(() => [])) as SourcePhoto[]).filter((p) => p.kind === "commons" || p.kind === "headline");
+  const keep = ((await readFile(path.join(dir, "photos.json"), "utf8").then((t) => JSON.parse(t) as SourcePhoto[]).catch(() => [])) as SourcePhoto[]).filter((p) => p.kind === "commons" || p.kind === "headline" || p.kind === "own");
   const out: SourcePhoto[] = [];
   const hashes = new Set<string>();
   for (const [pi, doc] of docs.entries()) {
