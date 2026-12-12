@@ -1,3 +1,4 @@
+import { execFileSync } from "node:child_process";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
@@ -66,5 +67,27 @@ describe("isolated verification", () => {
     expect(readFileSync(path.join(shadow, ".build", "cache"), "utf8")).toBe("warm");
     expect(existsSync(path.join(shadow, "stale.txt"))).toBe(false);
     expect(readFileSync(path.join(shadow, "keep.txt"), "utf8")).toBe("approved content\n");
+  });
+  it("copies a small .git even when no command names git, so a stale one cannot survive in the copy", async () => {
+    const { project, cfg } = setup(["sh check.sh"]); // the command itself must not name git
+    const git = (...a: string[]) => execFileSync("git", ["-C", project, ...a], { encoding: "utf8", env: { ...process.env, GIT_AUTHOR_NAME: "t", GIT_AUTHOR_EMAIL: "t@t", GIT_COMMITTER_NAME: "t", GIT_COMMITTER_EMAIL: "t@t" } }).trim();
+    writeFileSync(path.join(project, "check.sh"), 'test "$(git rev-parse HEAD)" = "$(cat head.txt)"\n');
+    git("init", "-q");
+    git("add", "-A");
+    git("commit", "-qm", "one");
+    const shadow = shadowDirFor(project, cfg.isolation!);
+    mkdirSync(shadow, { recursive: true });
+    execFileSync("git", ["-C", shadow, "init", "-q"]); // a leftover repository from an earlier run
+    writeFileSync(path.join(project, "head.txt"), git("rev-parse", "HEAD") + "\n");
+    const task = await implementAndVerify(cfg, museWriting({ "a.txt": "a\n" }));
+    expect(task.stage).toBe("review_gemini");
+  });
+
+  it("removes a leftover .git from the copy when the project has none", async () => {
+    const { project, cfg } = setup(["true"]);
+    const shadow = shadowDirFor(project, cfg.isolation!);
+    mkdirSync(path.join(shadow, ".git"), { recursive: true });
+    await implementAndVerify(cfg, museWriting({ "a.txt": "a\n" }));
+    expect(existsSync(path.join(shadow, ".git"))).toBe(false);
   });
 });

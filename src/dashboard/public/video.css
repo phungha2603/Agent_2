@@ -178,3 +178,18 @@
 /* Settings → Bài học */
 .vid-lesson { display: grid; gap: 6px; padding: 10px 0; border-bottom: 1px solid var(--card-border); }
 .vid-lesson-text { width: 100%; box-sizing: border-box; }
+
+/* Photographs the owner attaches (create dialog, review screens, detail) */
+.vid-own { display: grid; gap: 8px; }
+.vid-own-drop { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; padding: 10px; border: 1px dashed var(--card-border); border-radius: 6px; }
+.vid-own-drop:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+.vid-own-list, .vid-own-have { display: grid; gap: 8px; }
+.vid-own-row { display: grid; grid-template-columns: 72px minmax(0, 1fr) auto; gap: 10px; align-items: start; }
+.vid-own-have .vid-own-row { grid-template-columns: 72px minmax(0, 1fr); }
+.vid-own-row img { width: 72px; height: 72px; object-fit: cover; border-radius: 4px; border: 1px solid var(--card-border); background: var(--panel); }
+.vid-own-fields { display: grid; gap: 6px; }
+.vid-own-add { margin-top: 10px; }
+.vid-own-add > summary { cursor: pointer; }
+.vid-own-add > .vid-own, .vid-own-add > textarea, .vid-own-add > .btn { margin-top: 8px; }
+.vid-own-add > .btn { display: block; }
+.vid-own-fields .feedback-input { width: 100%; box-sizing: border-box; }

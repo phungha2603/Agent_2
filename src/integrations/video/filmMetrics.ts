@@ -1,11 +1,13 @@
 import type { VideoStage } from "./types.js";
-import { FREEZE_NOTE, MIX_TARGET, declinedNotes, type FilmIssue, type StyledState } from "./styledFilm.js";
+import { numbersIn, sentencesOf, spokenWords } from "./script.js";
+import { FREEZE_NOTE, MIX_TARGET, SMALL_PHOTO_NOTE, declinedNotes, type FilmIssue, type StyledState } from "./styledFilm.js";
 
-/** What the seven indicators of a styled film are read from: the job as it is stored. */
+/** What the indicators of a styled film are read from: the job as it is stored. */
 export interface MetricJob {
   id: string;
   topic?: string;
-  script?: { title?: string };
+  duration?: string;
+  script?: { title?: string; scenes?: { lines: { text: string }[]; onScreenText?: string }[] };
   scenes?: { durationSec?: number }[];
   stageLog?: { stage: VideoStage; at: string }[];
   styled?: StyledState;
@@ -34,6 +36,11 @@ export interface FilmMetrics {
   ownerFix?: { calls: number; turns: number; minutes: number };
   /** 7. How many lessons the script and the build of this film were given. */
   lessons?: { script: number; build: number };
+  /** 8. The narration: words, words per second of the film, scenes with a key text, scenes of more than two sentences, sentences with two numbers or more. */
+  script?: { words: number; scenes: number; withText: number; longScenes: number; manyNumbers: number };
+  filmRate?: number;
+  /** 9. Photographs the film shows, and the headline screenshots counted apart. */
+  photos?: { used: number; headlines: number; shown?: number; medianShare?: number };
 }
 
 /** The mix an explainer is held to when the films are compared: tighter than what sends a film back for a fix (MIX_TARGET). */
@@ -42,7 +49,7 @@ export const METRIC_MIX = { lufs: MIX_TARGET.lufs, tolerance: 1.5, maxTruePeak: 
 const GEOMETRY = /cắt|tràn|đè|che khuất|che mất|che lấp|mép|ngoài khung|ngoài vùng|chồng|lấn/i;
 const MID_DRAW = /mid-animation|đang (vẽ|viết|chạy|hiện)|(vẽ|viết) dở|chưa (vẽ|viết|hiện) xong|bắt (giữa|trúng|đúng lúc)|giữa (hai|chừng)|caught/i;
 
-export const isGeometry = (x: FilmIssue): boolean => !(x.source === "check" && x.problem.startsWith(FREEZE_NOTE)) && (x.source === "check" || GEOMETRY.test(x.problem));
+export const isGeometry = (x: FilmIssue): boolean => !(x.source === "check" && (x.problem.startsWith(FREEZE_NOTE) || x.problem.startsWith(SMALL_PHOTO_NOTE))) && (x.source === "check" || GEOMETRY.test(x.problem));
 
 /** Notes of round 1 that Gemini made and the builder did not decline: the real faults. Code-measured notes are left out. */
 const realFirst = (r: { issues: FilmIssue[]; answer: string } | undefined): number => {
@@ -52,8 +59,8 @@ const realFirst = (r: { issues: FilmIssue[]; answer: string } | undefined): numb
 
 const minutes = (ms: number) => Math.round(ms / 6000) / 10;
 
-/** The seven indicators of one styled film; undefined for a video that is not a built styled film. */
-export function filmMetrics(job: MetricJob, nowMs = Date.now()): FilmMetrics | undefined {
+/** The indicators of one styled film; undefined for a video that is not a built styled film. `extra.credits` is the film's CREDITS file. */
+export function filmMetrics(job: MetricJob, nowMs = Date.now(), extra?: { credits?: string }): FilmMetrics | undefined {
   const st = job.styled;
   if (!st?.builtKey) return undefined;
   const rv = st.review;
@@ -77,11 +84,15 @@ export function filmMetrics(job: MetricJob, nowMs = Date.now()): FilmMetrics | u
   };
   const ownerCalls = step("ceofix");
   const mix = st.mix;
+  const scenes = job.script?.scenes;
+  const seconds = Math.round(st.spans?.[st.spans.length - 1]?.end ?? (job.scenes ?? []).reduce((n, a) => n + (a.durationSec ?? 0), 0));
+  const spoken = scenes ? scenes.map((sc) => sc.lines.map((l) => l.text).join(" ")) : [];
+  const photoLines = extra?.credits?.split("\n").filter((l) => l.startsWith("photo:"));
   return {
     id: job.id,
     title: job.script?.title || job.topic || job.id,
     style: st.name,
-    seconds: Math.round(st.spans?.[st.spans.length - 1]?.end ?? (job.scenes ?? []).reduce((n, a) => n + (a.durationSec ?? 0), 0)),
+    seconds,
     round1: rv ? { issues: first?.length ?? 0, measured: first?.filter((x) => x.source === "check").length ?? 0, geometry: first?.filter(isGeometry).length ?? 0, real: realFirst(rv?.rounds[0]) } : undefined,
     declined: rv ? { notes: answers.length, of: rv.rounds.reduce((n, r) => n + r.issues.length, 0), midDraw: answers.filter((l) => MID_DRAW.test(l)).length } : undefined,
     rounds: rv ? { fixes: rv.rounds.length, clean: rv.clean, done: rv.done } : undefined,
@@ -90,6 +101,17 @@ export function filmMetrics(job: MetricJob, nowMs = Date.now()): FilmMetrics | u
     fix: step("fix"),
     producingMin: minutes(producing),
     lessons: st.lessons ? { script: st.lessons.script?.length ?? 0, build: st.lessons.build?.length ?? 0 } : undefined,
+    script: scenes
+      ? {
+          words: spokenWords({ scenes } as Parameters<typeof spokenWords>[0]),
+          scenes: scenes.length,
+          withText: scenes.filter((sc) => sc.onScreenText?.trim()).length,
+          longScenes: spoken.filter((t) => sentencesOf(t).length > 2).length,
+          manyNumbers: spoken.reduce((n, t) => n + sentencesOf(t).filter((x) => numbersIn(x) >= 2).length, 0),
+        }
+      : undefined,
+    filmRate: scenes && seconds ? Math.round((spokenWords({ scenes } as Parameters<typeof spokenWords>[0]) / seconds) * 100) / 100 : undefined,
+    photos: photoLines ? { used: photoLines.filter((l) => !l.includes("sources/headline-")).length, headlines: photoLines.filter((l) => l.includes("sources/headline-")).length, ...(st.photos ? { shown: st.photos.shown, medianShare: st.photos.medianShare } : {}) } : undefined,
     ownerFix: ownerCalls ? { calls: ownerCalls.calls, turns: ownerCalls.turns, minutes: minutes(owner) } : undefined,
   };
 }
@@ -109,6 +131,8 @@ export function formatFilmMetrics(m: FilmMetrics): string {
     ["5. Token và thời gian", `dựng ${steps(m.build)}; sửa ${steps(m.fix)}; bước dựng ${vi(String(m.producingMin))} phút`],
     ["6. Sửa theo góp ý của bạn", m.ownerFix ? `${m.ownerFix.calls} lần, ${m.ownerFix.turns} lượt, ${vi(String(m.ownerFix.minutes))} phút` : "chưa dùng nút Sửa bản dựng"],
     ["7. Bài học đã dùng", m.lessons && (m.lessons.script || m.lessons.build) ? `kịch bản ${m.lessons.script}, dựng ${m.lessons.build}` : "chưa dùng"],
+    ["8. Lời đọc", m.script ? `${m.script.words} tiếng${m.filmRate ? `, ${vi(String(m.filmRate))} tiếng/giây` : ""}; chữ khoá ${m.script.withText}/${m.script.scenes} cảnh; ${m.script.longScenes} cảnh quá 2 câu; ${m.script.manyNumbers} câu nhiều số` : "chưa có"],
+    ["9. Ảnh", m.photos ? `${m.photos.used} ảnh (+${m.photos.headlines} ảnh tiêu đề)${m.photos.medianShare !== undefined ? `, ${m.photos.shown} ảnh chính, rộng trung vị ${Math.round(m.photos.medianShare * 100)}% bề ngang vùng an toàn` : ""}` : "chưa có"],
   ];
   return [`${m.id.slice(-4)} · ${m.style} · ${m.seconds} giây · ${m.title}`, ...rows.map(([k, v]) => `  ${k}: ${v}`)].join("\n");
 }
@@ -121,4 +145,6 @@ export const METRIC_TARGETS = [
   "5. Số lượt dựng: giảm 15–25% so với phim cùng độ dài trước đây",
   "6. Sửa theo góp ý của bạn: 5–10 phút mỗi lần",
   "7. Lỗi thật ở vòng 1 (Gemini báo, Claude không bác; không tính máy đo) ở phim có bài học dựng: theo dõi, mốc 10/12 là 4,4 mỗi phim (6 phim xem cả phim: 4,3)",
+  "8. Lời đọc (phim 1–2 phút): 230–300 tiếng; chữ khoá: số cảnh trừ 2 trở lên; cảnh quá 2 câu: nhiều nhất 2; câu nhiều số: nhiều nhất 1",
+  "9. Ảnh: ít nhất 40% số cảnh có ảnh (không tính ảnh tiêu đề); ảnh chính rộng trung vị từ 85% bề ngang vùng an toàn",
 ];

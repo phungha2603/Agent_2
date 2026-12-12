@@ -1,3 +1,4 @@
+import { isMainPhoto, viewerOf, type PhotoRules, type ViewerRules } from "./viewerRules.js";
 import { briefControls } from "./brief.js";
 import { formatDate } from "./newsSources.js";
 import { lessonBlock, type LessonRef } from "./lessonBlock.js";
@@ -43,6 +44,23 @@ export const COMPARE_EXCEPTION = ` The exception is a scene of kind "compare" or
 export const DIRECTED_RULE = `- Directed, not slides: vary what the pictures do (a build-up, a comparison, a zoom to detail, a number counting, a transformation) instead of repeating one layout; each motion has a reason in the narration (it reveals, compares, or points); the picture shows the idea and the on-screen words only label it; the framing changes where the idea changes. Three scenes in a row that open the same way or lean on text alone are a warning.`;
 
 /** A film drawn in code draws its words itself: what "onScreenText" is there, and what stays in "visual". Shared by the writer, both reviewers and the retention editor. */
+export const FILM_TEXT_RULE_SIGHT = `- onScreenText: the scene's key words, at most 5 words (~28 characters) — the number with its unit, the name or the short phrase the scene is about (e.g. "3 nguyên lý chính", "Chênh lệch 40%"), never a repeat of the whole line. Give one on every scene but at most two (a scene whose picture already says it all, or a moment of feeling): many viewers watch with the sound off and follow the film by its pictures and these words. It is a label fixed to the thing it names (on the photograph, beside the bar, under the person), drawn into the picture in the film's own type — never a card over the top or a line standing alone. Smaller labels on a diagram belong in "visual", and a scene with an onScreenText does not quote the same words again in "visual" — there, say only where it sits and what it does.
+- Sound off: the pictures say it literally — the place, the person, the thing itself (a real photograph where the list has one), with a mark on the part that matters; a metaphor only where the thing itself cannot be shown. With the sound off, the pictures and key words alone carry the film's main points.`;
+/** The same rule in Vietnamese, for the critique of the script. */
+export const FILM_TEXT_RULE_SIGHT_VI = `"onScreenText" là chữ khoá của cảnh, tối đa 5 từ (khoảng 28 ký tự): con số kèm đơn vị, tên hoặc cụm ngắn mà cảnh nói tới, không chép lại cả câu. Mọi cảnh đều có, trừ tối đa hai cảnh (cảnh mà hình đã nói đủ, hoặc khoảnh khắc cảm xúc): nhiều người xem tắt tiếng và theo phim bằng hình và chữ khoá. Chữ là nhãn gắn vào vật nó gọi tên (trên ảnh, cạnh cột, dưới người), vẽ liền vào hình bằng kiểu chữ của phim, không phải thẻ chữ đè lên trên. Nhãn nhỏ của sơ đồ nằm trong "visual"; cảnh đã có "onScreenText" thì "visual" không chép lại đúng những chữ đó. Tắt tiếng: hình nói thẳng chính nơi chốn, người, vật (ảnh thật nếu danh sách có), có dấu nhấn vào phần quan trọng; chỉ dùng ẩn dụ khi không thể cho thấy chính vật. Cảnh thiếu chữ khoá ghi vào GỢI Ý.`;
+const BEFORE_AFTER = `When a scene tells a change, it shows the before and the after at the same time (side by side or one above the other), each side marked with its date. A change you can see (a building, a street, a vehicle, a product, a line-up): use a real photograph for each side where the list has one (for the "before", one found on Commons counts); with no photograph of the earlier state, draw it and mark it "Minh hoạ". A change in a price or a rule: an old → new table.`;
+const BEFORE_AFTER_VI = `Khi cảnh kể một thay đổi, cho thấy cùng lúc trước và sau (cạnh nhau hoặc trên dưới), mỗi bên ghi mốc thời gian. Thay đổi nhìn thấy được (công trình, đường phố, xe, sản phẩm, đội hình): dùng ảnh thật cho từng bên nếu danh sách có (ảnh "trước" tìm được trên Commons cũng tính); không có ảnh của trạng thái trước thì vẽ và ghi "Minh hoạ". Thay đổi về giá hay luật: bảng cũ → mới.`;
+
+/** The rule of the viewer feedback that needs code behind it (before and after), for the four script prompts of a film with the photo rules; "" for any other film. */
+export const viewerRuleText = (job: object, kind: "write" | "polish" | "critique" | "review"): string => {
+  if (!viewerOf(job)?.photos) return "";
+  if (kind === "critique") return `${BEFORE_AFTER_VI} Cảnh kể thay đổi mà thiếu một bên ghi vào GỢI Ý.\n`;
+  if (kind === "review") return `${BEFORE_AFTER} A scene that tells a change without both sides is craft, not a reason to reject.\n`;
+  return `${BEFORE_AFTER}\n`;
+};
+
+export const filmTextRule = (job: object): string => (viewerOf(job)?.sight ? FILM_TEXT_RULE_SIGHT : FILM_TEXT_RULE);
+
 export const FILM_TEXT_RULE = `- onScreenText: the scene's one hero number or key term, at most 5 words (~28 characters) — a number with its unit or a short key phrase (e.g. "3 nguyên lý chính", "Chênh lệch 40%"), never a repeat of the whole line. The builder draws it into the picture in the film's own type, not as a card over the top. Optional: "" on most scenes; give one only where seeing it written helps. Smaller labels on a diagram belong in "visual", and a scene with an onScreenText does not quote the same words again in "visual" — there, say only where it sits and what it does.`;
 /** The one or two places where a film drawn in code gets a real silence: the narration is joined with a pause before these scenes. */
 export const BEAT_RULE = `- beat: optional, on at most two scenes of the whole script and never on scene 1 — "beat": "turn" on the scene where the story turns (the misconception breaks, the surprise lands) or "beat": "peak" on the scene that gives the answer. The voice pauses for most of a second before such a scene, so the picture and the sound can change there. Leave the field out everywhere else.`;
@@ -74,30 +92,36 @@ export const photosOf = (job: object): SourcePhoto[] | undefined => {
   return j.engine === "styled" && j.sourcePhotos?.on ? (j.sourcePhotos.items ?? []) : undefined;
 };
 
-const photoLine = (p: SourcePhoto) => `- ${p.file} · ${p.site}${p.author ? ` (${p.author})` : ""} · ${(p.caption || p.alt || p.kind).replace(/\s+/g, " ").slice(0, 100)}`;
+const photoLine = (p: SourcePhoto, rules?: PhotoRules) => `- ${p.file}${isMainPhoto(p, rules) ? " [main]" : ""} · ${p.site}${p.author ? ` (${p.author})` : ""} · ${(p.caption || p.alt || p.kind).replace(/\s+/g, " ").slice(0, 100)}`;
 
 /**
  * What a film that may show real photographs says about them, for the writers and reviewers of the script:
  * a scene about the thing in a picture may use it, always credited, never invented.
  */
-export function filmPhotoRule(all: SourcePhoto[], lang: "en" | "vi" = "en"): string {
-  const items = all.filter((p) => p.kind !== "headline");
+export function filmPhotoRule(all: SourcePhoto[], lang: "en" | "vi" = "en", rules?: PhotoRules): string {
+  const own = all.filter((p) => p.kind === "own");
+  const items = all.filter((p) => p.kind !== "headline" && p.kind !== "own");
   const heads = all.filter((p) => p.kind === "headline");
-  const list = items.slice(0, 24).map(photoLine).join("\n");
+  const ownLine = (p: SourcePhoto) => `- ${p.file}${isMainPhoto(p, rules) ? " [main]" : ""} · ${(p.caption ?? "").replace(/\s+/g, " ")}${p.credit ? ` · ${lang === "vi" ? "nguồn" : "credit"}: ${p.credit}` : ""}${p.use ? ` · ${lang === "vi" ? "Dùng cho" : "Use for"}: ${p.use}` : ""}`;
+  const ownVi = own.length ? `Ảnh chủ kênh đính kèm (ưu tiên cao): chủ kênh tự đưa các ảnh này vào và viết chú thích. Chú thích là dữ kiện chủ kênh đã xác nhận, ngang hàng bản nghiên cứu: lời đọc được dùng tên, con số, ngày tháng trong chú thích dù bản nghiên cứu không có; chỗ chú thích và bản nghiên cứu nói khác nhau thì theo chú thích. Không nói thêm điều chú thích không ghi về ảnh. Mỗi ảnh nên có một cảnh nói đúng về thứ trong ảnh ("visual" ghi "photo: <tên file>"); cảnh đó dùng ảnh này, không vẽ lại và không dùng ảnh báo cùng nội dung. Chỉ bỏ một ảnh khi không cảnh nào của video nói về nó. Dòng "Dùng cho" là điều chủ kênh muốn ảnh thay thế: làm theo. Ảnh này không cần dòng ghi nguồn, trừ khi có ghi "nguồn".\n${own.map(ownLine).join("\n")}\n` : "";
+  const ownEn = own.length ? `Photographs the owner attached (high priority): the owner put these in and wrote the captions. A caption is a fact the owner has confirmed, on a par with the research brief: the narration may use names, numbers and dates from a caption even when the brief does not have them; where a caption and the brief differ, follow the caption. Say nothing about a photograph that its caption does not state. Each photograph should have a scene that is truly about what it shows (its "visual" says "photo: <file name>"); that scene uses it, does not redraw it, and does not use a news photograph of the same thing. Leave one out only when no scene of the video is about it. A "Use for" line is what the owner wants the photograph to replace: do it. These need no credit line unless a "credit" is given.\n${own.map(ownLine).join("\n")}\n` : "";
+  const ownNoteVi = own.length ? " (ảnh chủ kênh đính kèm thì theo khối riêng ở trên)" : "";
+  const ownNoteEn = own.length ? " (the owner's attached photographs follow their own block above)" : "";
+  const list = items.slice(0, 24).map((p) => photoLine(p, rules)).join("\n");
   const headLine = (p: SourcePhoto) => `- ${p.file} · ${p.site} · "${(p.caption || "").replace(/\s+/g, " ").slice(0, 120)}"${p.published ? ` · ${formatDate(p.published, lang) ?? p.published}` : ""}`;
   const headlines = !heads.length
     ? ""
     : lang === "vi"
-      ? `Ảnh chụp tiêu đề các bài báo nguồn (mỗi bài một ảnh): ${heads.map(headLine).join("\n")}\nCảnh đầu tiên dẫn nguồn đó được dùng ảnh ("photo: headline-1.png" trong "visual"): cả phim tối đa hai ảnh chụp tiêu đề, tính riêng với sáu ảnh thật, hiện đủ lâu để đọc được tiêu đề (từ 2,5 giây).\n`
-      : `Headline screenshots of the source articles (one per article): ${heads.map(headLine).join("\n")}\nThe first scene that cites such a source may show it ("photo: headline-1.png" in its "visual"): at most two in the whole film, counted apart from the six photographs, on screen long enough to read the headline (2.5 s or more).\n`;
+      ? `Ảnh chụp tiêu đề các bài báo nguồn (mỗi bài một ảnh): ${heads.map(headLine).join("\n")}\nCảnh đầu tiên dẫn nguồn đó được dùng ảnh ("photo: headline-1.png" trong "visual"): cả phim tối đa hai ảnh chụp tiêu đề, tính riêng với ${rules?.max ?? "sáu"} ảnh thật, hiện đủ lâu để đọc được tiêu đề (từ 2,5 giây).\n`
+      : `Headline screenshots of the source articles (one per article): ${heads.map(headLine).join("\n")}\nThe first scene that cites such a source may show it ("photo: headline-1.png" in its "visual"): at most two in the whole film, counted apart from the ${rules?.max ?? "six"} photographs, on screen long enough to read the headline (2.5 s or more).\n`;
   return lang === "vi"
-    ? `Phim này được dùng ảnh thật: ảnh và logo lấy từ các trang nguồn (và ảnh giấy phép mở của Wikimedia Commons). Một cảnh nói đúng về sự vật, sự kiện, người hay đội có trong ảnh thì được dùng ảnh đó: "visual" ghi "photo: <tên file>" và việc ảnh làm trong cảnh; ảnh chung chung thì ghi photo: commons "<từ khoá tiếng Anh>". Mỗi cảnh nhiều nhất một ảnh, cả phim nhiều nhất sáu ảnh, ảnh luôn có dòng ghi nguồn trên hình. Không bịa ảnh không có trong danh sách. Ảnh có trong phim: ${items.length ? `\n${list}` : "(chưa có ảnh nào từ nguồn, chỉ còn Wikimedia Commons)"}\n${headlines}`
-    : `This film may show real photographs: pictures and logos taken from the owner's source pages (and openly licensed ones from Wikimedia Commons). A scene that is about the very thing, event, person or team in a picture may use it: its "visual" says "photo: <file name>" and what the picture does in the scene; a general picture says photo: commons "<english search words>". At most one photograph per scene and six in the whole film, each with a credit line on screen. Never invent a photograph that is not in the list. Photographs available:${items.length ? `\n${list}` : " none from the sources, only Wikimedia Commons"}\n${headlines}`;
+    ? `Phim này được dùng ảnh thật: ảnh và logo lấy từ các trang nguồn (và ảnh giấy phép mở của Wikimedia Commons). Một cảnh nói đúng về sự vật, sự kiện, người hay đội có trong ảnh thì được dùng ảnh đó: "visual" ghi "photo: <tên file>" và việc ảnh làm trong cảnh; ảnh chung chung thì ghi photo: commons "<từ khoá tiếng Anh>". ${rules ? `Cảnh nói về một nơi chốn, người, đội, vật hay sự kiện có ảnh trong danh sách (hoặc tìm được trên Commons) thì dùng ảnh, không vẽ lại: phần vẽ dành cho thứ máy ảnh không chụp được, và vẽ đè lên ảnh khi hai thứ gặp nhau. Ảnh có dấu [main] đủ lớn để làm ảnh chính của cảnh, phóng gần hết bề ngang khung. Mỗi cảnh nhiều nhất một ảnh (hai ảnh chỉ cho cặp trước/sau), cả phim nhiều nhất ${rules.max} ảnh, ảnh luôn có dòng ghi nguồn trên hình${ownNoteVi}.` : `Mỗi cảnh nhiều nhất một ảnh, cả phim nhiều nhất sáu ảnh, ảnh luôn có dòng ghi nguồn trên hình${ownNoteVi}.`} Không bịa ảnh không có trong danh sách. ${ownVi}Ảnh có trong phim: ${items.length ? `\n${list}` : "(chưa có ảnh nào từ nguồn, chỉ còn Wikimedia Commons)"}\n${headlines}`
+    : `This film may show real photographs: pictures and logos taken from the owner's source pages (and openly licensed ones from Wikimedia Commons). A scene that is about the very thing, event, person or team in a picture may use it: its "visual" says "photo: <file name>" and what the picture does in the scene; a general picture says photo: commons "<english search words>". ${rules ? `A scene about a place, person, team, object or event that has a photograph in the list (or one found on Commons) uses the photograph and does not redraw it: drawing is for what a camera cannot show, and for marks drawn over the photograph where the two meet. A photograph marked [main] is large enough to be the scene's main picture, enlarged to nearly the width of the frame. At most one photograph per scene (two only for a before/after pair) and ${rules.max} in the whole film, each with a credit line on screen${ownNoteEn}.` : `At most one photograph per scene and six in the whole film, each with a credit line on screen${ownNoteEn}.`} Never invent a photograph that is not in the list. ${ownEn}Photographs available:${items.length ? `\n${list}` : " none from the sources, only Wikimedia Commons"}\n${headlines}`;
 }
 
 /** The "film" section of a script prompt: what it is drawn in, its style and agreed direction, and its photographs when it has any. */
-export function filmSection(film: { name: string; idea?: string }, photos?: SourcePhoto[]): string {
-  return `--- The film (${photos ? "drawn in code, with real photographs from the sources where a scene is about them" : "drawn entirely in code, no photographs"}) ---\nStyle: ${film.name}\n${film.idea ? `Visual direction agreed for it: ${film.idea}\n` : ""}${photos ? filmPhotoRule(photos) : ""}`;
+export function filmSection(film: { name: string; idea?: string }, photos?: SourcePhoto[], rules?: PhotoRules): string {
+  return `--- The film (${photos ? "drawn in code, with real photographs from the sources where a scene is about them" : "drawn entirely in code, no photographs"}) ---\nStyle: ${film.name}\n${film.idea ? `Visual direction agreed for it: ${film.idea}\n` : ""}${photos ? filmPhotoRule(photos, "en", rules) : ""}`;
 }
 
 export const ONE_SUBJECT_VI = `mỗi cảnh chỉ nói về một vật cụ thể (một loại xe, một bộ phận, một nơi) và "visual" vẽ đúng vật đó — lời chuyển sang vật khác (từ xe tay ga sang ô tô số tự động) thì phải tách thành cảnh mới có hình riêng`;
@@ -158,6 +182,12 @@ const GREETING_EN = /(^|[.!?]\s+)(hello|hi|hey) (everyone|guys|there|friends)|we
 const GREETING = /(xin chào|chào (các )?bạn|chào mừng|^hello|hôm nay (chúng ta|mình|tôi) sẽ|trong video (này|hôm nay))/i;
 const words = (t: string) => t.split(/\s+/).filter(Boolean).length;
 
+/** Sentences of a spoken text. The split needs whitespace after the mark, so "1.250.000" stays whole. */
+export const sentencesOf = (text: string): string[] => text.split(/(?<=[.!?…])\s+/).filter((x) => x.trim());
+
+/** Numbers a listener has to hold: "2-1", "4-3-3", "1.250.000" and "12/2026" each count once. */
+export const numbersIn = (text: string): number => (text.match(/\d+(?:[.,]\d+)*(?:\s*[-–/]\s*\d+(?:[.,]\d+)*)*/g) ?? []).length;
+
 export interface ScriptIssue {
   scene: number;
   text: string;
@@ -170,18 +200,20 @@ const HAND_WORK = /\b(grip(s|ping)?|twist(s|ing)?|turn(s|ing)? (a|the) (knob|val
 /** A vague attribution in Vietnamese narration ("Theo báo Anh", "theo chuyên gia"): the outlet, organisation or person is not named. */
 export const VAGUE_SOURCE = /(?:^|[^\p{L}])([Tt]heo\s+(?:một số |một |các |nhiều )?(?:báo chí|báo|truyền thông|chuyên gia|giới chuyên môn|nghiên cứu|nguồn tin)(?:\s+(?:Anh|Mỹ|nước ngoài|quốc tế|phương Tây))?)(?!\s+của)(?=\s*[,.;:!?]|\s+\p{Ll}|$)/u;
 
-export function scriptLint(script: Script, target?: { format: VideoFormat; duration?: VideoDuration; language?: Language }): ScriptIssue[] {
+export function scriptLint(script: Script, target?: Sized): ScriptIssue[] {
   const issues: ScriptIssue[] = [];
   const en = langOf(target) === "en";
   const hookWords = en ? 18 : HOOK_WORDS;
   const noPauseWords = en ? 18 : NO_PAUSE_WORDS;
   const longSentence = en ? 28 : LONG_SENTENCE;
   const rate = en ? 3.4 * EN_WORDS : 3.4;
+  const viewer = target ? viewerOf(target) : undefined;
   if (target) {
-    const [lo, hi] = wordsFor(durationOf(target), langOf(target));
+    const [lo, hi] = targetWords(target);
     const n = script.scenes.reduce((sum, sc) => sum + sc.lines.reduce((m, l) => m + words(l.text), 0), 0);
-    // A little slack: the writer cannot count exactly, and a few words is a second or two.
-    if (n < lo * 0.95 || n > hi * 1.05) issues.push({ scene: 0, text: `Kịch bản ${n} từ, mục tiêu ${lo}–${hi} từ (khoảng ${Math.round(n / rate)} giây so với ${Math.round(lo / rate)}–${Math.round(hi / rate)} giây).` });
+    // A little slack: the writer cannot count exactly, and a few words is a second or two. A viewer-ruled film has a narrower target and a wider slack.
+    const [from, to] = viewerOf(target)?.words ? wordsSlack([lo, hi]) : [lo * 0.95, hi * 1.05];
+    if (n < from || n > to) issues.push({ scene: 0, text: `Kịch bản ${n} từ, mục tiêu ${lo}–${hi} từ (khoảng ${Math.round(n / rate)} giây so với ${Math.round(lo / rate)}–${Math.round(hi / rate)} giây).` });
   }
   const first = script.scenes[0]?.lines[0]?.text ?? "";
   if (words(first) > hookWords) issues.push({ scene: 1, text: `Câu mở đầu dài ${words(first)} từ (nên ≤ ${hookWords}, khoảng 3 giây).` });
@@ -201,6 +233,11 @@ export function scriptLint(script: Script, target?: { format: VideoFormat; durat
     if (!typed && script.scenes.some((x) => x.triggerWord) && i >= 2) {
       const open = (x: Script["scenes"][number]) => x.visual.toLowerCase().replace(/^(an?|the)\s+/, "").split(/\s+/).slice(0, 3).join(" ");
       if (open(sc) && open(sc) === open(script.scenes[i - 1]) && open(sc) === open(script.scenes[i - 2])) issues.push({ scene: i + 1, text: `Ba cảnh liền nhau đều mở "visual" bằng "${open(sc)}": hình lặp một bố cục, dễ thành trình chiếu ảnh — đổi cách hiện (dựng dần, so sánh, phóng to chi tiết, số đếm lên).` });
+    }
+    if (viewer?.words) {
+      const sentences = sentencesOf(text);
+      if (sentences.length > 2 || words(text) > 35) issues.push({ scene: i + 1, text: `Cảnh có ${sentences.length} câu, ${words(text)} tiếng: người xem chỉ nghe một lần. Giữ tối đa 2 câu, khoảng 30 tiếng.` });
+      for (const x of sentences) if (numbersIn(x) >= 2) issues.push({ scene: i + 1, text: `Câu có ${numbersIn(x)} con số: "${x.slice(0, 60)}". Giữ một số người xem cần nhớ, số khác bỏ hoặc nói bằng lời.` });
     }
     for (const c of en ? CLICHES_EN : CLICHES) if (lower.includes(c)) issues.push({ scene: i + 1, text: `Cụm sáo rỗng: "${c}".` });
     const staged = i > 0 ? text.match(en ? STAGED_CONTRAST_EN : STAGED_CONTRAST) : null;
@@ -225,7 +262,10 @@ export function scriptLint(script: Script, target?: { format: VideoFormat; durat
   }
   if (script.scenes.length >= 5 && script.scenes.some((x) => x.triggerWord) && !script.scenes.some((x) => x.shotType)) {
     const withText = script.scenes.filter((x) => x.onScreenText?.trim()).length;
-    if (withText / script.scenes.length > 0.6) issues.push({ scene: 0, text: `${withText}/${script.scenes.length} cảnh có chữ trên màn hình: phim thiên về chữ, hình chỉ để trang trí. Giữ chữ cho con số hoặc ý cần nhớ.` });
+    const bare = script.scenes.length - withText;
+    if (viewer?.sight) {
+      if (bare > 2) issues.push({ scene: 0, text: `${bare} cảnh thiếu chữ khoá (onScreenText): người xem tắt tiếng chỉ theo được bằng hình và chữ khoá. Thêm chữ khoá, gắn vào vật trong hình.` });
+    } else if (withText / script.scenes.length > 0.6) issues.push({ scene: 0, text: `${withText}/${script.scenes.length} cảnh có chữ trên màn hình: phim thiên về chữ, hình chỉ để trang trí. Giữ chữ cho con số hoặc ý cần nhớ.` });
   }
   // A styled film: the story peaks near the end and lands on a short close; sources are named, not hinted at.
   if (script.scenes.some((x) => x.triggerWord) && !script.scenes.some((x) => x.shotType)) {
@@ -267,7 +307,7 @@ export function polishPrompt(job: VideoJob, script: Script, brief: string, issue
   return withSetting(job, withLanguage(job, `SCRIPT POLISH: You are the retention editor of a Vietnamese explainer channel. Read the script below as a viewer scrolling Shorts, Reels or YouTube: at every moment they decide whether to stay.
 Topic: ${job.topic}
 Format: ${lengthOf(job)}
-${briefControls(job, "script")}${film ? filmSection(film, photosOf(job)) : ""}${job.feedback.length ? `--- Owner's requests (they must stay done) ---\n${job.feedback.map((f) => `- ${f}`).join("\n")}\n` : ""}--- Research brief (the only source of facts) ---
+${briefControls(job, "script")}${film ? filmSection(film, photosOf(job), viewerOf(job)?.photos) : ""}${job.feedback.length ? `--- Owner's requests (they must stay done) ---\n${job.feedback.map((f) => `- ${f}`).join("\n")}\n` : ""}--- Research brief (the only source of facts) ---
 ${brief}
 --- Script (JSON) ---
 ${JSON.stringify(script)}
@@ -277,14 +317,14 @@ ${issues.length ? `--- What a word-counting checker flagged (it cannot hear: fix
 Tasks:
 1. Read it through as that viewer and mark only the places where you would really leave: a slow setup, a line that only repeats, an idea explained before anything concrete, a long stretch with nothing new${film ? ", a close that trails off after the answer (cautions or side facts after the peak)" : ""}. The rules below are goals, not a checklist: a line that breaks a rule of thumb and still holds the viewer stays as it is.
 2. Fix those places in the script itself (tighten or cut lines, bring the most surprising fact earlier, add a concrete everyday example, break a sentence that is hard to follow aloud) and leave the rest word for word. A script that already holds needs no change: answer it unchanged and say so in NOTES.
-3. Keep every fact as the brief has it: no new claims, numbers or names. Keep the length within ±10 %, the scene order, the "music" line as it is, and each scene's ${film ? `"kind", "beat"${hasSourceRefs(job) ? ' and "source"' : ""} unless you merge or remove that scene. "visual" and "onScreenText" stay as they are too, except where the checker or a reviewer's note says the pictures repeat one layout or lean on text: there, rewrite that scene's "visual" (and drop or change its "onScreenText") so the picture does something else, in the film's style and visual direction` : `"kind", "shotType", "realityAnchor", "callout" and "visual" unless you merge or remove that scene`}. "triggerWord" must stay words the scene's lines still say: when you reword them, copy the new wording.
+3. Keep every fact as the brief has it: no new claims, numbers or names. Keep the length within ±10 %, the scene order, the "music" line as it is, and each scene's ${film ? `"kind", "beat"${hasSourceRefs(job) ? ' and "source"' : ""} unless you merge or remove that scene. "visual" and "onScreenText" stay as they are too, except where the checker or a reviewer's note says the pictures repeat one layout or lean on text: there, rewrite that scene's "visual" (${"${viewerOf(job)?.sight ? 'keep its \"onScreenText\", as a label on the thing drawn' : 'and drop or change its \"onScreenText\"'}"}) so the picture does something else, in the film's style and visual direction` : `"kind", "shotType", "realityAnchor", "callout" and "visual" unless you merge or remove that scene`}. "triggerWord" must stay words the scene's lines still say: when you reword them, copy the new wording.
 Rules:
 ${HOOK_RULE}
 ${SPOKEN_RULES}
 ${PLAIN_RULE}
 ${BREATH_RULE}
 ${langOf(job) === "vi" ? `${NUMBER_RULE}\n` : ""}${film ? ONE_BEAT_RULE : `${ONE_SUBJECT_RULE}${script.scenes.some((s) => s.kind) ? COMPARE_EXCEPTION : ""}`} (Splitting a scene for this is allowed.)
-${film ? `${DIRECTED_RULE}\n${FILM_TEXT_RULE}\n${BEAT_RULE}\n${closeRules(job)}${lessonBlock(scriptLessonTexts(job), "script")}` : ""}
+${film ? `${DIRECTED_RULE}\n${filmTextRule(job)}\n${BEAT_RULE}\n${closeRules(job)}${viewerRuleText(job, "write")}${lessonBlock(scriptLessonTexts(job), "script")}` : ""}
 Answer in two parts:
 NOTES: up to 6 Vietnamese bullet points — where viewers would leave and what you changed${reviewerNotes ? ", and one line per reviewer change saying it is done" : ""}.
 Then exactly one \`\`\`json block: the full revised script in the same JSON shape.`));
@@ -339,6 +379,12 @@ export const WORDS: Record<VideoDuration, [number, number]> = { "30s": [85, 100]
  * Two samples only — measure again on the first finished English videos.
  */
 export const EN_WORDS = 0.9;
+/** Words a viewer-ruled film (viewerRules.ts) is written to; only 1–2 minutes so far. */
+export const FILM_WORDS: Partial<Record<VideoDuration, [number, number]>> = { "1-2m": [230, 300] };
+
+/** The range a script is warned outside of: a few words either side of the target, as the writer cannot count exactly. */
+export const wordsSlack = ([lo, hi]: [number, number]): [number, number] => [Math.round(lo * 0.9), Math.round(hi * 1.1)];
+
 export const wordsFor = (d: VideoDuration, lang: Language): [number, number] => (lang === "en" ? [Math.round((WORDS[d][0] * EN_WORDS) / 5) * 5, Math.round((WORDS[d][1] * EN_WORDS) / 5) * 5] : WORDS[d]);
 
 const SPAN: Record<VideoDuration, (words: string) => string> = {
@@ -378,7 +424,9 @@ export function withLanguage(of: { language?: Language } | undefined, prompt: st
 /** Jobs from before the frame and the length were split: short meant a minute, long 6–8 minutes. */
 export const durationOf = (j: { format: VideoFormat; duration?: VideoDuration }): VideoDuration => j.duration ?? (j.format === "long" ? "6-8m" : "60s");
 
-export const lengthOf = (j: { format: VideoFormat; duration?: VideoDuration; language?: Language }) => `${FRAME[j.format]} video, ${SPAN[durationOf(j)](wordsFor(durationOf(j), langOf(j)).join("–"))}`;
+type Sized = { format: VideoFormat; duration?: VideoDuration; language?: Language; engine?: string; styled?: { viewer?: ViewerRules } };
+const targetWords = (j: Sized): [number, number] => viewerOf(j)?.words ?? wordsFor(durationOf(j), langOf(j));
+export const lengthOf = (j: Sized) => `${FRAME[j.format]} video, ${SPAN[durationOf(j)](targetWords(j).join("–"))}`;
 
 /** Scenes a script of this length usually has, before it is written. */
 export const SCENES_GUESS: Record<VideoDuration, number> = { "30s": 5, "60s": 10, "1-2m": 15, "2-3m": 24, "3-5m": 34, "6-8m": 56 };
@@ -421,13 +469,20 @@ ${FIELD_PARTS[part]}
 ${body[part]}`);
 }
 
+/** The captions of the photographs the owner attached, for the research desk: facts the owner confirms. Empty when there are none. */
+function ownResearch(job: VideoJob): string {
+  const own = (photosOf(job) ?? []).filter((p) => p.kind === "own");
+  if (!own.length) return "";
+  return `--- Photographs the owner attached, with the owner's captions ---\n${own.map((p) => `- ${p.file}: ${(p.caption ?? "").replace(/\s+/g, " ")}`).join("\n")}\nThe captions are facts the owner confirms: use them as key facts, marked "chủ kênh xác nhận". Do not correct them; where your own knowledge disagrees, keep the caption and add one line saying what differs.\n`;
+}
+
 /** `field` = what the field researcher found on the web: the brief is then checked against it, and its section 6 starts from it. */
 export function researchPrompt(job: VideoJob, field?: string): string {
   return withSetting(job, withLanguage(job, `RESEARCH: You are the research desk of a Vietnamese-language channel (YouTube + Facebook) that explains knowledge.
 Topic: ${job.topic}
 Format: ${lengthOf(job)}
 ${job.notes ? `Notes from the channel owner: ${job.notes}\n` : ""}${briefControls(job, "research")}
-${field ? `--- Field research: Gemini searched the web for this video ---\n${field.slice(0, 16000)}\n--- end of the field research ---\nUse it as a source, not as the truth: where it disagrees with what you know, say which you trust and why.\n` : ""}Write a research brief in Vietnamese, plain text, no preamble:
+${field ? `--- Field research: Gemini searched the web for this video ---\n${field.slice(0, 16000)}\n--- end of the field research ---\nUse it as a source, not as the truth: where it disagrees with what you know, say which you trust and why.\n` : ""}${ownResearch(job)}Write a research brief in Vietnamese, plain text, no preamble:
 1. The angle: the one question this video answers and why a viewer would care (a concrete everyday hook, not clickbait).
 2. 6–12 key facts. For each: how certain it is and what kind of source supports it${field ? ' — "đã tra cứu" with the site when the field research found it, "nhớ lại" when it comes from you alone' : ""}. Mark anything disputed or uncertain. Never invent numbers, dates or quotes.${hasSourceRefs(job) ? " Each fact taken from the owner's material carries its source id in brackets, e.g. [S2]; when the article itself quotes someone (a club, a ministry, another paper), name that original too: [S2, dẫn The Athletic]." : ""}
 3. Common misconceptions worth correcting.
@@ -498,7 +553,7 @@ ${BEAT_RULE}`
   const prompt = withLanguage(job, `VIDEO SCRIPT: Write the final script of one ${series ? `episode (episode ${job.episode}) of an original series` : "explainer video"} for a Vietnamese channel on YouTube and Facebook.
 ${series ? `--- Series bible ---\n${bibleText(series)}\n` : ""}--- ${series ? "Episode outline" : "Research brief"} ---
 ${brief}
-${job.notes ? `--- Notes from the owner ---\n${job.notes}\n` : ""}${series ? "" : briefControls(job, "script")}${film ? filmSection(film, photosOf(job)) : ""}${revision}${opts.extra ? `\n${opts.extra}\n` : ""}
+${job.notes ? `--- Notes from the owner ---\n${job.notes}\n` : ""}${series ? "" : briefControls(job, "script")}${film ? filmSection(film, photosOf(job), viewerOf(job)?.photos) : ""}${revision}${opts.extra ? `\n${opts.extra}\n` : ""}
 Rules:
 - Length: ${lengthOf(job)}.
 ${langOf(job) === "en" ? `- Every spoken line, title, description, tags, thumbnailText and onScreenText in natural spoken English.${series ? ' "summary" is in Vietnamese.' : ""}` : `- Every spoken line, title, description, tags, thumbnailText, onScreenText and summary in natural spoken Vietnamese. Only "visual" is in English.`}
@@ -507,7 +562,7 @@ ${series ? '- The first scene opens on the concrete question or conflict within 
 ${BREATH_RULE}
 ${langOf(job) === "vi" ? `${NUMBER_RULE}\n` : ""}${film ? `${ONE_BEAT_RULE}\n${DIRECTED_RULE}` : `${ONE_SUBJECT_RULE}${series ? "" : COMPARE_EXCEPTION}`}
 - Each scene: 1–4 lines and one picture. visual: ${visual}${kinds}
-${film ? `${FILM_TEXT_RULE}\n${closeRules(job)}${lessonBlock(scriptLessonTexts(job), "script")}`.trimEnd() : `- onScreenText: a small one-line card at the top of the frame, at most 5 words (~28 characters) — a number with its unit or a short key phrase (e.g. "3 nguyên lý chính", "Chênh lệch 40%"), never a repeat of the whole line. Optional: "" on most scenes. A card on every scene looks like a template; give one only where seeing it written helps — a number, a term to remember, the main takeaway.`}
+${film ? `${filmTextRule(job)}\n${closeRules(job)}${viewerRuleText(job, "polish")}${lessonBlock(scriptLessonTexts(job), "script")}`.trimEnd() : `- onScreenText: a small one-line card at the top of the frame, at most 5 words (~28 characters) — a number with its unit or a short key phrase (e.g. "3 nguyên lý chính", "Chênh lệch 40%"), never a repeat of the whole line. Optional: "" on most scenes. A card on every scene looks like a template; give one only where seeing it written helps — a number, a term to remember, the main takeaway.`}
 - title: at most 70 characters, honest — it must not promise what the video does not deliver.
 - description: 2–4 sentences, then 3–5 hashtags on the last line.
 - tags: 5–12 short tags. thumbnailText: at most 5 words, different from the title.

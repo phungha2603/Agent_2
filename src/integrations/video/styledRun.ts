@@ -1,5 +1,5 @@
 import { agyNeedsCeo } from "../../agents/antigravity.js";
-import { copyFile, mkdir, readdir, rm, stat, writeFile } from "node:fs/promises";
+import { copyFile, mkdir, readFile, readdir, rm, stat, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { saidAt } from "./shots.js";
 import { measureMix, shortTermLoudness } from "./music.js";
@@ -7,13 +7,24 @@ import { run } from "./clipTools.js";
 import { spawn } from "node:child_process";
 import { childEnv } from "./env.js";
 import { outroSourceLine, sourceRefs, sourceTag } from "./newsSources.js";
-import { FILM_CHECK, FILM_REVIEW_ROUNDS, MIX_KIT, OUTRO_SEC, SCENES_SHEET, sceneSheet, FRAME, buildStyledFilm, checkIssues, cuesSrt, filmCues, isStyleChange, mixProblem, stemProblems, STEM_RULES, filmReviewPrompt, filmWatchPrompt, fixStyledFilm, endingProblem, FREEZE, freezeIssues, parseBlack, parseFreeze, parseFilmCheck, parseRmsSeries, parseFilmReview, parseFilmWatch, realitySection, reviewTimes, safeArg, type FilmBrief, type FilmCue, type FilmFrame, type FilmIssue, type FilmStyle, type FixMode } from "./styledFilm.js";
+import { FILM_CHECK, FILM_REVIEW_ROUNDS, MAIN_PHOTOS, MIX_KIT, OUTRO_SEC, SCENES_SHEET, sceneSheet, FRAME, buildStyledFilm, checkIssues, cuesSrt, filmCues, isStyleChange, mixProblem, stemProblems, STEM_RULES, filmReviewPrompt, filmWatchPrompt, fixStyledFilm, endingProblem, FREEZE, freezeIssues, parseBlack, parseFreeze, parseFilmCheck, parseRmsSeries, parseFilmReview, parseFilmWatch, realitySection, reviewTimes, safeArg, type FilmBrief, type FilmCue, type FilmFrame, type FilmIssue, type FilmStyle, type FixMode } from "./styledFilm.js";
 import { langOf } from "./types.js";
+import { ownUsed } from "./ownPhotos.js";
+import { isMainPhoto, viewerOf } from "./viewerRules.js";
 import type { SceneAsset } from "./types.js";
 import { COMMONS_PHOTO_SRC, MIX_KIT_SRC, FILM_CHECK_SRC, exists, hash, now, type FilmSpan, type JobWithSource, type VideoService } from "./service.js";
 
 /** The members of VideoService the styled-film steps use. */
 export type StyledHost = Pick<VideoService, "deps" | "dataDir" | "library" | "log" | "setPhase" | "save" | "jobDir" | "lessons" | "claudeFor" | "frameAt" | "clipTools" | "voiceScene" | "narrationFile" | "filmStyles" | "failScenes" | "beatPauses" | "afterRender">;
+
+/** After a build: how many of the attached photographs the film shows, for the owner to see; nothing depends on it. */
+async function logOwnUsed(host: StyledHost, job: JobWithSource, project: string): Promise<void> {
+  const own = job.sourcePhotos?.own ?? [];
+  if (!own.length) return;
+  const used = ownUsed(await readFile(path.join(project, "CREDITS"), "utf8").catch(() => ""), own);
+  const left = own.map((p) => p.file).filter((f) => !used.includes(f));
+  host.log(job, `Ảnh đính kèm: dùng ${used.length}/${own.length}${left.length ? ` (chưa dùng: ${left.join(", ")})` : ""}.`);
+}
 
 /**
  * A styled film: our voice for every scene, joined into one narration with
@@ -99,9 +110,14 @@ export async function produceStyled(
   // What every build would otherwise write or read again: the scenes as one page, the mixing plumbing.
   await writeFile(path.join(project, SCENES_SHEET), sceneSheet(script, spans, at, outro, { refs, lang: langOf(job) }));
   const kit = await copyFile(MIX_KIT_SRC, path.join(project, MIX_KIT)).then(() => true, () => false);
+  // The photographs large enough to be a scene's main picture: the geometry check measures only these.
+  const photoRules = viewerOf(job)?.photos;
+  if (photoRules) await writeFile(path.join(project, MAIN_PHOTOS), `${(job.sourcePhotos?.items ?? []).filter((p) => isMainPhoto(p, photoRules)).map((p) => p.file).join("\n")}\n`);
   // The lessons of a build are fixed when it starts: a resumed or finished build keeps its own, so a lesson approved later never rebuilds a film.
   if (!built && st.buildingKey !== key) st.lessons = { ...st.lessons, build: host.lessons.forPrompt("build") };
   const brief: FilmBrief & { model?: string } = {
+    sight: !!viewerOf(job)?.sight,
+    photoRules,
     language: job.language,
     lib: host.deps.styledFilm!.lib,
     style,
@@ -140,6 +156,7 @@ export async function produceStyled(
     if (signal.aborted) return;
     st.builtKey = key;
     await host.save();
+    await logOwnUsed(host, job, project);
   } else if (st.ceoFix) {
     const asked = st.ceoFix.split("\n").map((l) => l.trim()).filter(Boolean);
     host.log(job, "Claude sửa bản dựng theo yêu cầu của bạn, giữ kịch bản và giọng — thường 5–10 phút…");
@@ -147,6 +164,7 @@ export async function produceStyled(
     const answer = await fixStyledFilm(host.claudeFor(job, "ceofix"), { ...brief, mode: "ceo", issues: asked.map((problem) => ({ scene: 1, at: 0, problem, fix: "" })) }, signal);
     if (signal.aborted) return;
     if (answer) host.log(job, `Claude: ${answer.slice(-1200)}`);
+    await logOwnUsed(host, job, project);
     st.filmNotes = [...(st.filmNotes ?? []), st.ceoFix];
     st.ceoFix = undefined;
     // The cut changed: one more look at it, and one more fix at most.
@@ -237,13 +255,21 @@ async function measureStyledFilm(
   const sceneAt = (t: number) => Math.max(1, spans.findIndex((sp) => t >= sp.start && t < sp.end) + 1 || spans.length);
   if ((await exists(path.join(brief.lib, "core", "render", "page.mjs"))) && (await exists(path.join(brief.project, "index.html")))) {
     const { w, h } = FRAME[job.format];
-    const out = await outputOf(process.execPath, [FILM_CHECK_SRC, brief.project, "--lib", brief.lib, "--size", `${w}x${h}`, "--safe", safeArg(job.format), "--json"], signal, 900_000);
+    const out = await outputOf(process.execPath, [FILM_CHECK_SRC, brief.project, "--lib", brief.lib, "--size", `${w}x${h}`, "--safe", safeArg(job.format), ...(brief.photoRules ? ["--photos", `${brief.photoRules.check},${brief.photoRules.pair}`, "--main", path.join(brief.project, MAIN_PHOTOS)] : []), "--json"], signal, 900_000);
     if (signal.aborted) return [];
     const report = parseFilmCheck(out);
     if (!report) host.log(job, "⚠ Máy chưa đo được vị trí chữ của phim (trang không khai báo window.TEXTS hoặc không mở được) — phần này chỉ còn Gemini xem.");
     else {
       if (!report.subtitleSeen) host.log(job, "⚠ Trang phim không khai báo hộp phụ đề trong window.TEXTS: máy không đo được phụ đề đè hình.");
-      const found = checkIssues(report.defects, spans);
+      const found = checkIssues(report.defects, spans, 12, brief.photoRules?.main);
+      if (brief.photoRules) {
+        const shares = report.photos.map((x) => x.share).sort((a, b) => a - b);
+        job.styled!.photos = { shown: shares.length, medianShare: shares.length ? shares[shares.length >> 1] : 0 };
+        // A photograph the script and CREDITS give as shown, large enough to measure, that the page never declared in window.TEXTS: the check cannot see its size.
+        const credited = (await readFile(path.join(brief.project, "CREDITS"), "utf8").catch(() => "")).split("\n").filter((l) => l.startsWith("photo:")).map((l) => l.slice(6).split("|")[0].trim().replace(/^sources\//, ""));
+        const main = new Set((await readFile(path.join(brief.project, MAIN_PHOTOS), "utf8").catch(() => "")).split("\n").map((x) => x.trim()).filter(Boolean));
+        for (const f of credited.filter((x) => main.has(x) && !report.photos.some((y) => y.id.endsWith(x)))) found.push({ scene: 1, at: 0, problem: `Trang chưa khai báo ảnh "${f}" trong window.TEXTS (photo: true), máy đo không đo được cỡ ảnh`, fix: `Khai báo ảnh trong window.TEXTS: {id: "photo:${f}", text: "", x0, y0, x1, y1, pass: true, photo: true}`, source: "check" });
+      }
       host.log(job, found.length ? `Máy đo vị trí chữ suốt phim: ${report.defects.length} chỗ chữ ra ngoài vùng an toàn, bị phụ đề đè hoặc đè nhau.` : "Máy đo vị trí chữ suốt phim: không chỗ nào ra ngoài vùng an toàn hay đè nhau.");
       issues.push(...found);
     }
@@ -398,7 +424,7 @@ async function reviewStyledFilm(
         const scopedEarlier = earlier
           .map((r) => ({ issues: r.issues.filter((it) => groupScenes.has(it.scene)), answer: r.answer }))
           .filter((r) => r.issues.length > 0);
-        const prompt = filmReviewPrompt({ language: job.language, photos: !!job.sourcePhotos?.on, title: job.script!.title, style, format: job.format, idea: job.styled?.idea, frames: group, earlier: scopedEarlier });
+        const prompt = filmReviewPrompt({ sight: !!viewerOf(job)?.sight, bigPhotos: !!viewerOf(job)?.photos, ownPhotos: !!job.sourcePhotos?.own?.length, language: job.language, photos: !!job.sourcePhotos?.on, title: job.script!.title, style, format: job.format, idea: job.styled?.idea, frames: group, earlier: scopedEarlier });
         const extra = { model, files: group.map((f) => f.file) };
         const res = await host.deps.strong!.ask(prompt, signal, undefined, extra);
         try {
@@ -468,7 +494,7 @@ async function watchStyledFilm(
   }));
   const voiceEnd = spans[spans.length - 1]?.end ?? 0;
   const outro = job.styled?.ending ? { start: voiceEnd, end: voiceEnd + OUTRO_SEC, sourceLine: outroSourceLine(refs, langOf(job)) } : undefined;
-  const prompt = filmWatchPrompt({ outro, language: job.language, photos: !!job.sourcePhotos?.on, title: job.script!.title, style, format: job.format, idea: job.styled?.idea, seconds, scenes, earlier });
+  const prompt = filmWatchPrompt({ sight: !!viewerOf(job)?.sight, bigPhotos: !!viewerOf(job)?.photos, ownPhotos: !!job.sourcePhotos?.own?.length, outro, language: job.language, photos: !!job.sourcePhotos?.on, title: job.script!.title, style, format: job.format, idea: job.styled?.idea, seconds, scenes, earlier });
   host.log(job, `Vòng ${earlier.length + 1}/${cap}: Gemini ${model} xem cả phim (${Math.round(seconds)} giây) trên gemini.google.com${earlier.length ? " sau khi Claude sửa" : ""}: chữ tiếng Việt, phụ đề, hình khớp lời, chuyển động và âm thanh…`);
   const text = await watch(prompt, [small], signal);
   let issues: FilmIssue[];

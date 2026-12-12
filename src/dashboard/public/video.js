@@ -191,6 +191,8 @@ function renderVideo() {
               <div id="vid-style-blurb" class="muted small"></div>
               <label class="panel-sub vid-check"><input type="checkbox" id="vid-auto-approve" /> <span><b>Tự duyệt kịch bản</b><span class="muted small">Chạy thẳng tới bước xem video. Dừng báo lỗi nếu Claude chưa duyệt hoặc hai AI chưa cùng ý phong cách.</span></span></label>
               <label class="panel-sub vid-check"><input type="checkbox" id="vid-source-photos" checked /> <span><b>Dùng ảnh thật</b><span class="muted small">Ảnh từ link nguồn, ảnh chụp tiêu đề báo, ảnh Wikimedia Commons. Ảnh báo có bản quyền: YouTube vẫn có thể báo vi phạm.</span></span></label>
+              <div class="panel-sub" id="vid-own-label">Ảnh đính kèm (tuỳ chọn)</div>
+              <div id="vid-own-slot" aria-labelledby="vid-own-label"></div>
               <details class="vid-hint-more"><summary>Lưu ý về phim phong cách</summary><div class="muted small">Hình, nhạc, phụ đề đều do code vẽ, trên kịch bản bạn duyệt và giọng VieNeu; tốn nhiều hạn mức Claude. Không dùng ảnh hay video do AI tạo. Xem mẫu: <a href="https://lemomo-ai.github.io/lemo-opuscar/" target="_blank" rel="noopener">thư viện Lemo-Opuscar</a>.</div></details>
             </div>
             <div id="vid-lr" class="vid-lr" hidden>
@@ -938,7 +940,8 @@ function lazyBlock(job, kind, summary, cls = "") {
   const hit = lazyCache.get(key);
   return `<details class="small" data-lazy="${kind}" data-job="${esc(job.id)}" data-key="${esc(key)}" ${open ? "open" : ""}><summary>${summary}</summary><div class="${cls}" data-lazy-body>${hit ? lazyHtml(kind, hit) : open ? "Đang tải…" : ""}</div></details>`;
 }
-const lazyHtml = (kind, data) => (kind === "debate" ? debateBody(data.debate) : esc(data.research ?? ""));
+const lazyHtml = (kind, data) =>
+  kind === "debate" ? debateBody(data.debate) : kind === "own" ? esc(data.ownUsed ? `Đã dùng ${data.ownUsed.length}: ${data.ownUsed.join(", ") || "chưa ảnh nào"}` : "Phim chưa dựng xong.") : esc(data.research ?? "");
 function fillLazy(det) {
   const { job, key, lazy } = det.dataset;
   const body = det.querySelector("[data-lazy-body]");
@@ -1400,7 +1403,7 @@ function detailPublish(job, d) {
 function detailScript(job, d) {
   const series = job.seriesId ? d.series.find((s) => s.id === job.seriesId) : null;
   const collab = job.collab;
-  return `${collab ? collabStatus(collab) : ""}${filmReviewBlock(job)}${job.script ? renderScript(job.script) : ""}
+  return `${collab ? collabStatus(collab) : ""}${filmReviewBlock(job)}${ownListBlock(job)}${job.script ? renderScript(job.script) : ""}
     ${job.script ? lazyBlock(job, "research", series ? "Dàn ý của Gemini" : collab ? "Bản nghiên cứu (Claude viết, Gemini góp ý)" : "Bản nghiên cứu của Gemini", "vid-pre") : ""}
     ${collab?.debateCount ? lazyBlock(job, "debate", `Bàn luận giữa các AI (${collab.debateCount} lượt)`) : ""}`;
 }
@@ -1816,8 +1819,143 @@ function selectCreateTab(what) {
   $("#vid-series-go").hidden = what !== "series";
   syncCreateFoot();
 }
+// ---------- photographs the owner attaches (create dialog and review screens) ----------
+const OWN_MAX = 8;
+const OWN_BYTES = 8 * 1024 * 1024;
+const OWN_TYPES = ["image/jpeg", "image/png", "image/webp"];
+const ownPickers = new WeakMap(); // picker element → { rows: [{ file, url, caption, credit, use }] }
+const ownState = (root) => {
+  let st = ownPickers.get(root);
+  if (!st) ownPickers.set(root, (st = { rows: [] }));
+  return st;
+};
+/** A picker for photographs, each with a caption (the writers treat it as fact): choose, drop or paste. `withUse` adds a "use for" box. */
+function ownPickerHtml(withUse) {
+  return `<div class="vid-own" data-own-picker${withUse ? ' data-own-use="1"' : ""}>
+    <div class="vid-own-drop" data-own-drop tabindex="0"><button type="button" class="btn btn-small" data-action="vid-own-pick">Chọn ảnh</button><span class="muted small">hoặc kéo thả vào đây, hoặc dán ảnh (${MOD}V)</span><input type="file" data-own-file multiple accept="image/jpeg,image/png,image/webp" hidden /></div>
+    <div class="vid-own-list" data-own-list></div>
+    <div class="muted small">Chú thích là dữ kiện cho kịch bản: ghi rõ ảnh chụp gì, ở đâu, khi nào. AI viết kịch bản chỉ đọc chú thích, không nhìn ảnh. Để trống ô nguồn thì phim không ghi nguồn cho ảnh đó.</div>
+  </div>`;
+}
+function ownAdd(root, files) {
+  const st = ownState(root);
+  for (const f of files) {
+    if (!OWN_TYPES.includes(f.type)) {
+      toast("Ảnh phải là JPG, PNG hoặc WebP. HEIC chưa nhận được: đổi sang JPG hoặc chụp màn hình rồi dán.");
+      continue;
+    }
+    if (f.size > OWN_BYTES) {
+      toast("Ảnh lớn quá 8 MB.");
+      continue;
+    }
+    if (st.rows.length >= OWN_MAX) {
+      toast(`Tối đa ${OWN_MAX} ảnh.`);
+      break;
+    }
+    st.rows.push({ file: f, url: URL.createObjectURL(f), caption: "", credit: "", use: "" });
+  }
+  ownRender(root);
+}
+function ownRender(root) {
+  const withUse = root.dataset.ownUse === "1";
+  root.querySelector("[data-own-list]").innerHTML = ownState(root)
+    .rows.map(
+      (r, i) => `<div class="vid-own-row" data-i="${i}">
+        <img src="${esc(r.url)}" alt="Ảnh ${i + 1}" />
+        <div class="vid-own-fields">
+          <input class="feedback-input" data-own-field="caption" maxlength="300" value="${esc(r.caption)}" placeholder="Chú thích (bắt buộc): ảnh chụp gì, ở đâu, khi nào" aria-label="Chú thích ảnh ${i + 1}" />
+          <input class="feedback-input" data-own-field="credit" maxlength="80" value="${esc(r.credit)}" placeholder="Nguồn ảnh (tuỳ chọn, để trống thì không ghi)" aria-label="Nguồn ảnh ${i + 1}" />
+          ${withUse ? `<input class="feedback-input" data-own-field="use" maxlength="200" value="${esc(r.use)}" placeholder="Dùng cho (tuỳ chọn): ảnh này thay cảnh nào, ảnh nào" aria-label="Dùng cho, ảnh ${i + 1}" />` : ""}
+        </div>
+        <button type="button" class="btn btn-small" data-action="vid-own-remove" data-i="${i}">Bỏ</button>
+      </div>`,
+    )
+    .join("");
+}
+function ownClear(root) {
+  const st = ownState(root);
+  for (const r of st.rows) URL.revokeObjectURL(r.url);
+  st.rows = [];
+  ownRender(root);
+}
+/** Uploads the chosen photographs; the list for the server, or null (after a message) when a caption is missing or an upload fails. */
+async function ownUpload(root) {
+  const rows = ownState(root).rows;
+  const bad = rows.findIndex((r) => r.caption.trim().length < 10);
+  if (bad >= 0) {
+    toast(`Ảnh ${bad + 1}: chú thích cần ít nhất 10 ký tự.`);
+    return null;
+  }
+  const out = [];
+  for (const [i, r] of rows.entries()) {
+    toast(`Đang tải ảnh ${i + 1}/${rows.length} lên…`);
+    const ext = (r.file.name.split(".").pop() || r.file.type.split("/")[1] || "jpg").toLowerCase();
+    const res = await fetch(`/api/video/photos?ext=${encodeURIComponent(ext)}`, { method: "POST", body: r.file });
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok) {
+      toast(`Ảnh ${i + 1}: ${data.error || `lỗi ${res.status}`}`);
+      return null;
+    }
+    out.push({ id: data.id, caption: r.caption, credit: r.credit, use: r.use });
+  }
+  return out;
+}
+const ownRootOf = (el) => el?.closest?.("[data-own-picker]");
+document.addEventListener("input", (e) => {
+  const f = e.target.dataset?.ownField;
+  const root = f && ownRootOf(e.target);
+  if (!root) return;
+  const row = ownState(root).rows[Number(e.target.closest("[data-i]").dataset.i)];
+  if (row) row[f] = e.target.value;
+});
+document.addEventListener("change", (e) => {
+  const root = e.target.matches?.("[data-own-file]") && ownRootOf(e.target);
+  if (!root) return;
+  ownAdd(root, [...e.target.files]);
+  e.target.value = "";
+});
+document.addEventListener("dragover", (e) => {
+  if (e.target.closest?.("[data-own-drop]") && [...(e.dataTransfer?.types ?? [])].includes("Files")) e.preventDefault();
+});
+document.addEventListener("drop", (e) => {
+  const zone = e.target.closest?.("[data-own-drop]");
+  if (!zone || !e.dataTransfer?.files?.length) return;
+  e.preventDefault();
+  ownAdd(ownRootOf(zone), [...e.dataTransfer.files]);
+});
+// Pasting text into any box works as always: only a clipboard that holds an image goes to the picker of the open dialog or block.
+document.addEventListener("paste", (e) => {
+  const files = [...(e.clipboardData?.files ?? [])].filter((f) => f.type.startsWith("image/"));
+  if (!files.length) return;
+  const scope = e.target.closest?.("#vid-create, [data-own-add]") ?? (!$("#vid-create")?.hidden ? $("#vid-create") : null);
+  const root = scope?.querySelector("[data-own-picker]");
+  if (!root || root.closest("[hidden]")) return;
+  e.preventDefault();
+  ownAdd(root, files);
+});
+/** Review screens of a styled film: add photographs to stand in for scenes; the script is written again with them. */
+function ownReviewBlock(job) {
+  if (job.engine !== "styled" || (job.stage !== "script_review" && job.stage !== "final_review")) return "";
+  const have = job.sourcePhotos?.own?.length ?? 0;
+  if (have >= OWN_MAX) return `<div class="muted small">Đã đủ ${OWN_MAX} ảnh đính kèm.</div>`;
+  return `<details class="small vid-own-add" data-own-add data-job="${esc(job.id)}"><summary>Thêm ảnh thay thế</summary>
+    ${ownPickerHtml(true)}
+    <textarea class="feedback-input" rows="2" data-own-note placeholder="Ghi chú chung cho người viết (tuỳ chọn)"></textarea>
+    <button class="btn btn-small" data-action="vid-own-add" data-job="${esc(job.id)}">Thêm ảnh và viết lại kịch bản</button>
+  </details>`;
+}
+/** The attached photographs of a video: thumbnail and caption; the "used" line loads with the rest of the detail. */
+function ownListBlock(job) {
+  const own = job.sourcePhotos?.own ?? [];
+  if (!own.length) return "";
+  return `<div class="vid-own-have">${own.map((p) => `<div class="vid-own-row"><img src="/api/video/jobs/${encodeURIComponent(job.id)}/own/${encodeURIComponent(p.file)}" alt="${esc(p.file)}" loading="lazy" /><div class="small"><b>${esc(p.file)}</b> · ${esc(p.caption)}${p.credit ? ` · nguồn: ${esc(p.credit)}` : ""}${p.use ? ` · dùng cho: ${esc(p.use)}` : ""}</div></div>`).join("")}</div>
+    ${lazyBlock(job, "own", `Ảnh đính kèm (${own.length}): phim đã dùng ảnh nào`)}`;
+}
+
 function openCreate(what) {
   const box = $("#vid-create");
+  const slot = $("#vid-own-slot");
+  if (slot && !slot.firstChild) slot.innerHTML = ownPickerHtml(false);
   if (box.hidden) createOpener = document.activeElement;
   box.hidden = $("#vid-create-backdrop").hidden = false;
   selectCreateTab(what === "series" ? "series" : "explainer");
@@ -1918,7 +2056,7 @@ function reviewScriptView(job, d) {
       ${rvTabsHtml([["check", "Góp ý & phong cách"], ["research", "Nghiên cứu & token"]])}
       ${rvPanel("check", `<label class="panel-sub">Góp ý chung</label>
         <textarea class="feedback-input" rows="3" data-k="fb" placeholder="Cần sửa gì? Góp ý từng cảnh ở cột trái cũng được gửi kèm."></textarea>
-        ${job.collab ? collabStatus(job.collab) : ""}${filmStyleBlock(job)}${issues}${notes}${music}`)}
+        ${job.collab ? collabStatus(job.collab) : ""}${filmStyleBlock(job)}${ownReviewBlock(job)}${issues}${notes}${music}`)}
       ${rvPanel("research", `${lazyBlock(job, "research", "Bản nghiên cứu", "vid-pre")}<div data-rv-slot="usage">${usageBlock(job)}</div>`)}
     </aside>
   </div>`;
@@ -2030,6 +2168,7 @@ function reviewFinalView(job, d) {
       ${rvPanel("check", `<label class="panel-sub">Góp ý chung</label>
         <textarea class="feedback-input" rows="3" data-k="fb" placeholder="${job.styled?.builtKey ? "Muốn sửa gì? Sửa bản dựng: Claude chỉnh hình, chữ, âm thanh và giữ kịch bản, giọng. Sửa kịch bản: viết lại rồi dựng lại cả phim. Góp ý từng cảnh được gửi kèm." : "Muốn sửa gì? Video sẽ viết lại kịch bản theo ghi chú này (kèm góp ý từng cảnh)."}"></textarea>
         ${filmReviewBlock(job)}
+        ${ownReviewBlock(job)}
         <div data-rv-slot="ailook">${aiLookBlock(job)}</div>
         <div data-rv-slot="aifix">${aiFixBlock(job, d)}</div>
         <div data-rv-slot="usage">${usageBlock(job)}</div>
@@ -2307,6 +2446,22 @@ async function videoAction(action, ds) {
     }
     return;
   }
+  if (action === "vid-own-add") {
+    const box = document.querySelector(`[data-own-add][data-job="${CSS.escape(ds.job)}"]`);
+    const root = box?.querySelector("[data-own-picker]");
+    if (!root) return;
+    if (!ownState(root).rows.length) return toast("Chọn ít nhất một ảnh.");
+    const photos = await ownUpload(root);
+    if (!photos) return;
+    if (!confirm("Kịch bản sẽ được viết lại và phim dựng lại từ đầu (thường 30–90 phút, tốn thêm hạn mức Claude). Tiếp tục?")) return;
+    if (await post(`/api/video/jobs/${encodeURIComponent(ds.job)}/photos`, { photos, note: box.querySelector("[data-own-note]")?.value ?? "" })) {
+      ownClear(root);
+      closeReview();
+      await loadVideo();
+      toast("Đã thêm ảnh: Claude viết lại kịch bản với các ảnh này.");
+    }
+    return;
+  }
   if (action === "vid-engine-pick") {
     const sel = $("#vid-engine");
     if (sel.querySelector(`[value="${ds.engine}"]`)?.disabled) return;
@@ -2577,6 +2732,13 @@ async function videoAction(action, ds) {
       autoApprove: engine === "styled" && $("#vid-auto-approve").checked ? true : undefined,
       sourcePhotos: engine === "styled" && $("#vid-source-photos").checked ? true : undefined,
     };
+    const ownRoot = engine === "styled" ? $("#vid-own-slot [data-own-picker]") : null;
+    if (ownRoot && ownState(ownRoot).rows.length) {
+      if (topics.length > 1) return toast("Ảnh đính kèm chỉ dùng khi tạo một video.");
+      const photos = await ownUpload(ownRoot);
+      if (!photos) return;
+      base.ownPhotos = photos.map(({ id, caption, credit }) => ({ id, caption, credit }));
+    }
     if (engine === "lumreels") Object.assign(base, { templateId: $("#vid-lr-template").value, model: $("#vid-lr-model").value });
     saveFormChoices();
     const refFile = $("#vid-ref-file")?.files?.[0];
@@ -2602,6 +2764,7 @@ async function videoAction(action, ds) {
     if (made) {
       if (remaining.length === 0) {
         $("#vid-notes").value = $("#vid-sources").value = $("#vid-music-mood").value = "";
+        if (ownRoot) ownClear(ownRoot);
         if ($("#vid-ref-file")) $("#vid-ref-file").value = "";
         saveDrafts();
       }
@@ -2753,6 +2916,15 @@ document.addEventListener("click", async (e) => {
   const btn = e.target.closest("[data-action]");
   if (!btn || !btn.dataset.action.startsWith("vid-")) return;
   if (btn.dataset.action === "vid-voice-play") return playVoiceSample(btn);
+  if (btn.dataset.action === "vid-own-pick") return ownRootOf(btn)?.querySelector("[data-own-file]")?.click();
+  if (btn.dataset.action === "vid-own-remove") {
+    const root = ownRootOf(btn);
+    if (!root) return;
+    const [gone] = ownState(root).rows.splice(Number(btn.dataset.i), 1);
+    if (gone) URL.revokeObjectURL(gone.url);
+    ownRender(root);
+    return;
+  }
   btn.disabled = true;
   try {
     await videoAction(btn.dataset.action, btn.dataset);
