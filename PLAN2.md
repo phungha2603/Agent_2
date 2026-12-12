@@ -1,6 +1,6 @@
 # PLAN2 — Báo cáo Đánh giá & Đề xuất Nâng cấp Quy trình & Prompt Phim Phong cách Lemo-Opuscar (Tab Auto Video)
 
-> **Phạm vi tuyệt đối**: Chỉ tập trung vào tab **Auto Video (`/video`)**, mục **Video giải thích (`niche = "explainer"`)**, kiểu dựng **Phim phong cách vẽ bằng code Lemo-Opuscar (`engine = "styled"`)**. Không đụng tới AI phối hợp (`collab`), LumReels, Phim dài tập (`series`), hay các tab khác.
+> **Phạm vi tuyệt đối**: Chỉ tập trung vào tab **Auto Video (`/video`)**, mục **Video giải thích (`niche = "explainer"`)**, kiểu dựng **Phim phong cách vẽ bằng code Lemo-Opuscar (`engine = "styled"`)**. Không đụng tới AI phối hợp (`collab`), LumReels, hay các tab khác.
 > **Ngày lập**: 2026-12-08
 > **Nguồn khảo sát**: Đọc trực tiếp toàn bộ mã nguồn thực thi (`styledFilm.ts`, `script.ts`, `collab.ts`, `service.ts`, `brief.ts`, `align.ts`, `music.ts`, `seo.ts`, `sandbox.ts`, `promptLibrary.ts`, `modelMap.ts`, `claude-cli.ts`, `geminiWebMcp.ts`, `video.js`), bộ hướng dẫn của `~/lemo-opuscar`, các file cứng (`AGENTS.md`, `CLAUDE.md`, `~/.claude/CLAUDE.md`, `docs/auto-video.md`, `PLAN.md`, `flow-diagrams/lemo-opuscar-*.archify.json`), và **dữ liệu thực chiến của 5 phim phong cách đã dựng thật** trong `data/video/jobs.json` + thư mục `film/` của chúng.
 

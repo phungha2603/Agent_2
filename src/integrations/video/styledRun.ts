@@ -49,7 +49,7 @@ export async function produceStyled(
     if (signal.aborted) return;
     host.log(job, `Cảnh ${i + 1}/${script.scenes.length}: giọng đọc…`);
     try {
-      const a = await host.voiceScene(job, scene, i, dir, undefined, signal);
+      const a = await host.voiceScene(job, scene, i, dir, signal);
       const said = saidAt(a.captions, scene.triggerWord);
       voiced.push({ ...a, image: "", triggerMs: said === undefined ? undefined : Math.round(said * 1000) });
     } catch (err) {

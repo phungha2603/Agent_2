@@ -1,7 +1,7 @@
 # Phim phong cách: sửa theo góp ý của người xem (việc 25)
 
 > Viết lại 2026-12-10, sau đợt soát EGM và 5 quyết định của CEO cùng ngày. "CEO" là chủ kênh (người dùng). Người làm: Sonnet.
-> Phạm vi: chỉ **phim phong cách tiếng Việt** (`job.engine === "styled"`, Lemo-Opuscar). AI phối hợp, LumReels, phim dài tập và phim tiếng Anh giữ nguyên.
+> Phạm vi: chỉ **phim phong cách tiếng Việt** (`job.engine === "styled"`, Lemo-Opuscar). AI phối hợp, LumReels và phim tiếng Anh giữ nguyên.
 > Highlight dài hơn (G7) đã chuyển sang [plan-video-highlight-in-film.md](plan-video-highlight-in-film.md) mục 7.
 > Đọc trước: mục 0 của file này; [auto-video.md](auto-video.md) mục "Phim phong cách"; `AGENTS.md` mục "Quy ước cốt lõi".
 
@@ -128,7 +128,7 @@ Mốc đo 2026-12-10 trên 9 phim 1–2 phút, đều dựng **trước khi có 
 
 ## 7. Việc không được làm (mọi giai đoạn)
 
-- Không đổi AI phối hợp, LumReels, phim dài tập, phim tiếng Anh (K1, K12). Mọi nhánh mới đọc cờ bằng `viewerOf(job)` (1B), không tự kiểm `engine` hay `styledOf`.
+- Không đổi AI phối hợp, LumReels, phim tiếng Anh (K1, K12). Mọi nhánh mới đọc cờ bằng `viewerOf(job)` (1B), không tự kiểm `engine` hay `styledOf`.
 - Không chép nguyên văn `STYLE.md`, `DIRECTOR.md`, `TECHNIQUE.md` của Lemo-Opuscar vào repo (CC BY-NC); prompt chỉ trỏ đường dẫn. Giữ khối ghi đè mục 13 (Maps) trong `styledFilmPrompt` và `userSettingsOnly: true` của lượt dựng.
 - Không thêm ảnh hay video do AI tạo (Muse, Gemini) vào phim phong cách.
 - Không đưa `PIXABAY_API_KEY` vào phiên dựng của Claude: code tải video trước khi dựng. Không in khoá ra nhật ký, test hay file. Không đọc `.env` bằng `cat` hay công cụ đọc file.

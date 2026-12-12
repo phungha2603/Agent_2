@@ -114,7 +114,7 @@ export function createShareApp(o: { links: ShareLinks; filePath: (jobId: string,
 4. Sau `app.listen(...)`:
    ```ts
    const shareServer = shareOn
-     ? createShareApp({ links: shareLinks, filePath: (id, name) => video.filePath("job", id, name), publicUrl: SHARE_URL }).listen(SHARE_PORT, "127.0.0.1", () => console.log(`Video share server: http://127.0.0.1:${SHARE_PORT} → ${SHARE_URL}`))
+     ? createShareApp({ links: shareLinks, filePath: (id, name) => video.filePath(id, name), publicUrl: SHARE_URL }).listen(SHARE_PORT, "127.0.0.1", () => console.log(`Video share server: http://127.0.0.1:${SHARE_PORT} → ${SHARE_URL}`))
      : undefined;
    ```
 5. Trong `shutdown`: `shareServer?.close();` cạnh `server.close();`.

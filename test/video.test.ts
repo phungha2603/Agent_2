@@ -64,11 +64,6 @@ describe("video script parsing", () => {
     expect(s.thumbnailText).toBe("Vì sao trời xanh");
   });
 
-  it("rejects a speaker who is not in the series bible", () => {
-    const bad = { ...goodScript, scenes: [{ lines: [{ speaker: "Hùng", text: "Xin chào" }], visual: "x" }] };
-    expect(() => parseScript(JSON.stringify(bad), ["Minh"])).toThrow(/unknown speaker "Hùng"/);
-  });
-
   it("rejects a scene without a picture", () => {
     expect(() => parseScript(JSON.stringify({ ...goodScript, scenes: [{ lines: [{ text: "a" }] }] }))).toThrow(/no "visual"/);
   });
@@ -368,7 +363,7 @@ describe("VideoService flow", () => {
     expect(() => scheduleTime("2026-12-01T00:05:00Z", false, now)).toThrow(/15 phút/);
     expect(() => scheduleTime("2027-02-01T00:00:00Z", true, now)).toThrow(/30 ngày/);
     expect(scheduleTime("2027-02-01T00:00:00Z", false, now)).toBe("2027-02-01T00:00:00.000Z");
-    const meta = youtubeMetadata({ script: { ...goodScript, scenes: [] } as any, niche: "series", privacy: "public", publishAt: "2027-02-01T00:00:00.000Z" });
+    const meta = youtubeMetadata({ script: { ...goodScript, scenes: [] } as any, niche: "explainer", privacy: "public", publishAt: "2027-02-01T00:00:00.000Z" });
     expect(meta.status).toMatchObject({ privacyStatus: "private", publishAt: "2027-02-01T00:00:00.000Z" });
   });
 
@@ -389,68 +384,6 @@ describe("VideoService flow", () => {
     ]);
   });
 
-  it("makes each episode with the collab engine: characters' lines and voices, pictures in the series style from the portraits", async () => {
-    const episode = {
-      title: "Đèn lồng — Tập 1",
-      description: "Tập mở đầu.\n#phim",
-      tags: ["phim"],
-      thumbnailText: "Tập 1",
-      summary: "Minh tìm thấy chiếc đèn lồng.",
-      scenes: [
-        { lines: [{ speaker: "Minh", text: "Cái đèn này đang phát sáng kìa!" }], visual: "Minh holds a glowing lantern" },
-        { lines: [{ speaker: "narrator", text: "Chuyến đi bắt đầu." }, { speaker: "Lan", text: "Đi thôi!" }], visual: "Minh and Lan run down an old street" },
-      ],
-    };
-    const voices: string[] = [];
-    const base = createMockTts();
-    const tts = { ...base, synthesize: async (text: string, voice: string, out: string) => (voices.push(voice), base.synthesize(text, voice, out)) };
-    const { svc, a } = await collabService(
-      { tts },
-      {
-        script: episode,
-        answer: (who, p) => {
-          if (who === "claude" && p.startsWith("SERIES BIBLE:")) return JSON.stringify({ title: "Đèn lồng", style: "2D anime, soft cel shading", characters: [{ name: "Minh", look: "boy, round glasses", personality: "tò mò", voice: "mock-male" }, { name: "Lan", look: "girl, red scarf", personality: "bình tĩnh" }] });
-          if (who === "gemini" && p.startsWith("OUTLINE:")) return "Dàn ý tập 1: Minh tìm thấy đèn lồng ở Hội An.";
-          if (who === "gemini" && p.startsWith("IMAGE REQUESTS:")) return JSON.stringify({ scenes: [{ scene: 1, uses: ["minh"], request: "Minh cầm đèn lồng" }, { scene: 2, uses: ["minh", "lan"], request: "Minh và Lan chạy trên phố cổ" }] });
-          return undefined;
-        },
-      },
-    );
-    const series = await svc.createSeries({ premise: "Hai học sinh phát hiện chiếc đèn lồng kỳ lạ ở Hội An", genre: "bí ẩn" });
-    expect(series.characters.map((c) => c.name)).toEqual(["Minh", "Lan"]);
-    await svc.makePortraits(series.id);
-    expect(series.characters.every((c) => c.refImage)).toBe(true);
-    expect(a.mediaCalls[0].prompt).toContain("2D anime, soft cel shading");
-
-    const ep1: any = await svc.createEpisode(series.id, {});
-    expect(ep1).toMatchObject({ episode: 1, engine: "collab" });
-    await until(() => ep1.stage === "script_review");
-    // Gemini outlines (no research debate), then writes with the bible; Muse and Claude review it as an episode.
-    expect(ep1.research).toContain("Dàn ý tập 1");
-    expect(a.prompts.some((p) => p.startsWith("RESEARCH:"))).toBe(false);
-    expect(a.prompts.find((p) => p.startsWith("VIDEO SCRIPT:"))).toContain("Series bible");
-    expect(a.prompts.find((p) => p.startsWith("SCRIPT CRITIQUE:"))).toContain("phim hoạt hình dài tập");
-    expect(a.prompts.find((p) => p.startsWith("SCRIPT REVIEW:"))).toContain("episode 1");
-    expect(a.prompts.some((p) => p.startsWith("SCRIPT POLISH:"))).toBe(false);
-
-    const portraits = a.mediaCalls.length;
-    await svc.decideScript(ep1.id, "approve");
-    await until(() => ep1.stage === "image_review");
-    expect(voices).toEqual(expect.arrayContaining(["mock-male", "mock-female"]));
-    const pictures = a.mediaCalls.slice(portraits);
-    expect(pictures).toHaveLength(2);
-    // The series' style, not the explainers' photographic realism; each character's portrait goes along.
-    expect(pictures.every((c) => c.prompt.includes("2D anime, soft cel shading") && !c.prompt.includes("đời thường"))).toBe(true);
-    expect(pictures[1].files).toHaveLength(2);
-    expect(pictures[1].files!.every((f) => f.includes("series"))).toBe(true);
-
-    const ep2 = await svc.createEpisode(series.id, { topic: "Chuyến đi đầu tiên" });
-    expect(ep2.episode).toBe(2);
-    await expect(svc.updateSeries(series.id, { characters: [] })).rejects.toThrow(/ít nhất một nhân vật/);
-    const { svc: plain } = await service();
-    const other = await plain.createSeries({ premise: "Một chú mèo đi tìm đường về nhà qua thành phố", genre: "phiêu lưu" });
-    await expect(plain.createEpisode(other.id, {})).rejects.toThrow(/AI phối hợp/);
-  });
   it("keeps the research and the AIs' talk out of the list, and hands them over per video", async () => {
     const { svc } = await collabService();
     const job: any = await svc.createExplainer({ topic: "Trời xanh", engine: "collab" });
@@ -501,9 +434,9 @@ describe("VideoService flow", () => {
   it("serves only known files with safe names", async () => {
     const { svc } = await service({ lumreels: fakeLumreels().client });
     const job = await lumreelsExplainer(svc, { topic: "Trời xanh" });
-    expect(svc.filePath("job", job.id, "final.mp4")).toBe(path.join(svc.jobDir(job.id), "final.mp4"));
-    expect(svc.filePath("job", job.id, "../jobs.json")).toBeUndefined();
-    expect(svc.filePath("job", "nope", "final.mp4")).toBeUndefined();
+    expect(svc.filePath(job.id, "final.mp4")).toBe(path.join(svc.jobDir(job.id), "final.mp4"));
+    expect(svc.filePath(job.id, "../jobs.json")).toBeUndefined();
+    expect(svc.filePath("nope", "final.mp4")).toBeUndefined();
   });
 
   it("marks a job that was mid-way when the dashboard stopped as failed, resumable", async () => {
@@ -1099,10 +1032,10 @@ describe("Auto Video: word-by-word captions and a less flat voice", () => {
 
 describe("video publishing", () => {
   it("declares synthetic media and the right category", () => {
-    const meta = youtubeMetadata({ script: { ...goodScript, scenes: [] } as any, niche: "series", privacy: "private" });
+    const meta = youtubeMetadata({ script: { ...goodScript, scenes: [] } as any, niche: "explainer", privacy: "private" });
     expect(meta.status.containsSyntheticMedia).toBe(true);
     expect(meta.status.privacyStatus).toBe("private");
-    expect(meta.snippet.categoryId).toBe("1");
+    expect(meta.snippet.categoryId).toBe("27");
   });
 
   it("refreshes the token, starts a resumable upload and sends the file", async () => {
@@ -1457,8 +1390,8 @@ describe("collab engine (Claude · Gemini · Muse)", async () => {
     expect([clipsNeeded(14), clipsNeeded(15), clipsNeeded(24), clipsNeeded(25)]).toEqual([1, 2, 2, 3]);
   });
 
-  it("plans a second camera for a later clip, never for the first, and attaches a portrait only when a face turns", async () => {
-    const { parseMotions, motionRequestsPrompt, museClipPrompt, turnsFace, anglePicturePrompt } = await import("../src/integrations/video/collab.js");
+  it("plans a second camera for a later clip, never for the first", async () => {
+    const { parseMotions, motionRequestsPrompt, museClipPrompt, anglePicturePrompt } = await import("../src/integrations/video/collab.js");
     const answer = JSON.stringify({ scenes: [{ scene: 1, clips: ["a", "b"], angles: ["Máy ở đâu đó rất gần tay lái", "Máy đứng sát bên trái xe, cận hai bàn tay trên tay lái"] }] });
     expect(parseMotions(answer, [{ scene: 1, seconds: 18 }])[0].angles).toEqual([undefined, "Máy đứng sát bên trái xe, cận hai bàn tay trên tay lái"]);
     expect(parseMotions('{"scenes":[{"scene":1,"clips":["a","b"]}]}', [{ scene: 1, seconds: 18 }])[0].angles).toBeUndefined();
@@ -1469,9 +1402,6 @@ describe("collab engine (Claude · Gemini · Muse)", async () => {
     expect(motionRequestsPrompt(job, "brief", script, want, true)).toContain('"angles": [null]');
     expect(motionRequestsPrompt(job, "brief", script, want)).not.toContain('"angles"');
     expect(anglePicturePrompt("Máy đứng sát bên trái xe.", "ảnh đời thường", "short")).toContain("cùng người, cùng quần áo");
-    expect(turnsFace("0–4 giây: người lái quay đầu sang trái")).toBe(true);
-    expect(turnsFace("0–4 giây: các ngón tay siết cần phanh")).toBe(false);
-    expect(museClipPrompt("x", "short", "Bé Na")).toContain("ảnh tham chiếu gương mặt của Bé Na");
     expect(museClipPrompt("x", "short")).toContain("từ ảnh đính kèm");
   });
 

@@ -85,7 +85,7 @@ Từ `approved` vẫn đăng được khi sau này nối nơi đăng. Video `sto
   - `publish()`: cho phép từ `approved` (thêm vào điều kiện `again` hoặc điều kiện đầu).
   - `stop()`: thêm `approved` vào danh sách "đã kết thúc".
   - `remove()`: cho xoá cả `approved`.
-  - Mọi chỗ coi `published` là đã kết thúc thì thêm `approved`. Grep `"published"` trong `service.ts`; tới 2026-12-09 có các dòng khoảng 255, 262 (`stageTimes`), 796 (giọng đang dùng), 2893–2897 (làm lại gói xuất bản), 3786 (tóm tắt tập trước của phim dài tập). Ở `eta.ts`: `GATES` và mọi chỗ coi `published` là đích.
+  - Mọi chỗ coi `published` là đã kết thúc thì thêm `approved`. Grep `"published"` trong `service.ts`; tới 2026-12-09 có các dòng khoảng 255, 262 (`stageTimes`), 796 (giọng đang dùng), 2893–2897 (làm lại gói xuất bản). Ở `eta.ts`: `GATES` và mọi chỗ coi `published` là đích.
   - Thêm `subtitlesFile(id)`: trả file `.srt` đầu tiên trong `jobDir/film/` (người dựng có thể đổi tên; ưu tiên `subtitles_vi.srt`/`subtitles_en.srt`). Không có thì `UserError`.
   - Thêm `postText(id)`: khi `job.seo` có giá trị, trả văn bản đăng bằng hàm sẵn có ở `seo.ts` (`publishText`, đọc chữ ký hàm trước khi gọi). Không có `job.seo` thì `UserError`.
 - `src/dashboard/server.ts`: thêm `GET /api/video/jobs/:id/subtitles.srt` và `GET /api/video/jobs/:id/post.txt`, theo mẫu route `script.txt` (khoảng dòng 586).
@@ -277,7 +277,7 @@ Từ `approved` vẫn đăng được khi sau này nối nơi đăng. Video `sto
 **Cách chạy bản thử** (thư mục nháp của phiên; không đặt trong repo):
 ```sh
 T=<thư-mục-nháp>/vdash && mkdir -p $T/data/video
-cp /Users/phungha/Agent_2/data/video/{jobs,series,voice-settings}.json $T/data/video/
+cp /Users/phungha/Agent_2/data/video/{jobs,voice-settings}.json $T/data/video/
 cd $T && DASHBOARD_PORT=4100 MOCK_DELAY_MS=1200 /Users/phungha/Agent_2/node_modules/.bin/tsx /Users/phungha/Agent_2/src/dashboard/server.ts
 ```
 - Thư mục nháp không có `.env` nên mọi provider là mock và không cần mật khẩu.

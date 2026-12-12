@@ -102,7 +102,7 @@ export const REALISM_AVOID =
 /** Positive too: writing that may be in the frame, said as how it looks. The text check is what catches the rest. */
 export const NO_TEXT_VI = "Biển hiệu, nhãn hay màn hình nếu có trong ảnh thì mờ nhoè hoặc quay đi.";
 
-/** For a series, whose look is its own art style: only what holds for any frame. */
+/** For a picture whose look comes from the one attached (a second camera position): only what holds for any frame. */
 export const SINGLE_FRAME_VI = "Một khung hình duy nhất phủ kín khung, từ một góc máy.";
 
 /**

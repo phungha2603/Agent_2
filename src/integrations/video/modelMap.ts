@@ -63,10 +63,8 @@ export interface ModelInputs {
   aiFix?: { review: string; propose: string };
 }
 
-const EXPLAINER = "AI phối hợp (video giải thích)";
-const COLLAB = "AI phối hợp, phim dài tập";
+const COLLAB = "AI phối hợp";
 const STYLED = "Phim phong cách";
-const EXPLAINERS = `${EXPLAINER}, phim phong cách`;
 const WRITTEN = `${COLLAB}, phim phong cách`;
 const SOLO = "LumReels";
 const ALL = "Mọi kiểu";
@@ -99,28 +97,25 @@ export function videoModelMap(m: ModelInputs): ModelRow[] {
 
   return [
     { stage: "Nghiên cứu", step: "Nghiên cứu chủ đề", styles: SOLO, who: "Gemini", ...strong, env: "GEMINI_MODEL_STRONG", on: Boolean(m.geminiLight) },
-    { stage: "Nghiên cứu", step: "Dàn ý tập phim", styles: "Phim dài tập", who: "Gemini", ...strong, env: "GEMINI_MODEL_STRONG", on: Boolean(m.geminiLight && m.collab) },
-    { stage: "Nghiên cứu", step: "Tra cứu web: dữ kiện và \"ngoài đời trông ra sao\"", styles: EXPLAINERS, who: "Gemini", model: m.visual ?? "—", via: "Antigravity (agy), mỗi lượt 1 hội thoại, có tìm web", fallback: "Claude viết từ kiến thức sẵn có", env: "VIDEO_VISUAL_MODEL", on: Boolean(m.visual) && Boolean(m.collab) },
-    { stage: "Nghiên cứu", step: "Viết bản nghiên cứu, xét mục \"ngoài đời trông ra sao\", sửa theo góp ý", styles: EXPLAINERS, ...collabClaude },
-    { stage: "Nghiên cứu", step: "Góp ý bản nghiên cứu", styles: EXPLAINERS, who: "Gemini", ...collabGemini, env: "VIDEO_COLLAB_GEMINI_MODEL", on: Boolean(m.collab) },
+    { stage: "Nghiên cứu", step: "Tra cứu web: dữ kiện và \"ngoài đời trông ra sao\"", styles: WRITTEN, who: "Gemini", model: m.visual ?? "—", via: "Antigravity (agy), mỗi lượt 1 hội thoại, có tìm web", fallback: "Claude viết từ kiến thức sẵn có", env: "VIDEO_VISUAL_MODEL", on: Boolean(m.visual) && Boolean(m.collab) },
+    { stage: "Nghiên cứu", step: "Viết bản nghiên cứu, xét mục \"ngoài đời trông ra sao\", sửa theo góp ý", styles: WRITTEN, ...collabClaude },
+    { stage: "Nghiên cứu", step: "Góp ý bản nghiên cứu", styles: WRITTEN, who: "Gemini", ...collabGemini, env: "VIDEO_COLLAB_GEMINI_MODEL", on: Boolean(m.collab) },
 
-    { stage: "Kịch bản", step: "Bộ khung series (bible)", styles: "Phim dài tập", ...soloClaude },
     { stage: "Kịch bản", step: "Viết kịch bản", styles: SOLO, ...soloClaude },
     { stage: "Kịch bản", step: "Chọn phong cách và hướng hình (mỗi bên tối đa 5 lượt, tới khi cùng ý)", styles: STYLED, who: "Gemini", ...styleGemini, fallback: "Hết lượt mà chưa cùng ý → Gemini quyết định giữa hai đề xuất cuối, báo ở bước duyệt kịch bản", env: "VIDEO_VISUAL_MODEL", on: styledOn },
     { stage: "Kịch bản", step: "Chọn phong cách và hướng hình (mỗi bên tối đa 5 lượt, tới khi cùng ý)", styles: STYLED, who: "Claude", model: m.styled ?? "—", via: claudeVia, env: "VIDEO_STYLED_MODEL", on: styledOn },
     { stage: "Kịch bản", step: "Viết kịch bản", styles: WRITTEN, who: "Gemini", ...collabGemini, env: "VIDEO_COLLAB_GEMINI_MODEL", on: Boolean(m.collab) },
     { stage: "Kịch bản", step: "Góp ý kịch bản (tài khoản không làm video, nếu có)", styles: WRITTEN, who: "Muse", ...muse, fallback: "Thử lại 1 lần", on: Boolean(m.collab) && m.muse },
     { stage: "Kịch bản", step: "Duyệt kịch bản", styles: WRITTEN, ...collabClaude },
-    { stage: "Kịch bản", step: "Đánh bóng kịch bản", styles: EXPLAINERS, ...collabClaude },
+    { stage: "Kịch bản", step: "Đánh bóng kịch bản", styles: WRITTEN, ...collabClaude },
     { stage: "Kịch bản", step: "Đánh bóng kịch bản", styles: SOLO, ...soloClaude },
 
-    { stage: "Hình ảnh", step: "Ảnh tham chiếu nhân vật", styles: "Phim dài tập", ...drawer, on: Boolean(m.geminiWeb) || m.muse },
-    { stage: "Hình ảnh", step: "Viết yêu cầu vẽ ảnh", styles: EXPLAINER, who: "Gemini", model: m.visual ?? "—", via: "Antigravity (agy), mỗi lượt 1 hội thoại", fallback: `Gemini ${m.collab?.gemini ?? ""} viết thay`, env: "VIDEO_VISUAL_MODEL", on: Boolean(m.visual) && Boolean(m.collab) },
-    { stage: "Hình ảnh", step: m.visual ? "Viết yêu cầu chuyển động (phim dài tập: cả yêu cầu vẽ ảnh)" : "Viết yêu cầu vẽ ảnh và chuyển động", styles: COLLAB, who: "Gemini", ...collabGemini, env: "VIDEO_COLLAB_GEMINI_MODEL", on: Boolean(m.collab) },
+    { stage: "Hình ảnh", step: "Viết yêu cầu vẽ ảnh", styles: COLLAB, who: "Gemini", model: m.visual ?? "—", via: "Antigravity (agy), mỗi lượt 1 hội thoại", fallback: `Gemini ${m.collab?.gemini ?? ""} viết thay`, env: "VIDEO_VISUAL_MODEL", on: Boolean(m.visual) && Boolean(m.collab) },
+    { stage: "Hình ảnh", step: m.visual ? "Viết yêu cầu chuyển động" : "Viết yêu cầu vẽ ảnh và chuyển động", styles: COLLAB, who: "Gemini", ...collabGemini, env: "VIDEO_COLLAB_GEMINI_MODEL", on: Boolean(m.collab) },
     { stage: "Hình ảnh", step: "Vẽ ảnh", styles: COLLAB, ...drawer, on: Boolean(m.collab) && (Boolean(m.geminiWeb) || m.muse) },
     { stage: "Hình ảnh", step: "Dò chữ/số/watermark trong ảnh và 5 khung mỗi clip", styles: COLLAB, who: "Gemini", model: m.textCheck ?? "—", via: "Gemini API free", env: "VIDEO_IMAGE_CHECK_MODEL", on: Boolean(m.textCheck && m.collab) },
     { stage: "Hình ảnh", step: "Xem từng clip dạng video, tìm chuyển động lộ AI", styles: COLLAB, who: "Gemini", model: m.clipWatch ?? "—", via: "Antigravity (agy), mở file clip", fallback: "Không xem được thì clip vẫn dùng", env: "VIDEO_CLIP_WATCH_MODEL", on: Boolean(m.clipWatch && m.collab && m.muse) },
-    { stage: "Hình ảnh", step: "Định vị vật được chú thích trong ảnh", styles: EXPLAINER, who: "Gemini", model: m.locate ?? "—", via: "Gemini API free", fallback: "Không thấy vật thì bỏ chú thích", env: "VIDEO_LOCATE_MODEL", on: Boolean(m.locate) && Boolean(m.collab) },
+    { stage: "Hình ảnh", step: "Định vị vật được chú thích trong ảnh", styles: COLLAB, who: "Gemini", model: m.locate ?? "—", via: "Gemini API free", fallback: "Không thấy vật thì bỏ chú thích", env: "VIDEO_LOCATE_MODEL", on: Boolean(m.locate) && Boolean(m.collab) },
     { stage: "Hình ảnh", step: "Xoá chữ/logo, làm nét", styles: COLLAB, who: "LaMa + Real-ESRGAN", model: "big-lama + RealESRGAN x2plus", via: "Trên máy (uv)", on: m.imageFix },
 
     { stage: "Âm thanh", step: "Giọng đọc", styles: ALL, who: "VieNeu-TTS", model: m.tts === "vieneu" ? "VieNeu-TTS-v3-Turbo" : "Giọng giả (mock)", via: "Trên máy", env: "VIENEU_DIR", on: m.tts === "vieneu" },
@@ -130,7 +125,7 @@ export function videoModelMap(m: ModelInputs): ModelRow[] {
 
     { stage: "Clip và dựng", step: "Ảnh góc máy thứ hai (cảnh nhiều clip), vẽ từ ảnh đã duyệt", styles: COLLAB, ...drawer, fallback: "Không vẽ được hoặc còn chữ → bỏ clip đó, cảnh dùng các clip còn lại", on: Boolean(m.collab) && Boolean(m.geminiWeb) },
     { stage: "Clip và dựng", step: "Clip 10 giây từ ảnh", styles: COLLAB, who: "Muse", ...muse, fallback: "Clip ít chuyển động → làm lại 1 lần", on: Boolean(m.collab) && m.muse },
-    { stage: "Clip và dựng", step: "Sơ đồ động (HyperFrames)", styles: EXPLAINER, who: "Claude", model: m.hyperframes ?? "—", via: "Claude CLI có công cụ", env: "VIDEO_HYPERFRAMES_MODEL", on: Boolean(m.hyperframes && m.collab) },
+    { stage: "Clip và dựng", step: "Sơ đồ động (HyperFrames)", styles: COLLAB, who: "Claude", model: m.hyperframes ?? "—", via: "Claude CLI có công cụ", env: "VIDEO_HYPERFRAMES_MODEL", on: Boolean(m.hyperframes && m.collab) },
     { stage: "Clip và dựng", step: "Motion graphics", styles: "LumReels", who: "LumReels", model: m.lumreels === "auto" ? "Tự chọn (Opus cho 3D, Sonnet cho 2D)" : (m.lumreels ?? "—"), via: "LumReels trên máy", env: "LUMREELS_MODEL", on: Boolean(m.lumreels) },
     { stage: "Clip và dựng", step: "Phim phong cách vẽ bằng code", styles: STYLED, who: "Claude", model: m.styled ?? "—", via: "Claude CLI có công cụ", env: "VIDEO_STYLED_MODEL", on: styledOn },
     m.styledReviewWeb

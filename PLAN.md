@@ -2,7 +2,7 @@
 
 > Danh sách **ngắn** các việc đã được nhắc tới nhưng chưa làm hoặc đang chờ mày chốt. AI đọc file này đầu phiên để biết đang cần làm gì, nên giữ file dưới ~40 dòng.
 > Chi tiết từng hạng mục nằm ở file riêng (cột "Chi tiết"). Không ghi diễn biến phiên làm việc ở đây (nó thuộc về commit message).
-> Cập nhật lần cuối: 2026-12-12 (việc 28: xong, đã commit, chờ chạy thật; việc 25: giai đoạn 1 và C1 xong, đã commit, chờ đo 2–3 phim thật; lịch sử các lần cập nhật nằm ở git log)
+> Cập nhật lần cuối: 2026-12-12 (gỡ "Phim AI dài tập" khỏi Auto Video: xong, đã commit; việc 28: xong, đã commit, chờ chạy thật; việc 25: giai đoạn 1 và C1 xong, đã commit, chờ đo 2–3 phim thật; lịch sử các lần cập nhật nằm ở git log)
 
 ## Đang chờ
 

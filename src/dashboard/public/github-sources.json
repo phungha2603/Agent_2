@@ -114,7 +114,7 @@
       "url": "https://github.com/remotion-dev/remotion",
       "area": "Auto Video",
       "process": "Dựng video",
-      "purpose": "Dựng video cho kiểu AI phối hợp (phim dài tập).",
+      "purpose": "Dựng video cho kiểu AI phối hợp.",
       "how": "3 tab Chrome vẽ cùng lúc (VIDEO_RENDER_CONCURRENCY), bộ đệm clip 2 GB; video 58 giây dựng ~47 giây.",
       "files": [
         "src/integrations/video/render.ts",

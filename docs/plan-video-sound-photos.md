@@ -26,7 +26,7 @@
 - Giữ nguyên khối ghi đè Maps (mục 13) trong `styledFilmPrompt` và `userSettingsOnly: true` của lượt dựng.
 - Không để Claude tự tải ảnh từ web bằng cách khác ngoài `sources/` và `commons-photo.mjs` (prompt phải nói rõ).
 - Không ghi email hay tên người dùng vào User-Agent khi gọi Wikimedia/báo: dùng `AutoVideo/1.0 (styled film builder)`.
-- Không đụng kiểu dựng `collab`, `lumreels`, series: luật ảnh chỉ thêm khi `styledOf(job)` có và `job.sourcePhotos?.on`.
+- Không đụng kiểu dựng `collab`, `lumreels`: luật ảnh chỉ thêm khi `styledOf(job)` có và `job.sourcePhotos?.on`.
 - Không đếm token/chi phí (trừ phần đã có của phim phong cách).
 - Không commit/push khi chưa được CEO bảo.
 
