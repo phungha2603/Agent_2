@@ -29,7 +29,7 @@
 - Không dùng profile `data/gemini-web/profile` (hay profile Chrome nào của người dùng) để chụp tiêu đề; không đăng nhập trang báo; không ghi email/tên người dùng vào User-Agent.
 - Không để Claude (người dựng) tự mở trang báo hay chụp màn hình: ảnh chụp do mã của mình làm ở bước đọc nguồn, người dựng chỉ đọc `sources/`.
 - Không vẽ lại logo của báo trong thẻ tiêu đề dự phòng; không bịa tiêu đề (chép nguyên văn từ `photos.json`).
-- Không đụng kiểu dựng `collab`, `lumreels`, series. `sourceBlock` chỉ đổi nhãn khi `job.engine === "styled"`.
+- Không đụng kiểu dựng `collab`, `lumreels`. `sourceBlock` chỉ đổi nhãn khi `job.engine === "styled"`.
 - Không dựng lại hay sửa các phim đã dựng; không xoá dữ liệu trong `data/`.
 - Không đếm token/chi phí (trừ phần đã có của phim phong cách). Target ES2022 (không `findLast`).
 - Không cập nhật sơ đồ Archify ở `/flows` trong việc này (theo [flow-diagrams.md](flow-diagrams.md) sơ đồ phải gắn với commit đã có): ghi vào `PLAN.md` là việc còn lại.

@@ -317,7 +317,7 @@ Agent giả không chạy được tab Auto Video, nên phần chạy thật là
 
 ## 9. Việc không được làm
 
-- Không đổi kiểu dựng khác (AI phối hợp, LumReels, phim dài tập). Ảnh own chỉ có ở phim phong cách.
+- Không đổi kiểu dựng khác (AI phối hợp, LumReels). Ảnh own chỉ có ở phim phong cách.
 - Không cho bước Claude viết, phê bình hay duyệt kịch bản dùng công cụ để nhìn ảnh.
 - Không gửi ảnh own cho dịch vụ nào ngoài phiên dựng và phiên xem phim sẵn có (không tải lên Gemini để mô tả ảnh, không tìm ảnh ngược).
 - Không chỉnh nội dung ảnh (tô lại, xoá chi tiết, ghép). Cắt khung và vẽ đè nét của phong cách thì được, như ảnh khác.

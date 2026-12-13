@@ -3,7 +3,7 @@ import path from "node:path";
 import { writeFileAtomic } from "../../store/atomicWrite.js";
 
 /**
- * Atomic, serialized JSON store for Auto Video (`jobs.json`, `series.json`,
+ * Atomic, serialized JSON store for Auto Video (`jobs.json`,
  * `voice-settings.json`). Refuses to silently wipe data on corrupt JSON:
  * only `ENOENT` falls back to empty defaults; parse/IO errors back up the
  * corrupt file and throw so startup does not overwrite history with `[]`.

@@ -518,6 +518,18 @@ export const safeArg = (format: VideoFormat): string => {
 
 /** The id the page gives the subtitle box in window.TEXTS, and the name of the geometry check copied into each project. */
 export const SUBTITLE_ID = "__subtitle__";
+/**
+ * Measured on five builds (npm run video:film-tokens, 13/12/2026): whole-file reads of the demo engine, of the
+ * tools the pipeline hands over and of files the session had just written made up most of what a build carried
+ * from turn to turn, while its visible text was about 5K characters — so the rule is about reading, not about wording.
+ */
+export const READ_RULE =
+  "Reading: whatever a command prints or a file read returns stays in your context to the end of the session and is paid for again on every later turn, so read narrowly. " +
+  "The guides named above are read whole, once. Any other code — the style's demo page and engine, an earlier film, the library's scripts — is searched, not read: `cp` it when you want it as a base, `grep -n` for the functions you need, then read only those line ranges; never print a whole file of more than about 200 lines, and never the same lines twice. " +
+  "A file you wrote in this session is already in your context: change it with Edit instead of reading it back. " +
+  "film-check.mjs, mixkit.py, commons-photo.mjs and the scripts under core/render are programs to run, not to study: the first 30 lines of each say how to call it. " +
+  "Keep command output short: pipe long output through `tail` or `grep` for the lines that decide, and run ffmpeg with `-hide_banner -loglevel error` unless you need its report.";
+
 export const FILM_CHECK = "film-check.mjs";
 /** The names of the photographs large enough to be a scene's main picture, one per line: the geometry check measures only those. */
 export const MAIN_PHOTOS = "main-photos.txt";
@@ -757,6 +769,7 @@ export function styledFilmPrompt(
 
 Guides, in this order of authority: this brief, then the style's STYLE.md, then DIRECTOR.md and TECHNIQUE.md.
 Read first: ${q(`${o.lib}/AGENTS.md`)}, ${q(`${o.lib}/DIRECTOR.md`)}, ${q(`${o.lib}/TECHNIQUE.md`)}, ${q(`${o.lib}/core/README.md`)} and ${q(`${o.lib}/styles/${o.style.slug}/STYLE.md`)}. Follow them (treatment, look frames, produce, self-check) wherever this brief is silent. Never edit anything inside ${q(o.lib)}; work only in ${q(o.project)} (LIB=${JSON.stringify(o.lib)}).
+${READ_RULE}
 Where this brief overrules the guides:
 - Their questions to the user and their voice, speech-recognition and subtitle-grouping steps: all answered below (the voice is recorded, timed and cut into subtitle cues).
 - Maps: nothing of DIRECTOR.md section 13 applies. This channel is ${en ? "published from Vietnam" : "Vietnamese"}. Use no "China view" boundary data and no map service of China; draw no dashed line in the sea, no disputed border and no territorial claim of any country. A world or regional view is coastlines and terrain only, without national borders. If Vietnam's own territory has to be shown, follow Vietnam's official map: the mainland together with the Hoàng Sa and Trường Sa archipelagos, the sea named Biển Đông.

@@ -18,6 +18,7 @@
     "trends:report": "tsx src/scripts/trendReport.ts",
     "video:lessons": "tsx src/scripts/videoLessons.ts",
     "video:film-metrics": "tsx src/scripts/filmMetrics.ts",
+    "video:film-tokens": "tsx src/scripts/filmTokens.ts",
     "video:highlights": "tsx src/scripts/highlights.ts"
   },
   "dependencies": {

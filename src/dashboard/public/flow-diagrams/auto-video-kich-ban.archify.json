@@ -6,7 +6,7 @@
     "locale": "vi",
     "quality_profile": "showcase",
     "feedback_links": false,
-    "output": ".archify/workflow-auto-video-kich-ban-20261201-150056/auto-video-kich-ban.html",
+    "output": ".archify/workflow-auto-video-kich-ban-20261212-101500/auto-video-kich-ban.html",
     "repository": {
       "url": "https://github.com/phungha2603/Agent_2.git",
       "provider": "github",
@@ -86,7 +86,7 @@
     },
     {
       "id": "research",
-      "label": "Nghiên cứu / dàn ý",
+      "label": "Nghiên cứu",
       "fromCol": 1,
       "toCol": 2,
       "variant": "emphasis"
@@ -116,7 +116,7 @@
       "col": 0,
       "type": "external",
       "label": "Tạo video",
-      "sublabel": "chủ đề hoặc tập phim"
+      "sublabel": "chủ đề"
     },
     {
       "id": "field",
@@ -145,21 +145,6 @@
           "path": "src/integrations/video/collab.ts",
           "line": 282,
           "label": "researchDebate"
-        }
-      ]
-    },
-    {
-      "id": "outline",
-      "lane": "gemini",
-      "col": 1,
-      "type": "cloud",
-      "label": "Viết dàn ý tập",
-      "sublabel": "phim dài tập: bộ khung + tập trước",
-      "sources": [
-        {
-          "path": "src/integrations/video/service.ts",
-          "line": 1520,
-          "label": "research"
         }
       ]
     },
@@ -242,7 +227,6 @@
     {
       "from": "create",
       "to": "field",
-      "label": "giải thích",
       "variant": "emphasis"
     },
     {
@@ -250,13 +234,6 @@
       "to": "research",
       "label": "bản tra cứu",
       "variant": "emphasis"
-    },
-    {
-      "from": "create",
-      "to": "outline",
-      "label": "tập phim",
-      "variant": "default",
-      "role": "branch"
     },
     {
       "from": "research",
@@ -275,12 +252,6 @@
       "to": "script",
       "label": "đồng ý",
       "variant": "emphasis"
-    },
-    {
-      "from": "outline",
-      "to": "script",
-      "label": "dàn ý",
-      "variant": "default"
     },
     {
       "from": "script",
@@ -303,15 +274,7 @@
     {
       "from": "review",
       "to": "polish",
-      "label": "giải thích",
       "variant": "emphasis"
-    },
-    {
-      "from": "review",
-      "to": "scriptOk",
-      "label": "tập phim",
-      "variant": "default",
-      "role": "branch"
     },
     {
       "from": "polish",
@@ -345,7 +308,6 @@
       "items": [
         "LumReels: Gemini Neon nghiên cứu một lượt, Claude viết kịch bản rồi đánh bóng",
         "Phim phong cách (Lemo-Opuscar): có sơ đồ riêng — cùng cách nghiên cứu và bàn kịch bản, thêm bước chọn phong cách",
-        "Phim dài tập: lời thoại theo nhân vật, không đánh bóng",
         "Không tra cứu được web: Claude viết từ kiến thức sẵn có"
       ]
     }

@@ -1,6 +1,6 @@
 # Kế hoạch: biểu đồ giữ chân người xem → bài học cho kịch bản phim phong cách
 
-Trạng thái: **Chờ chốt** (viết 2026-12-08). Phạm vi: chỉ kiểu dựng phim phong cách (`engine === "styled"`, nhận bằng `styledOf(job)`); AI phối hợp, LumReels, phim dài tập không đổi.
+Trạng thái: **Chờ chốt** (viết 2026-12-08). Phạm vi: chỉ kiểu dựng phim phong cách (`engine === "styled"`, nhận bằng `styledOf(job)`); AI phối hợp, LumReels không đổi.
 
 Ý tưởng lấy từ skill `yt-retention` của repo `Jakeschincariol/youtube-agent-skill` (MIT): tách ba vấn đề — mất người xem lúc mở đầu, điểm tụt đột ngột, tụt đều ở giữa — rồi nối điểm tụt với câu đang đọc. Không dùng mã của repo đó (xem mục 3).
 

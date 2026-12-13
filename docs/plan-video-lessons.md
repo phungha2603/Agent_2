@@ -16,7 +16,7 @@ CEO chốt ngày 2026-12-10:
 
 | # | Quyết định | Lý do |
 |---|---|---|
-| L1 | Chỉ áp dụng cho phim phong cách. AI phối hợp (`collab`), LumReels, phim dài tập không đổi | 17/21 video là phim phong cách; các kiểu kia gần như không còn chạy (video `collab` gần nhất 03/12) |
+| L1 | Chỉ áp dụng cho phim phong cách. AI phối hợp (`collab`), LumReels không đổi | 17/21 video là phim phong cách; các kiểu kia gần như không còn chạy (video `collab` gần nhất 03/12) |
 | L2 | Bài học do AI đề xuất luôn ở trạng thái **chờ duyệt** (`pending`). Chỉ bài CEO đã chấp nhận (`accepted`) mới vào prompt. Bài CEO tự viết ở tab "Bài học" thì chấp nhận ngay | Claude bác 9/71 ghi chú của Gemini (13%); đề xuất tự áp dụng thì một ghi chú sai có thể thành luật |
 | L3 | Làm **2 máy đo** (phần A) trong cùng việc này, **trước** phần bài học | Hai nhóm lỗi đo được bằng code |
 | L4 | Lưu ở `data/video/lessons.json`, module riêng `src/integrations/video/lessons.ts`. Không đụng `src/org/lessons.ts`, `data/lessons.json`, tab công ty AI | Không lẫn với bài học của 16 vị trí |
@@ -45,7 +45,7 @@ Opus chọn khi viết kế hoạch. Muốn đổi điểm nào thì hỏi CEO t
 - Không đổi ngưỡng của các máy đo đã có: `--hold 0.75` và vùng an toàn của `filmCheck.mjs`, khung đen, độ to, stems, đuôi phim. A1 chỉ thêm dòng ghi công vào danh sách chữ được đo; A2 thêm một máy đo mới.
 - Không tự xoá bài học (không có hạn 30 ngày). Không tự chấp nhận bài học: lô đầu (B6) nạp ở trạng thái `pending`.
 - Không chép nội dung `STYLE.md`, `DIRECTOR.md`, `TECHNIQUE.md` của Lemo-Opuscar vào bài học, test hay repo (giấy phép CC BY-NC).
-- Không áp dụng cho `collab`, `lumreels`, phim dài tập.
+- Không áp dụng cho `collab`, `lumreels`.
 - Không sửa file trong `data/video/jobs/<id>/` của video thật, không dựng lại phim cũ. Các bước đo thử chỉ **đọc** `film.mp4`; file tạm để ở scratchpad.
 - Không đếm token ở chỗ mới. Lượt "lesson" tự vào `styled.usage` qua `countingClaude`; đó là ngoại lệ đã có của phim phong cách.
 - Không commit `data/`. Chỉ commit khi CEO bảo (nhánh `claude/eager-ramanujan-ek5fpm`, commit tiếng Anh).

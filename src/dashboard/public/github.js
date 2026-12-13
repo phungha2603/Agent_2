@@ -10,12 +10,16 @@ function visible() {
   return DATA.repos.filter((r) => {
     if (filter.area && r.area !== filter.area) return false;
     if (filter.process && r.process !== filter.process) return false;
-    return !q || [r.name, r.purpose, r.how, r.process, r.area, ...r.files].join(" ").toLowerCase().includes(q);
+    return !q || [r.name, r.purpose, r.how, r.process, r.area, ...r.files, ...(r.ideas || [])].join(" ").toLowerCase().includes(q);
   });
 }
 
 function row(label, value) {
   return value ? `<div class="gh-row"><dt>${label}</dt><dd>${esc(value)}</dd></div>` : "";
+}
+
+function ideas(r) {
+  return r.ideas?.length ? `<div class="gh-row"><dt>Ý đã lấy</dt><dd><ul class="gh-ideas">${r.ideas.map((i) => `<li>${esc(i)}</li>`).join("")}</ul></dd></div>` : "";
 }
 
 function card(r) {
@@ -27,7 +31,7 @@ function card(r) {
     </header>
     <p class="gh-purpose">${esc(r.purpose)}</p>
     <dl class="gh-meta">
-      ${row("Cách dùng", r.how)}${row("Mã gọi tới", r.files.join(", "))}${row("Giấy phép", r.license)}${row("Phiên bản", r.version)}${row("Trên máy", r.where)}
+      ${ideas(r)}${row("Cách dùng", r.how)}${row("Mã gọi tới", r.files.join(", "))}${row("Giấy phép", r.license)}${row("Phiên bản", r.version)}${row("Trên máy", r.where)}
     </dl>
     <footer>${fork}</footer>
   </article>`;

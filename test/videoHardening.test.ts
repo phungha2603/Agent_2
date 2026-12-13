@@ -411,7 +411,7 @@ describe("Auto Video hardening & security (Batches 1–4)", () => {
     });
     expect(rows.find((r) => r.step === "Phim phong cách vẽ bằng code")?.on).toBe(false);
     expect(rows.find((r) => r.step === "Sơ đồ động (HyperFrames)")?.on).toBe(false);
-    expect(rows.find((r) => r.step === "Nhạc nền")?.styles).toBe("AI phối hợp, phim dài tập");
+    expect(rows.find((r) => r.step === "Nhạc nền")?.styles).toBe("AI phối hợp");
     expect(rows.find((r) => r.step === "Chia đoạn quay, xem bản dựng và sửa")?.via).toContain("không mở khung hình");
 
     const sb = claudeWorkSandboxProfile({ workDir: "/tmp/work", readDirs: ["/tmp/lib"] });

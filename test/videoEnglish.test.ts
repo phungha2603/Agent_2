@@ -5,7 +5,7 @@ import { describe, expect, it } from "vitest";
 import { createBilingualTts, createEnglishTts, exaggerationOf, type SpeakRequest } from "../src/integrations/video/englishTts.js";
 import { createMockTts } from "../src/integrations/video/providers.js";
 import { polishPrompt } from "../src/integrations/video/script.js";
-import { biblePrompt, fieldResearchPrompt, lengthOf, researchPrompt, scriptLint, scriptPrompt, withLanguage, wordsFor } from "../src/integrations/video/script.js";
+import { fieldResearchPrompt, lengthOf, researchPrompt, scriptLint, scriptPrompt, withLanguage, wordsFor } from "../src/integrations/video/script.js";
 import { imageRequestsPrompt, scriptCritiquePrompt, scriptReviewPrompt } from "../src/integrations/video/collab.js";
 import { publishText, seoPrompt } from "../src/integrations/video/seo.js";
 import { youtubeMetadata } from "../src/integrations/video/publish.js";
@@ -92,15 +92,12 @@ describe("English videos: prompts and checks", () => {
     expect(scriptPrompt({ job: en, brief: "b" })).toMatch(/^VIDEO SCRIPT:/);
     // Muse's critique is written in Vietnamese, so its note is too.
     expect(scriptCritiquePrompt(en, "b", script)).toMatch(/NGÔN NGỮ CỦA VIDEO NÀY: tiếng Anh/);
-    expect(biblePrompt({ premise: "p", genre: "g", voices: [], language: "en" })).toMatch(/title in English/);
   });
 
-  it("sets an English explainer where its viewers live, and leaves a series and a Vietnamese video alone", () => {
+  it("sets an English explainer where its viewers live, and leaves a Vietnamese video alone", () => {
     const en = job({ language: "en" });
-    const series = { id: "s", title: "S", premise: "p", genre: "g", style: "anime", format: "short", characters: [{ name: "Ann", look: "l", personality: "p" }], createdAt: "" } as any;
     for (const prompt of [fieldResearchPrompt(en, "looks"), researchPrompt(en), scriptPrompt({ job: en, brief: "b" }), imageRequestsPrompt(en, "b", script, [{ scene: 1 }])]) expect(prompt).toMatch(/SETTING OF THIS VIDEO/);
     expect(fieldResearchPrompt(en, "facts")).toMatch(/^FIELD RESEARCH:/);
-    expect(scriptPrompt({ job: en, series, brief: "b" })).not.toMatch(/SETTING OF THIS VIDEO/);
     for (const prompt of [fieldResearchPrompt(job(), "looks"), researchPrompt(job()), imageRequestsPrompt(job(), "b", script, [{ scene: 1 }])]) expect(prompt).not.toMatch(/SETTING OF THIS VIDEO/);
   });
 

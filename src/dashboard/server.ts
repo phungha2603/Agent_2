@@ -541,9 +541,8 @@ app.get("/api/video", (_req, res) => res.json(video.snapshot()));
 app.get("/api/video/voices", route(async (_req, res) => res.json(await video.voices())));
 app.get("/api/video/music", route(async (_req, res) => res.json(await video.musicTracks())));
 app.get("/api/video/styles", route(async (_req, res) => res.json(await video.filmStyles())));
-app.get("/api/video/file/:kind/:id/:name", (req, res) => {
-  const kind = req.params.kind === "series" ? "series" : "job";
-  const file = video.filePath(kind, req.params.id, req.params.name);
+app.get("/api/video/file/job/:id/:name", (req, res) => {
+  const file = video.filePath(req.params.id, req.params.name);
   if (!file) return res.status(404).end();
   res.sendFile(file, (err) => err && !res.headersSent && res.status(404).end());
 });
@@ -728,10 +727,6 @@ app.get("/api/video/jobs/:id/narration.wav", route(async (req, res) => {
   res.download(f.path, f.name);
 }));
 app.post("/api/video/explainer", route(async (req, res) => ok(res, { job: await video.createExplainer(req.body ?? {}) })));
-app.post("/api/video/series", route(async (req, res) => ok(res, { series: await video.createSeries(req.body ?? {}) })));
-app.post("/api/video/series/:id", route(async (req, res) => ok(res, { series: await video.updateSeries(req.params.id, req.body ?? {}) })));
-app.post("/api/video/series/:id/portraits", route(async (req, res) => ok(res, { series: await video.makePortraits(req.params.id) })));
-app.post("/api/video/series/:id/episode", route(async (req, res) => ok(res, { job: await video.createEpisode(req.params.id, req.body ?? {}) })));
 app.post("/api/video/jobs/:id/script", route(async (req, res) => ok(res, await video.decideScript(req.params.id, String(req.body?.action), str(req.body?.feedback)))));
 app.post("/api/video/jobs/:id/style", route(async (req, res) => ok(res, await video.setFilmStyle(req.params.id, String(req.body?.style ?? "")))));
 app.post("/api/video/jobs/:id/images", route(async (req, res) => ok(res, await video.decideImages(req.params.id, String(req.body?.action), req.body?.redo))));
@@ -783,7 +778,7 @@ const server = app.listen(PORT, HOST, () => {
 });
 // Own port, loopback only (Tailscale Funnel points here): nothing of the dashboard is reachable through it.
 const shareServer = shareOn
-  ? createShareApp({ links: shareLinks, filePath: (id, name) => video.filePath("job", id, name), publicUrl: SHARE_URL, highlights: (jobId) => highlights.shown(jobId) }).listen(SHARE_PORT, "127.0.0.1", () => console.log(`Video share server: http://127.0.0.1:${SHARE_PORT} → ${SHARE_URL}`))
+  ? createShareApp({ links: shareLinks, filePath: (id, name) => video.filePath(id, name), publicUrl: SHARE_URL, highlights: (jobId) => highlights.shown(jobId) }).listen(SHARE_PORT, "127.0.0.1", () => console.log(`Video share server: http://127.0.0.1:${SHARE_PORT} → ${SHARE_URL}`))
   : undefined;
 
 let shuttingDown = false;

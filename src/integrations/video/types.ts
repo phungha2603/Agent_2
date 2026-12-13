@@ -1,7 +1,7 @@
 import type { AiLookReport } from "./aiLook.js";
 /** Data model of the Auto Video tab. Plain JSON: it is stored in data/video/ and sent to the dashboard as-is. */
 
-export type Niche = "explainer" | "series";
+export type Niche = "explainer";
 /** The frame: short = vertical 9:16, long = horizontal 16:9, square = 1:1. (The names predate the separate length.) */
 export type VideoFormat = "short" | "long" | "square";
 /** Target length, chosen apart from the frame. "6-8m" only for jobs made before the two were split. */
@@ -12,7 +12,7 @@ export type Language = "vi" | "en";
 export const langOf = (x?: { language?: Language } | null): Language => (x?.language === "en" ? "en" : "vi");
 
 export type VideoStage =
-  | "researching" // Gemini: research brief (explainer) or episode outline (series)
+  | "researching" // Gemini: research brief
   | "writing" // Claude: the scene-by-scene script
   | "script_review" // CEO reads the script
   | "producing" // voice + images per scene
@@ -31,7 +31,7 @@ export type VideoStage =
   | "stopped";
 
 export interface ScriptLine {
-  /** "narrator" or one of the series' character names. */
+  /** Who reads the line: always "narrator". */
   speaker: string;
   text: string;
 }
@@ -90,37 +90,8 @@ export interface Script {
   /** Text on the thumbnail: a few words, not the title again. */
   thumbnailText: string;
   scenes: Scene[];
-  /** 2–4 sentences of what happened, for the next episode's continuity (series only). */
-  summary?: string;
   /** English: the mood and instruments of the background music (explainers), for the music AI. */
   music?: string;
-}
-
-export interface Character {
-  name: string;
-  /** Looks, for every image prompt: age, face, hair, clothes — stable across episodes. */
-  look: string;
-  personality: string;
-  /** TTS voice name, e.g. vi-VN-Wavenet-B. Empty = the default voice. */
-  voice?: string;
-  /** Reference portrait under the series folder, passed to the image model for consistency. */
-  refImage?: string;
-}
-
-export interface Series {
-  id: string;
-  /** Absent = Vietnamese. Fixed when the series is made: its voices belong to it. */
-  language?: Language;
-  title: string;
-  premise: string;
-  genre: string;
-  /** One visual style for every image of the series, e.g. "2D anime, soft light, muted palette". */
-  style: string;
-  format: VideoFormat;
-  duration?: VideoDuration;
-  characters: Character[];
-  narratorVoice?: string;
-  createdAt: string;
 }
 
 /**
@@ -311,7 +282,7 @@ export interface VideoJob {
   language?: Language;
   format: VideoFormat;
   duration?: VideoDuration;
-  /** Explainer: the topic. Series: what this episode should be about (may be empty: continue the story). */
+  /** The topic to explain. */
   topic: string;
   /** Extra instructions from the CEO when creating the job. */
   notes?: string;
@@ -340,8 +311,6 @@ export interface VideoJob {
   /** AI pictures checked for text/numbers they should not contain (1-based scene). */
   /** `mismatch`: what else the check saw (a split frame, another thing than the narration names). */
   imageChecks?: { scene: number; ok: boolean; note: string; mismatch?: string }[];
-  seriesId?: string;
-  episode?: number;
   stage: VideoStage;
   research?: string;
   script?: Script;

@@ -4,16 +4,14 @@ import { looksBlock, motionIssues, AGE_RULE_VI, MOTION_CAMERA, MOTION_LITERAL, M
 import { HOLD_SEC, MAX_HOLDS, SHOT_SEC, autoShots, normalizeShots } from "./shots.js";
 import { briefControls, referenceBlock } from "./brief.js";
 import { lessonBlock } from "./lessonBlock.js";
-import { COMPARE_EXCEPTION_VI, NUMBER_RULE, NUMBER_RULE_VI, ONE_SUBJECT_VI, bibleText, lengthOf, extractJson, fieldResearchPrompt, filmPhotoRule, parseScript, photosOf, researchPrompt, scriptPrompt, scriptLessonTexts, styledOf, withLanguage, withSetting, wordsSlack, viewerRuleText, FILM_TEXT_RULE_SIGHT, FILM_TEXT_RULE_SIGHT_VI } from "./script.js";
+import { COMPARE_EXCEPTION_VI, NUMBER_RULE, NUMBER_RULE_VI, ONE_SUBJECT_VI, lengthOf, extractJson, fieldResearchPrompt, filmPhotoRule, parseScript, photosOf, researchPrompt, scriptPrompt, scriptLessonTexts, styledOf, withLanguage, withSetting, wordsSlack, viewerRuleText, FILM_TEXT_RULE_SIGHT, FILM_TEXT_RULE_SIGHT_VI } from "./script.js";
 import { viewerOf } from "./viewerRules.js";
 import { CLOSE_RULE, CLOSE_RULE_VI, PLAIN_RULE, PLAIN_RULE_VI, SOURCE_FIELD_RULE, SOURCE_FIELD_RULE_VI, SOURCE_RULE, SOURCE_RULE_VI, hasSourceRefs } from "./script.js";
-import { langOf, type ClipFlag, type Script, type Series, type Shot, type VideoFormat, type VideoJob } from "./types.js";
+import { langOf, type ClipFlag, type Script, type Shot, type VideoFormat, type VideoJob } from "./types.js";
 
 /**
  * The "collab" engine: several AIs talk a video through before the CEO
- * sees it. It makes explainers and the episodes of a series; an episode's
- * outline comes from Gemini (series.ts flow in service.ts), so its debate
- * starts at the script, and its pictures follow the series' art style.
+ * sees it.
  *
  *   research  Claude writes the brief → Gemini critiques → Claude answers
  *             and revises, until Gemini agrees (or the round cap).
@@ -209,22 +207,6 @@ async function ask(ctx: CollabCtx, who: CollabWho, prompt: string, title: string
 
 export const NAME: Record<CollabWho, string> = { claude: "Claude", gemini: "Gemini", muse: "Muse" };
 
-/** What the video is, for the prompts: an explainer, or one episode of a series. */
-const videoOf = (job: VideoJob, series?: Series) => {
-  const lang = langOf(job) === "en" ? "English" : "Vietnamese";
-  return series ? `episode ${job.episode} of the original ${lang} animated series "${series.title}"` : `${lang} explainer video`;
-};
-
-/** Latin id of a series character in the picture cast, e.g. "Bé Na" → "be_na". */
-export const castIdOf = (name: string) =>
-  name
-    .normalize("NFD")
-    .replace(/[\u0300-\u036f]/g, "")
-    .replace(/đ/gi, "d")
-    .toLowerCase()
-    .replace(/[^a-z0-9]+/g, "_")
-    .replace(/^_+|_+$/g, "") || "nhan_vat";
-
 /** Asks for JSON and gives the model one chance to fix an invalid answer. */
 async function askJson<T>(ctx: CollabCtx, who: CollabWho, prompt: string, title: string, parse: (t: string) => T): Promise<{ value: T; text: string }> {
   let text = await ask(ctx, who, prompt, title);
@@ -329,8 +311,7 @@ export async function researchDebate(job: VideoJob, ctx: CollabCtx): Promise<{ b
 
 // ---------------- script: Gemini ↔ Muse, Claude approves ----------------
 
-export function scriptCritiquePrompt(job: VideoJob, brief: string, script: Script, reviewerNotes?: string, series?: Series): string {
-  if (series) return episodeCritiquePrompt(job, series, brief, script, reviewerNotes);
+export function scriptCritiquePrompt(job: VideoJob, brief: string, script: Script, reviewerNotes?: string): string {
   const film = styledOf(job);
   if (film) return styledCritiquePrompt(job, film, brief, script, reviewerNotes);
   return withLanguage(job, `SCRIPT CRITIQUE: Bạn là biên kịch thứ hai của một kênh video giải thích kiến thức bằng tiếng Việt. Gemini viết kịch bản dưới đây từ bản nghiên cứu.
@@ -350,8 +331,7 @@ Nếu không có mục PHẢI SỬA nào, nói một câu (vẫn được ghi G�
 Dòng cuối cùng phải đúng là AGREE: YES (không còn mục PHẢI SỬA nào, dù còn gợi ý) hoặc AGREE: NO.`, "vi");
 }
 
-export function scriptReviewPrompt(job: VideoJob, brief: string, script: Script, series?: Series): string {
-  if (series) return episodeReviewPrompt(job, series, brief, script);
+export function scriptReviewPrompt(job: VideoJob, brief: string, script: Script): string {
   const film = styledOf(job);
   if (film) return styledReviewPrompt(job, film, brief, script);
   return withLanguage(job, `SCRIPT REVIEW: You give the final approval of a Vietnamese explainer script before the channel owner reads it. Gemini wrote it and Muse critiqued it, both from your research brief.
@@ -414,50 +394,13 @@ ${viewerRuleText(job, "review")}${lessonBlock(scriptLessonTexts(job), "script-re
 The last line must be exactly VERDICT: APPROVE or VERDICT: REJECT.`);
 }
 
-const PICTURE_RULE = `Luật hình ảnh (không được đòi làm ngược): "visual" không bao giờ có chữ hay số đọc được — ảnh AI vẽ sai chữ và bước dò chữ sẽ loại ảnh đó.`;
-
-function episodeCritiquePrompt(job: VideoJob, series: Series, outline: string, script: Script, reviewerNotes?: string): string {
-  return withLanguage(job, `SCRIPT CRITIQUE: Bạn là biên kịch thứ hai của phim hoạt hình dài tập "${series.title}". Gemini viết kịch bản tập ${job.episode} dưới đây từ dàn ý.
-Độ dài yêu cầu: ${lengthOf(job)}
---- Bộ khung phim ---
-${bibleText(series)}
---- Dàn ý tập này ---
-${outline}
---- Kịch bản (JSON) ---
-${JSON.stringify(script)}
-
-Góp ý bằng tiếng Việt, chia hai phần. Không viết lại cả kịch bản.
-PHẢI SỬA (đánh số; chỉ những điều làm tập phim sai hoặc không dùng được): lệch dàn ý hoặc trái bộ khung và các tập trước; lời không đúng người nói (narrator hoặc tên nhân vật trong bộ khung); "visual" không vẽ được thành một khung hình hoặc cần chữ trong hình; ${ONE_SUBJECT_VI}; độ dài lệch xa mục tiêu; câu tiếng Việt đọc lên bị sai hoặc vấp.
-GỢI Ý (tối đa 4 điều, người viết được nhận hoặc bỏ): phần tay nghề — cảnh đầu có vào thẳng câu hỏi hoặc xung đột trong khoảng 3 giây không; lời thoại có đúng tính cách từng nhân vật và nghe như người thật nói không; nhịp giữa các cảnh.
-${PICTURE_RULE}
-${reviewerNotes ? `--- Quyết định của Claude, người duyệt cuối (đã có hiệu lực) ---\n${requiredOf(reviewerNotes).slice(0, 4000)}\nKhông góp ý đòi làm ngược các điểm này.\n` : ""}
-Nếu không có mục PHẢI SỬA nào, nói một câu (vẫn được ghi GỢI Ý).
-Dòng cuối cùng phải đúng là AGREE: YES (không còn mục PHẢI SỬA nào, dù còn gợi ý) hoặc AGREE: NO.`, "vi");
-}
-
-function episodeReviewPrompt(job: VideoJob, series: Series, outline: string, script: Script): string {
-  return withLanguage(job, `SCRIPT REVIEW: You give the final approval of episode ${job.episode} of the Vietnamese animated series "${series.title}" before the channel owner reads it. Gemini wrote it from the episode outline and Muse critiqued it.
-Required length: ${lengthOf(job)}
---- Series bible ---
-${bibleText(series)}
---- Episode outline ---
-${outline}
---- Script (JSON) ---
-${JSON.stringify(script)}
-
-Two tiers. REJECT only for what would make the episode wrong or unusable: it leaves the outline or contradicts the bible (characters, their personalities, the world, what already happened), a line has no valid speaker, a "visual" cannot be drawn as one frame or needs text in it, a scene whose lines are about one thing or moment while its frame shows another (a scene whose lines move to another thing or place must be split), a length far from the target, Vietnamese that reads wrong aloud, a summary that does not say what happened, a title that promises more than the episode delivers.
-Everything else is craft, a matter of judgement rather than a checklist — does the first scene open on the question or conflict within about 3 seconds, does each line sound like that character, does the pacing work. Craft alone is never a reason to reject.
-When you reject: list the required changes in Vietnamese, numbered, blocking ones only. With either verdict you may add, under "GỢI Ý:", up to 4 craft suggestions.
-The last line must be exactly VERDICT: APPROVE or VERDICT: REJECT.`);
-}
-
 const draftNotes = (script: Script, who: string, notes: string) =>
   `--- Your current draft ---\n${JSON.stringify(script)}\n--- Notes from ${who} (do each required one that is right; keep the draft where a note is wrong; anything under "GỢI Ý" is a suggestion to take or leave) ---\n${notes}`;
 
 /** Compact revision prompt when Gemini already has the full brief, rules and schema in its persistent session. */
-function scriptRevisionFollowup(job: VideoJob, feedback: string, series?: Series): string {
+function scriptRevisionFollowup(job: VideoJob, feedback: string): string {
   const owner = job.feedback.length ? `--- Owner's requests (every one must be done) ---\n${job.feedback.map((f) => `- ${f}`).join("\n")}\n` : "";
-  return `VIDEO SCRIPT: Revise the script using the research brief${series ? ", series bible" : ""}, rules and JSON schema already given above in this conversation.
+  return `VIDEO SCRIPT: Revise the script using the research brief, rules and JSON schema already given above in this conversation.
 Topic: ${job.topic}
 Format: ${lengthOf(job)}
 ${owner}${feedback}
@@ -471,9 +414,7 @@ export async function scriptDebate(
   ctx: CollabCtx,
   previousScript?: Script,
   priorNotes?: string,
-  series?: Series,
 ): Promise<{ script: Script; agreed: boolean; approved: boolean; claudeNotes?: string }> {
-  const speakers = series?.characters.map((c) => c.name);
   // Claude's latest required changes (from the last review, or the last run when the owner asked for a rewrite):
   // Muse is told not to undo them, and Gemini keeps them while answering Muse.
   let claudeNotes: string | undefined = priorNotes;
@@ -483,9 +424,9 @@ export async function scriptDebate(
     const keep = fromMuse && claudeNotes ? `\n--- Claude's decisions, which still stand (keep every one while you answer Muse) ---\n${claudeNotes.slice(0, 4000)}\n` : "";
     const prompt =
       geminiCalls >= 2 && ctx.geminiSession && extra
-        ? scriptRevisionFollowup(job, `${extra}${keep}`, series)
-        : scriptPrompt({ job, series, brief, previousScript: job.feedback.length ? previousScript : undefined, extra: extra ? `${extra}${keep}` : undefined });
-    const { value, text } = await askJson(ctx, "gemini", prompt, job.topic, (t) => parseScript(t, speakers));
+        ? scriptRevisionFollowup(job, `${extra}${keep}`)
+        : scriptPrompt({ job, brief, previousScript: job.feedback.length ? previousScript : undefined, extra: extra ? `${extra}${keep}` : undefined });
+    const { value, text } = await askJson(ctx, "gemini", prompt, job.topic, parseScript);
     ctx.record({ stage: "script", who: "gemini", text });
     return value;
   };
@@ -496,7 +437,7 @@ export async function scriptDebate(
     museAgreed = false;
     for (let round = 1; round <= ctx.rounds; round++) {
       ctx.log(`Vòng ${round}: Muse đọc và góp ý kịch bản…`);
-      const notes = await ask(ctx, "muse", scriptCritiquePrompt(job, brief, script, claudeNotes, series), job.topic);
+      const notes = await ask(ctx, "muse", scriptCritiquePrompt(job, brief, script, claudeNotes), job.topic);
       ctx.record({ stage: "script", who: "muse", text: notes });
       if (agreed(notes)) {
         museAgreed = true;
@@ -508,7 +449,7 @@ export async function scriptDebate(
     }
     if (!museAgreed) ctx.log(`⚠ Sau ${ctx.rounds} vòng Muse vẫn chưa đồng ý hẳn — gửi Claude duyệt bản cuối.`);
     ctx.log(`Lần ${review}: Claude duyệt kịch bản…`);
-    const verdict = await ask(ctx, "claude", scriptReviewPrompt(job, brief, script, series), job.topic);
+    const verdict = await ask(ctx, "claude", scriptReviewPrompt(job, brief, script), job.topic);
     ctx.record({ stage: "script", who: "claude", text: verdict });
     if (approved(verdict)) {
       ctx.log("Claude duyệt kịch bản.");
@@ -565,8 +506,7 @@ const sceneBlock = (script: Script, n: number) => {
   return `Scene ${n}${s.kind ? ` (${s.kind})` : ""}:\n  spoken: ${s.lines.map((l) => l.text).join(" ")}${s.triggerWord ? `\n  the words the picture must match: "${s.triggerWord}"` : ""}\n  visual idea: ${s.visual}${anchor}${made}`;
 };
 
-export function imageRequestsPrompt(job: VideoJob, brief: string, script: Script, want: { scene: number; previous?: string; note?: string }[], style?: string, cast: CastItem[] = [], series?: Series): string {
-  if (series) return episodeImagesPrompt(job, series, brief, script, want, cast);
+export function imageRequestsPrompt(job: VideoJob, brief: string, script: Script, want: { scene: number; previous?: string; note?: string }[], style?: string, cast: CastItem[] = []): string {
   return withSetting(job, `IMAGE REQUESTS: You are the art director of a Vietnamese explainer video. Muse, an AI image generator, will draw one picture per scene from your request. Base every picture on Claude's research brief: show what is true, never a misleading picture. Where the brief says what a thing looks like in real life (its section 6: parts and where they sit, materials, colours, where it is found), the request describes it that way.
 Topic: ${job.topic}
 Aspect ratio: ${ASPECT[job.format]}
@@ -583,27 +523,6 @@ ${REALISM_GUIDE}
 ${looksBlock(job.id)}
 ${style ? "" : `Also give "style", in Vietnamese: one photographic look shared by every scene (camera, colour, grain — not the light or the hour, which each request names itself), e.g. "${REALISM_STYLE_VI}". Never an illustration or 3D-render style.\n`}Answer with exactly one \`\`\`json block:
 {${style ? "" : '"style": "...", '}"cast": [{"id": "quat", "what": "..."}], "scenes": [{"scene": 1, "uses": ["quat"], "request": "..."}]}`);
-}
-
-/** An episode's pictures: the series' art style and its characters, not the photographic realism of an explainer. */
-function episodeImagesPrompt(job: VideoJob, series: Series, outline: string, script: Script, want: { scene: number; previous?: string; note?: string }[], cast: CastItem[]): string {
-  return `IMAGE REQUESTS: You are the art director of ${videoOf(job, series)}. An AI image generator will draw one frame per scene from your request.
-Aspect ratio: ${ASPECT[job.format]}
-Art style of the whole series (fixed, added to every request automatically): ${series.style}
---- Episode outline ---
-${outline}
---- Scenes to draw ---
-${want.map((w) => `${sceneBlock(script, w.scene)}\n  speakers: ${[...new Set(script.scenes[w.scene - 1].lines.map((l) => l.speaker))].join(", ")}${w.previous ? `\n  previous request: ${w.previous}` : ""}${w.note ? `\n  owner's note on the previous picture (must be done): ${w.note}` : ""}`).join("\n")}
---- Recurring subjects (reuse these ids and descriptions exactly; characters have a reference portrait) ---
-${cast.length ? cast.map((c) => `${c.id}: ${c.what}`).join("\n") : "(none yet)"}
-Continuity: every character or object that appears in more than one scene looks identical everywhere. Put the ids of the characters and recurring objects a frame shows in "uses"; add a new recurring object to "cast" with a short latin id and a fixed description in Vietnamese. Settings recur too: scenes in the same place keep the same place.
-Each request is natural Vietnamese (the owner reviews these requests): the setting, who is in frame and what they are doing, pose and expression, camera angle and light. Every frame shows something happening that a clip can carry on (a character moving, wind, water, light changing). Do not describe the art style or the characters' looks beyond their ids — those come from the cast and the series style.
-The frame shows the thing or moment THIS scene's lines are about, never the one from the scene before.
-Each request is ONE single frame from one camera position. Describe only what IS in it, in positive terms — an image model draws the words it reads, so never list what to avoid. A machine or object is shown in its real shape with its parts where they really sit; a vehicle that is moving has its rider or driver in the frame.
-People and hands that are not a listed character: healthy adults of about 25–40 with smooth, healthy skin unless the lines are about someone older or younger — state the age.
-No readable text, numbers or letters anywhere in the frame.
-Answer with exactly one \`\`\`json block:
-{"cast": [{"id": "...", "what": "..."}], "scenes": [{"scene": 1, "uses": ["..."], "request": "..."}]}`;
 }
 
 /**
@@ -669,11 +588,11 @@ export function parseMotions(text: string, want: { scene: number; seconds: numbe
   });
 }
 
-export async function imageRequests(job: VideoJob, brief: string, script: Script, want: { scene: number; previous?: string; note?: string }[], ctx: CollabCtx, style?: string, cast: CastItem[] = [], series?: Series) {
-  const prompt = imageRequestsPrompt(job, brief, script, want, style, cast, series);
+export async function imageRequests(job: VideoJob, brief: string, script: Script, want: { scene: number; previous?: string; note?: string }[], ctx: CollabCtx, style?: string, cast: CastItem[] = []) {
+  const prompt = imageRequestsPrompt(job, brief, script, want, style, cast);
   const parse = (t: string) => parseRequests(t, want.map((w) => w.scene));
   // An explainer's requests are written by the model that looked the things up; when it cannot answer, Gemini's own conversation writes them.
-  if (ctx.visual && !series) {
+  if (ctx.visual) {
     ctx.log(`Gemini ${ctx.visualModel ?? ""} viết yêu cầu vẽ ảnh cho ${want.length} cảnh…`);
     try {
       let text = await ctx.visual(prompt);
@@ -719,8 +638,7 @@ export async function motionRequests(job: VideoJob, brief: string, script: Scrip
 
 /** What Muse is sent for a picture: Gemini's request plus the fixed rules. */
 /** refs = recurring subjects whose reference pictures are attached, in the order attached. */
-/** `realism` = an explainer's photographic look; off for a series, which keeps its own art style. */
-export const museImagePrompt = (request: string, style: string | undefined, format: VideoFormat, refs: CastItem[] = [], realism = true, editMode?: boolean) => {
+export const museImagePrompt = (request: string, style: string | undefined, format: VideoFormat, refs: CastItem[] = [], editMode?: boolean) => {
   const isEdit = editMode ?? /bản sửa ảnh đính kèm thứ nhất/i.test(request);
   const refBlock = isEdit
     ? refs.length
@@ -729,21 +647,11 @@ export const museImagePrompt = (request: string, style: string | undefined, form
     : refs.length
       ? `Ảnh đính kèm là ảnh tham chiếu của: ${refs.map((r) => r.what).join("; ")}. Giữ đúng hình dạng, màu sắc, chi tiết và độ cũ của chúng như trong ảnh đính kèm; chỉ bố cục, góc máy và bối cảnh theo yêu cầu ở trên. Không chép nguyên ảnh đính kèm.\n`
       : "";
-  return `Tạo đúng 1 ảnh, tỉ lệ ${ASPECT[format]}.\n${request}\n${style ? `Phong cách ảnh: ${style}.\n` : ""}${refBlock}${realism ? REALISM_AVOID : SINGLE_FRAME_VI}\n${AGE_RULE_VI}\n${NO_TEXT_VI} Không hỏi lại, tạo luôn.`;
+  return `Tạo đúng 1 ảnh, tỉ lệ ${ASPECT[format]}.\n${request}\n${style ? `Phong cách ảnh: ${style}.\n` : ""}${refBlock}${REALISM_AVOID}\n${AGE_RULE_VI}\n${NO_TEXT_VI} Không hỏi lại, tạo luôn.`;
 };
 
-/**
- * `face`: who the second attached picture is a portrait of. Measured
- * 02/12/2026: Muse keeps the portrait out of the clip and the face a person
- * turns towards the camera comes out as that person's.
- */
-export const museClipPrompt = (request: string, format: VideoFormat, face?: string) =>
-  face
-    ? `Tạo 1 video ${CLIP_SEC} giây, tỉ lệ ${ASPECT[format]}. Ảnh đính kèm thứ nhất là khung hình đầu tiên của clip: giữ nguyên bố cục, màu và các vật trong ảnh đó. Ảnh đính kèm thứ hai chỉ là ảnh tham chiếu gương mặt của ${face}: gương mặt trong clip phải đúng như ảnh đó; ảnh thứ hai không xuất hiện trong clip.\nChuyển động: ${request}\n${MOTION_REALISM}\nClip im lặng, chỉ có hình của ảnh thứ nhất. Không hỏi lại, tạo luôn.`
-    : `Tạo 1 video ${CLIP_SEC} giây, tỉ lệ ${ASPECT[format]}, từ ảnh đính kèm. Giữ nguyên bố cục, màu và các vật trong ảnh.\nChuyển động: ${request}\n${MOTION_REALISM}\nClip im lặng, chỉ có hình của ảnh đính kèm. Không hỏi lại, tạo luôn.`;
-
-/** A clip request that turns a face: the moment a reference portrait earns its upload. */
-export const turnsFace = (request: string) => /quay (đầu|mặt|lại|sang|người)|ngoảnh|ngoái|ngẩng (đầu|mặt|lên)|nhìn (về phía|sang|lên|thẳng vào) /i.test(request);
+export const museClipPrompt = (request: string, format: VideoFormat) =>
+  `Tạo 1 video ${CLIP_SEC} giây, tỉ lệ ${ASPECT[format]}, từ ảnh đính kèm. Giữ nguyên bố cục, màu và các vật trong ảnh.\nChuyển động: ${request}\n${MOTION_REALISM}\nClip im lặng, chỉ có hình của ảnh đính kèm. Không hỏi lại, tạo luôn.`;
 
 /** The second camera's picture of a scene: the approved picture (attached) seen from somewhere else. */
 export const anglePicturePrompt = (angle: string, style: string | undefined, format: VideoFormat) =>
@@ -760,14 +668,14 @@ const MARK_FIELD = `
     say: the words of this scene's narration, copied exactly, at which the mark appears; it must be said during this shot.
   A mark is what makes an explainer clear: the viewer sees which part is meant at the moment it is named, in sharp lines no generated clip can draw. Use one wherever the narration names a part, a place on the object or a detail the viewer has to find — in a video about how a thing works, most scenes without a clip have one, and a scene comparing two things marks each in its own shot. Never on a clip shot (the thing moves away from the mark), never on scene 1's first shot, never on a shot that is up while the scene's onScreenText card shows, and not for a whole object that already fills the frame. The code frames a marked shot on the thing, so its zoom and focus are yours only as a wish; give the shot at least 2.5 s.`;
 
-const planFields = (marks: boolean) => `For each scene choose:
+const PLAN_FIELDS = `For each scene choose:
 - shots: cut the scene into shots of ${SHOT_SEC.short[0]}–${SHOT_SEC.short[1]} s (vertical/square) or ${SHOT_SEC.long[0]}–${SHOT_SEC.long[1]} s (horizontal); their "sec" add up to the narration length. Put each cut on one of the scene's voice pauses, so the picture changes when a new phrase starts (the code moves a cut up to 0.6 s to the nearest pause anyway).
   Continuity inside the video: the same subject and setting stay the same through one experiment or example; do not change subject, setting and light all at once without a transition. Next to a clip window with strong motion, prefer a "punch" crop of the same subject over a plain cut to an unrelated still. An AI clip held long usually shows its drift, so short shots are the rule. The exception is "hold": true on a clip shot — one continuous action that is worth watching whole and stays clean all the way (up to ${HOLD_SEC} s; rate down to 0.7 only on the scene marked "key"). At most ${MAX_HOLDS} in a video. Two kinds:
   {"sec": 2.8, "source": "clip", "clip": 0, "from": 3.0, "rate": 1} — a window of the scene's clip #0 starting at second 3. A clip's request (listed with the clip above) says what happens in which seconds ("0–4 giây: … 4–7 giây: …"): each of those beats is a ready window — start a shot where a beat starts, and give the beat the narration is talking about to the words that say it. A clip listed without seconds: its first seconds are usually cleanest. A clip marked SECOND CAMERA shows the same moment from another position: cutting to it is a real change of angle, so use it where the narration turns to what that camera shows, and prefer it to one more crop. Skip warping or floating parts; never the same window twice; rate 0.9–1.15 (slow motion only on a held shot, as above).
   {"sec": 2.5, "source": "still", "zoom": 1.35, "focus": {"x": 40, "y": 30}} — the approved picture cropped (always the first camera's view): zoom 1 = the whole frame, up to 1.6 = a close-up around focus (percent from left/top, on the subject the narration names).
-  Mix wide, medium and close like several cameras. "cut": "punch" on a shot makes a quick zoom-in cut onto a detail; "cut": "cut" a plain cut.${marks ? MARK_FIELD : ""}
+  Mix wide, medium and close like several cameras. "cut": "punch" on a shot makes a quick zoom-in cut onto a detail; "cut": "cut" a plain cut.${MARK_FIELD}
 - transition into this scene: "cut" (default — a straight cut; scene 1 is always "cut" so the first frame is a picture) or "zoom" (the new picture settles in from slightly closer; for diving into a detail or a clear turn of topic, at most a few times per video). There is no crossfade or slide: two pictures blended over each other look auto-edited.
-- captionPosition: "bottom", or "top" when the subject${marks ? ", a marked thing" : ""} or the busy part of the picture is at the bottom.
+- captionPosition: "bottom", or "top" when the subject, a marked thing or the busy part of the picture is at the bottom.
 - onScreenText: a small one-line card at the top of the frame, at most 5 Vietnamese words and ~28 characters (symbols like = → · do not count as words). It is optional and most scenes have "": a card on every scene reads as a template and pulls the eye off the picture. Use one only where the viewer gains from seeing it written — a number with its unit, a term they must remember, the video's main takeaway — typically two to four in a short video. Scene 1 may have one (shown from second 0) or none.
 - textAt: seconds after the scene starts when onScreenText appears — when the narration says it (it stays ~3 s; keep the picture on one shot while it is up); scene 1: 0.
 - emphasis: 0–2 words or short phrases copied exactly from the narration that the captions show in the accent colour — only a number with its unit or the key term, never more than one in a sentence.
@@ -805,7 +713,7 @@ ${job.referenceBrief ? `${referenceBlock(job.referenceBrief, "edit")}\n` : ""}
 --- Scenes ---
 ${scenes.map((s, i) => sceneLine(script, s, i)).join("\n")}
 ${notes.length ? `\n--- The owner's notes on the cut (every one must be done) ---\n${notes.map((n) => `- ${n}`).join("\n")}\n` : ""}
-${planFields(!job.seriesId)}`);
+${PLAN_FIELDS}`);
 }
 
 /**
@@ -949,7 +857,7 @@ Judge each before/after pair as one cut: a harsh jump in brightness or colour, a
 Check each frame: anything that looks AI-generated (warped hands or faces, melting objects, floating motion) — replace that clip window with another moment or a crop of the picture; captions or the on-screen text covering a face or the subject (move the caption, change focus); a crop cutting off the subject; a mark (outline, arrow or magnifier) that sits on the wrong thing, covers the thing it names or runs into the captions — rename what it points at, change its kind or remove it; text hard to read on its background; shots that hold too long; transitions that jar against the narration; a weak thumbnail choice.
 Change only what you can see is wrong; keep everything else exactly as it is.
 
-${planFields(!job.seriesId)}
+${PLAN_FIELDS}
 
 If nothing needs changing, answer only the line VERDICT: APPROVE.
 Otherwise answer the full corrected plan as one \`\`\`json block, then a short Vietnamese list of what you changed and why, and the last line VERDICT: REVISE.`);

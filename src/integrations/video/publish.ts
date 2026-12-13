@@ -88,8 +88,8 @@ async function readRefreshToken(tokenFile: string): Promise<string | undefined> 
   return (await readYoutubeTokenData(tokenFile))?.refresh_token;
 }
 
-/** YouTube categories: 27 = Education, 1 = Film & Animation. */
-const CATEGORY: Record<Niche, string> = { explainer: "27", series: "1" };
+/** YouTube category: 27 = Education. */
+const CATEGORY: Record<Niche, string> = { explainer: "27" };
 
 /** YouTube rejects `<` and `>` in title/description and caps tags at 500 quoted chars. */
 export function sanitizeYoutubeTags(tags: string[]): string[] {

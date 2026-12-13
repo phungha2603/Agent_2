@@ -56,7 +56,7 @@ CEO chốt ngày 2026-12-09: làm đủ 6 giai đoạn A–F dưới đây với
 **Dựng bản sao.** Đặt trong thư mục nháp (scratchpad) của phiên, không đặt trong repo. Thay `$S` bằng đường dẫn tuyệt đối.
 ```sh
 S=<scratchpad>/vtrial && mkdir -p $S/data/video
-cp /Users/phungha/Agent_2/data/video/{jobs,series,voice-settings}.json $S/data/video/
+cp /Users/phungha/Agent_2/data/video/{jobs,voice-settings}.json $S/data/video/
 cd /Users/phungha/Agent_2 && node -e '
 const fs = require("fs"), path = require("path");
 const S = process.argv[1];
@@ -179,9 +179,9 @@ await page.goto("http://127.0.0.1:4200/video");
 ## 6. Giai đoạn B — trang chính (rủi ro trung bình)
 
 ### B1. Thanh công cụ và thứ tự các khối
-- **Thứ tự mới** trong template ở đầu `renderVideo` (khoảng dòng 140–247): thanh công cụ → `#vid-todo` → `#vid-create` (giai đoạn E sẽ chuyển nó thành hộp thoại) → `#vid-queue-panel` → khung "Video" → `#vid-perf` → `#vid-series-panel`.
+- **Thứ tự mới** trong template ở đầu `renderVideo` (khoảng dòng 140–247): thanh công cụ → `#vid-todo` → `#vid-create` (giai đoạn E sẽ chuyển nó thành hộp thoại) → `#vid-queue-panel` → khung "Video" → `#vid-perf`.
 - **Thanh công cụ** (`.vid-toolbar`):
-  - Bên trái: `+ Video giải thích` (`btn-primary`) và `+ Phim AI dài tập` (`btn`).
+  - Bên trái: `+ Video giải thích` (`btn-primary`).
   - Bên phải, gom trong `<span class="vid-toolbar-right">` có `margin-left: auto`:
     - `#vid-health`, có `data-tab="config"`;
     - nút mới `<button class="btn btn-ghost" id="vid-models-btn" data-action="vid-settings" data-tab="models">`;
@@ -200,8 +200,7 @@ await page.goto("http://127.0.0.1:4200/video");
 ### B2. Khối "Cần bạn xử lý" (`renderTodo`)
 - **Thêm hàm dùng chung `vidHow(job, d)`** (dùng cho thẻ, khối "Cần bạn xử lý" và ngăn chi tiết), lấy từ logic của `jobChips`:
   - `styled` → `Phim phong cách · ${job.styled.name || "AI đang chọn"}`;
-  - `collab` có `seriesId` → `Phim dài tập`;
-  - `collab` không có `seriesId` → `AI phối hợp`;
+  - `collab` → `AI phối hợp`;
   - `lumreels` → `LumReels · ${templateId}`;
   - còn lại → `Giải thích`.
 - **Dòng của mỗi mục.** Dưới tiêu đề thêm `<div class="muted small">${esc(vidHow(j, d))}</div>`. Dòng lỗi rút gọn (nếu có) giữ nguyên.
@@ -240,7 +239,7 @@ await page.goto("http://127.0.0.1:4200/video");
   <div class="vid-job-body">…như cũ…</div>
   ```
 - **Chi tiết từng phần.**
-  - **Bỏ `.vid-cover-badge`** khỏi thẻ video. Thẻ phim dài tập (`renderSeriesCard`) **giữ nguyên**.
+  - **Bỏ `.vid-cover-badge`** khỏi thẻ video.
   - **"Chưa xong"** nghĩa là `stage` không phải `approved`, `published` hay `stopped`.
   - **Phần tử `data-live="status"` luôn có mặt**, vì `renderVideo` vá vào nó. Khi rỗng thì ẩn bằng `.vid-status:empty { display: none; }`.
   - **`.vid-flags`**: chữ 12px màu `--text-dim`, nối bằng ` · `. Gồm các nhãn có điều kiện: `Tiếng Anh`, `${n} cảnh lỗi` (thêm class màu `--red-soft`), `Có gói SEO`, `Đã lên YouTube`, `Đã lên Facebook`.
@@ -251,7 +250,7 @@ await page.goto("http://127.0.0.1:4200/video");
     2. Video lỗi: `btn-cta is-err` "Xử lý lỗi" (`vid-toggle` ở giai đoạn B).
     3. "Chi tiết".
     4. Menu "Thao tác".
-- **CSS ở `video.css`.** Chỉ áp cho `#vid-jobs`, không đụng `#vid-series`.
+- **CSS ở `video.css`.** Chỉ áp cho `#vid-jobs`.
   ```css
   #vid-jobs { grid-template-columns: repeat(auto-fill, minmax(400px, 1fr)); gap: 14px; }
   #vid-jobs .vid-job { flex-direction: row; align-items: stretch; }
@@ -273,7 +272,6 @@ await page.goto("http://127.0.0.1:4200/video");
   - Số cột thẻ: 2 ở khổ 1280, 3 ở khổ 1440, 1 ở khổ 390 (đếm số giá trị `offsetTop` khác nhau của hàng đầu).
   - Tiêu đề dài không vượt 2 dòng.
   - Video `approved` không có `.vid-steps`.
-  - Thẻ phim dài tập vẫn giữ ảnh bìa và nhãn như cũ.
 
 ### B5. Bộ lọc: "Ẩn đã dừng", tìm theo tên phong cách, nhớ lựa chọn
 - **Thêm vào `state`** thuộc tính `hideStopped`.
@@ -639,25 +637,25 @@ Nhật ký · 40 dòng gần nhất          [Chỉ cảnh báo và lỗi (2)] [
 - **Template.**
   - Chuyển `#vid-create` ra khỏi `.vid-grid`, giữ nguyên id.
   - Dựng thành hộp thoại: `<section id="vid-create" class="vid-create-modal" role="dialog" aria-modal="true" aria-labelledby="vid-create-title" hidden>`, đi kèm `<div id="vid-create-backdrop" class="backdrop" data-action="vid-create-close" hidden></div>`. Thêm cả hai vào `document.body.append(...)`.
-  - **Phần đầu:** `<h2 id="vid-create-title">Tạo video</h2>`, hai nút tab `vid-create` với `data-what="explainer"` ("Video giải thích") và `data-what="series"` ("Phim AI dài tập"), nút đóng `vid-create-close`.
-  - **Phần thân** (cuộn được): hai form như cũ. Bỏ `.panel-title` của từng form vì tab đã ghi tên.
-  - **Phần chân** (cố định ở đáy): `<span class="small" id="vid-create-count"></span>`, `<span class="muted small" id="vid-create-sum"></span>`, một khoảng đệm, nút `Đóng`, nút `btn-primary` `#vid-explainer-go` (`data-action="vid-explainer"`) và nút `btn-primary` `#vid-series-go` (`data-action="vid-series-create"`, chữ "Tạo phim (Claude dựng nhân vật)"). Hai nút chính chỉ hiện một, theo tab đang chọn.
-  - Xoá hai khối `.decision-row` chứa nút gửi nằm trong form. Các action này đọc ô theo id, không cần nút nằm trong form.
+  - **Phần đầu:** `<h2 id="vid-create-title">Tạo video</h2>`, nút đóng `vid-create-close`.
+  - **Phần thân** (cuộn được): form như cũ, không có `.panel-title`.
+  - **Phần chân** (cố định ở đáy): `<span class="small" id="vid-create-count"></span>`, `<span class="muted small" id="vid-create-sum"></span>`, một khoảng đệm, nút `Đóng`, nút `btn-primary` `#vid-explainer-go` (`data-action="vid-explainer"`).
+  - Xoá khối `.decision-row` chứa nút gửi nằm trong form. Action này đọc ô theo id, không cần nút nằm trong form.
 - **Hàm.**
-  - `openCreate(what)`: lưu `createOpener`, hiện hộp thoại và chọn tab, gọi `syncCreateFoot()` và `syncNoScroll()`, rồi focus `#vid-topic` hoặc `#vid-premise`.
+  - `openCreate()`: lưu `createOpener`, hiện hộp thoại, gọi `syncCreateFoot()` và `syncNoScroll()`, rồi focus `#vid-topic`.
   - `closeCreate()`: ẩn hộp thoại, gọi `syncNoScroll()`, trả focus.
-  - Action `vid-create` gọi `openCreate(ds.what)`. Bỏ kiểu bấm lần hai để đóng.
+  - Action `vid-create` gọi `openCreate()`. Bỏ kiểu bấm lần hai để đóng.
   - `vid-create-close` gọi `closeCreate()`. Esc đóng hộp thoại (xem thứ tự ở C1). Tab giữ focus trong hộp thoại bằng `trapTab`.
   - **Nháp vẫn được giữ:** `saveDrafts()` vẫn chạy theo `input`.
-- **`applyTrendHandoff`.** Thay đoạn tự bật `box.hidden` và `scrollIntoView` bằng `openCreate("explainer")`, rồi gán `$("#vid-create .vid-more").open = true`.
+- **`applyTrendHandoff`.** Thay đoạn tự bật `box.hidden` và `scrollIntoView` bằng `openCreate()`, rồi gán `$("#vid-create .vid-more").open = true`.
 - **Chân hộp thoại.** Hàm `syncCreateFoot()` cập nhật:
   - Đếm: `n` là số dòng không rỗng của `#vid-topic`.
     - `n = 0`: "Nhập chủ đề, mỗi dòng một video".
     - `n > 20`: "Tối đa 20 chủ đề mỗi lần", chữ màu `--red-soft`.
     - Còn lại: `${n} video sẽ xếp hàng · tối đa 20`.
   - Chữ nút `#vid-explainer-go`: `n > 1` thì `Xếp ${n} video vào hàng đợi`, không thì `Xếp vào hàng đợi`.
-  - `#vid-create-sum`: `<tên kiểu dựng> · ${VID_FMT[aspect]} · ${VID_DUR[duration]}` (tab series: `Phim dài tập · khung · thời lượng/tập`).
-  - Gọi hàm này: trong listener `input` khi gõ `#vid-topic`; trong listener `change` khi đổi `#vid-engine`, `#vid-aspect`, `#vid-duration`, `#vid-series-format`, `#vid-series-duration`; cuối `syncVideoEngine`; trong `openCreate`.
+  - `#vid-create-sum`: `<tên kiểu dựng> · ${VID_FMT[aspect]} · ${VID_DUR[duration]}`.
+  - Gọi hàm này: trong listener `input` khi gõ `#vid-topic`; trong listener `change` khi đổi `#vid-engine`, `#vid-aspect`, `#vid-duration`; cuối `syncVideoEngine`; trong `openCreate`.
 - **Bớt chữ dày đặc.** Giữ nguyên mọi id.
   - `#vid-collab`: thay đoạn dài bằng một dòng: "Claude, Gemini và Muse bàn và viết; bạn duyệt kịch bản, ảnh và video." Thêm `<details class="vid-hint-more"><summary>Xem luồng chạy</summary>…đoạn cũ, giữ nguyên chữ…</details>`.
   - `#vid-auto-approve`: nhãn thành `<span><b>Tự duyệt kịch bản</b><span class="muted small">Chạy thẳng tới bước xem video. Dừng báo lỗi nếu Claude chưa duyệt hoặc hai AI chưa cùng ý phong cách.</span></span>`.

@@ -9,7 +9,7 @@ Chốt 2026-12-10. Không cài skill Humanizer (blader/humanizer, MIT), không c
 
 | # | Ý | Chốt |
 |---|---|---|
-| 1 | Humanizer → kịch bản Auto Video | Luật `PLAIN_RULE` (tiếng Anh, ví dụ tiếng Việt) và `PLAIN_RULE_VI` ở `script.ts`, đặt đủ 4 chỗ: `scriptPrompt`, `polishPrompt` (mọi kiểu dựng, trừ phim dài tập), `styledCritiquePrompt`, `styledReviewPrompt`. Ở hai bước duyệt, câu vi phạm chỉ là GỢI Ý, không phải lý do từ chối (cùng cách với `NUMBER_RULE`). Ngoại lệ ghi rõ trong luật: câu mở được lật một hiểu lầm người xem thật sự có (để không đá nhau với `HOOK_RULE`, `CLOSE_RULE`). Máy đo `scriptLint` bắt thêm vài cụm sáo (thêm vào `CLICHES`/`CLICHES_EN`) và thế đối "không chỉ… mà còn…", "không phải…, mà là…" (`STAGED_CONTRAST`) |
+| 1 | Humanizer → kịch bản Auto Video | Luật `PLAIN_RULE` (tiếng Anh, ví dụ tiếng Việt) và `PLAIN_RULE_VI` ở `script.ts`, đặt đủ 4 chỗ: `scriptPrompt`, `polishPrompt` (mọi kiểu dựng), `styledCritiquePrompt`, `styledReviewPrompt`. Ở hai bước duyệt, câu vi phạm chỉ là GỢI Ý, không phải lý do từ chối (cùng cách với `NUMBER_RULE`). Ngoại lệ ghi rõ trong luật: câu mở được lật một hiểu lầm người xem thật sự có (để không đá nhau với `HOOK_RULE`, `CLOSE_RULE`). Máy đo `scriptLint` bắt thêm vài cụm sáo (thêm vào `CLICHES`/`CLICHES_EN`) và thế đối "không chỉ… mà còn…", "không phải…, mà là…" (`STAGED_CONTRAST`) |
 | 2 | Humanizer → văn bản của Công ty AI | `PLAIN_PROSE_RULE` ở `pipeline.ts`, nối vào cuối `PROMPTS.ideation` (bản ý tưởng), câu về file tài liệu trong `PROMPTS.implementation` (README, `*.md` Muse viết), và một dòng luật trong `buildPlanPrompt` của `planner.ts` (summary, rationale). Bước architecture và review không thêm |
 | 3 | Paperclip: hạn mức lượt gọi AI mỗi Goal | Đếm lượt gọi Claude/Gemini/Muse của các task thuộc một Goal (không đếm token, không tính lượt lập kế hoạch). Hạn mức đặt lúc duyệt kế hoạch = `COMPANY_GOAL_CALLS_PER_TASK` (mặc định 20) × số task; 0 = tắt. Tới 80%: một tin "sắp hết hạn mức". Tới 100%: một tin "dừng", task của Goal không bắt đầu bước mới (bước đang chạy được làm xong, nên số đếm có thể vượt một chút). CEO nâng hạn mức trên khung kế hoạch thì chạy tiếp. Không có nút "Giữ dừng": không bấm gì thì Goal đứng yên |
 | 4 | Paperclip: báo kế hoạch đứng yên | Sau mỗi lần một worker dừng: kế hoạch đã duyệt, chưa xong, không còn task nào đang chạy, đang xếp hàng chạy được, hay đang chờ giờ reset hạn mức, và có ít nhất một task lỗi hoặc bị từ chối → một tin "Kế hoạch đứng yên" nêu task nào đang chặn và mấy task chờ theo. Chỉ báo, không tự hành động. Không báo khi công ty đang tạm dừng hoặc Goal đã dừng vì hạn mức. Chỉ báo lại khi tập task chặn đổi khác (nhớ trong bộ nhớ) |
@@ -34,7 +34,7 @@ Lý do chọn hạn mức theo số task: đo 17 Goal đã duyệt (`data/calls`
 
 - Không cài skill/plugin Humanizer, không chép nguyên văn SKILL.md của nó. Không cài Paperclip.
 - Không đếm token hay chi phí (quy ước của repo); hạn mức đếm lượt gọi.
-- Không áp luật nói thẳng vào phim dài tập (lời thoại nhân vật) và vào bước architecture/review của công ty.
+- Không áp luật nói thẳng vào bước architecture/review của công ty.
 - Không tự khởi động lại task khi kế hoạch đứng yên (Paperclip có "watchdog agent" tự sửa; ở đây CEO quyết).
 
 ## Quan sát

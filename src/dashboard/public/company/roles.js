@@ -1,7 +1,7 @@
 // Company page: role drawer (playbook, lessons) and the roles scoreboard.
 // ---------- roles: playbook drawer & scoreboard ----------
 const MODEL_TIER = { light: ["Nhẹ", "Kiến trúc dùng CLAUDE_MODEL_LIGHT nếu đã đặt"], standard: ["Chuẩn", "Dùng model mặc định"], strong: ["Mạnh", "Kiến trúc và review dùng CLAUDE_MODEL_STRONG nếu đã đặt"] };
-const CHECK_LABEL = { secrets: "Quét secret", tests: "Bắt buộc có test", stubs: "Cấm code giả", ios_destination: "Build iOS đúng simulator", json_valid: "File JSON hợp lệ" };
+const CHECK_LABEL = { secrets: "Quét secret", tests: "Bắt buộc có test", stubs: "Cấm code giả", ios_destination: "Build iOS đúng simulator", json_valid: "File JSON hợp lệ", floor: "Cấm hạ chuẩn" };
 
 function renderLessonBadges() {
   const n = Object.values(state.lessons.pending ?? {}).reduce((a, b) => a + b, 0);
