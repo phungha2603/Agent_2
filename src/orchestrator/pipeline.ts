@@ -196,6 +196,11 @@ export const FAKE_TOOL_CALL_RE =
 const CODE_DISCIPLINE =
   " Write only what the spec asks for; when changing an existing file, change only the lines needed and keep its style, no drive-by refactors. " +
   "If the spec is ambiguous, choose the simplest reading and state the assumption briefly before the first FILE: line.";
+/** Tests that pass by construction prove nothing (after mattpocock/skills `tdd`, MIT: idea only). */
+const TEST_RULE =
+  " Tests: check behaviour through the public interface the spec names, not private helpers or internal calls; take every expected value from the spec, a worked example or a literal, never by recomputing it the way the code does; and make a mock return only what the real dependency returns (its documented or recorded shape).";
+const TEST_REVIEW_RULE =
+  "Read the tests as evidence, not as decoration: a test whose expected value is computed the same way as the code, that only asserts on a mock's own canned reply, or that reaches into internals instead of the interface the criterion names does not show the criterion is met — name it and reject. ";
 const TRACE_RULE = " Every changed line must trace back to a requirement; reject refactors or features outside the scope.";
 /** A retry without a named cause tends to stack a second guess on top of the first. */
 const RETRY_RULE =
@@ -248,7 +253,7 @@ const PROMPTS = {
     "To remove a file that must no longer exist (only one on the guide's `FILES:` line), write a line `DELETE: relative/path/to/file.ext` with no code block. " +
     "Do not skip writing a file's contents, and do not just describe what a file would contain. " +
     "Write only the files on the guide's `FILES:` line — a reply that writes any other file is rejected as a whole. " +
-    "The orchestrator builds and tests the files on the user's machine itself after you reply; whatever you ran in your own environment is not taken as proof that anything works." + CODE_DISCIPLINE +
+    "The orchestrator builds and tests the files on the user's machine itself after you reply; whatever you ran in your own environment is not taken as proof that anything works." + CODE_DISCIPLINE + TEST_RULE +
     " In documentation files (README, *.md): " + PLAIN_PROSE_RULE,
   reviewGemini:
     "REVIEW: Review this implementation against the idea brief, the acceptance criteria (each listed criterion must be demonstrably met — name any that isn't), and the verification log. " +
@@ -256,6 +261,7 @@ const PROMPTS = {
     "If a reference style image and a screenshot of the running implementation are attached, compare them directly — " +
     "say concretely where the screenshot matches or deviates from the reference's look (composition, color, mood, missing/extra elements), not just whether the code builds. " +
     EVIDENCE_RULE +
+    TEST_REVIEW_RULE +
     CEO_REQUESTS_RULE +
     TRACE_RULE + " " +
     "Approve or reject, with reasons. " +
@@ -477,7 +483,8 @@ function exhaustBudget(task: TaskRecord, config: PipelineConfig, reason: string)
     `Automatic recovery ${used + 1}/${max}: the engineer could not get this to pass (${reason}) after ` +
       `${task.implementationAttempts} implementation attempt(s) and ${task.reviewRejections} review rejection(s). ` +
       `Most recent feedback:\n${previous}\n\n` +
-      "Revise the implementation guide so the next attempt succeeds: work out the root cause of the repeated failures (the cause, not the symptom the log shows) and state it in one line next to the part of the guide you change, then be far more explicit exactly where it kept failing, and simplify where you can.",
+      "Revise the implementation guide so the next attempt succeeds. First rank the 2-3 most likely causes of the repeated failures (causes, not the symptom the log shows): for each, quote the log or feedback line that supports it and say what the next verification log will show if it is the cause — a cause with no such prediction is a guess, drop it. " +
+      "Revise for the top-ranked cause and state it in one line next to the part of the guide you change, together with the one verify command whose output will show whether it was right; then be far more explicit exactly where it kept failing, and simplify where you can.",
   ];
   task.implementationAttempts = 0;
   task.reviewRejections = 0;
@@ -881,7 +888,7 @@ export async function advance(task: TaskRecord, agents: Agents, config: Pipeline
         clearAlert(task, "files_broken");
       }
       // The role's own checks (secrets, stubs, tests, iOS destination …) on the files this attempt wrote.
-      const findings = config.roles ? await config.roles.checks(task, { cwd: runCwd, files, commands: verify.commands }).catch((err: Error) => {
+      const findings = config.roles ? await config.roles.checks(task, { cwd: runCwd, files, commands: verify.commands, baseDir: config.isolation ? verify.cwd : undefined }).catch((err: Error) => {
         log(task, task.stage, "system", `Role checks could not run (${err.message}) — skipped.`);
         return [] as RoleCheckFinding[];
       }) : [];

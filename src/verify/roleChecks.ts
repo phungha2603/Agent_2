@@ -28,6 +28,8 @@ export interface RoleCheckInput {
   files: string[];
   /** The verify commands this task runs. */
   commands: string[];
+  /** The project as it was before this attempt (set when verification runs in an isolated copy): what the floor check compares against. */
+  baseDir?: string;
 }
 
 const CODE_EXT = new Set(["ts", "tsx", "js", "jsx", "mjs", "cjs", "py", "swift", "go", "rs", "java", "kt", "kts", "rb", "php", "cs", "c", "cc", "cpp", "h", "hpp", "m", "mm", "scala", "dart"]);
@@ -117,6 +119,57 @@ function checkTests(input: RoleCheckInput): RoleCheckFinding[] {
   ];
 }
 
+/** Comments that switch a checker off for the code they sit on. `@ts-expect-error` is left out: it fails once the error is gone. */
+const SUPPRESSION = /@ts-ignore|@ts-nocheck|eslint-disable|#\s*noqa\b|#\s*type:\s*ignore|#\s*pylint:\s*disable|istanbul ignore|c8 ignore|Stryker disable|nosemgrep|gitleaks:allow|swiftlint:disable|\/\/\s*nolint\b/g;
+/** A test switched off, or `.only`, which silently drops every other test in the file. */
+const TEST_OFF = /\b(?:it|test|describe|context)\.(?:skip|only)\s*\(|\b(?:xit|xtest|xdescribe|fit|fdescribe)\s*\(|@(?:pytest\.mark\.skip|unittest\.skip)\w*|\bt\.Skip(?:f|Now)?\(|\bXCTSkip\w*\(|@Disabled\b|@Ignore\b/g;
+/** A catch that swallows the failure with nothing inside, not even a comment saying why. */
+const EMPTY_CATCH = /\bcatch\s*(?:\([^)]*\))?\s*\{\s*\}|\bexcept\b[^\n:]*:\s*(?:\n\s*)?pass\b(?!\s*#)/g;
+const ASSERTION = /\bexpect\s*\(|\bassert\w*\b|\bXCTAssert\w*\(|\.should\b|\brequire\.\w+\(/g;
+const TEST_CASE = /\b(?:it|test)\s*(?:\.each\s*\([^)]*\)\s*)?\(|\bdef test_\w+|\bfunc test\w+\(|\bfunc Test\w+\(|@Test\b/g;
+
+const count = (re: RegExp, text: string | undefined) => (text ? (text.match(re) ?? []).length : 0);
+
+/**
+ * The cheap roads to a green check: silencing a checker, switching a test
+ * off, swallowing an error, or thinning out a test that already existed.
+ * Only what this attempt added counts, so a suppression the project already
+ * had is not the engineer's to fix.
+ */
+async function checkFloor(input: RoleCheckInput): Promise<RoleCheckFinding[]> {
+  const silenced: string[] = [];
+  const off: string[] = [];
+  const swallowed: string[] = [];
+  const thinner: string[] = [];
+  // Written straight into the project: the old content is gone, and an existing suppression would be blamed on this attempt.
+  if (!input.baseDir) return [];
+  for (const file of input.files.filter((f) => isCodeFile(f))) {
+    const now = await read(input.cwd, file);
+    const before = await read(input.baseDir, file);
+    if (now === undefined) {
+      if (before !== undefined && isTestFile(file)) thinner.push(`${file} (bị xoá)`);
+      continue;
+    }
+    const added = (re: RegExp) => count(re, now) - count(re, before);
+    if (isTestFile(file)) {
+      if (added(TEST_OFF) > 0) off.push(file);
+      if (before !== undefined) {
+        const [a0, a1, t0, t1] = [count(ASSERTION, before), count(ASSERTION, now), count(TEST_CASE, before), count(TEST_CASE, now)];
+        if (a1 < a0 || t1 < t0) thinner.push(`${file} (test ${t0} → ${t1}, câu kiểm ${a0} → ${a1})`);
+      }
+    } else {
+      if (added(EMPTY_CATCH) > 0) swallowed.push(file);
+    }
+    if (added(SUPPRESSION) > 0) silenced.push(file);
+  }
+  const out: RoleCheckFinding[] = [];
+  if (silenced.length) out.push({ check: "floor", level: "fail", text: `Lượt này thêm chú thích tắt kiểm tra (@ts-ignore, eslint-disable, noqa, type: ignore …) ở: ${silenced.join(", ")}. Bỏ chú thích đó và sửa lỗi mà công cụ báo.` });
+  if (off.length) out.push({ check: "floor", level: "fail", text: `Lượt này thêm test bị tắt hoặc chỉ chạy riêng (.skip, .only, xit, @skip …) ở: ${off.join(", ")}. Để mọi test chạy; test sai thì sửa test hoặc sửa code.` });
+  if (swallowed.length) out.push({ check: "floor", level: "fail", text: `Lượt này thêm khối catch/except rỗng ở: ${swallowed.join(", ")}. Xử lý lỗi, hoặc ghi một dòng chú thích trong khối nói vì sao bỏ qua được.` });
+  if (thinner.length) out.push({ check: "floor", level: "warn", text: `Test có sẵn bị bớt đi so với trước lượt này: ${thinner.join("; ")}. Chỉ chấp nhận khi bản hướng dẫn yêu cầu bỏ hành vi đó.` });
+  return out;
+}
+
 function hasXcodeProject(cwd: string): boolean {
   try {
     return existsSync(cwd) && readdirSync(cwd).some((n) => n.endsWith(".xcodeproj") || n.endsWith(".xcworkspace"));
@@ -165,6 +218,7 @@ export async function runRoleChecks(checks: RoleCheck[], input: RoleCheckInput):
     else if (check === "tests") out.push(...checkTests(input));
     else if (check === "json_valid") out.push(...(await checkJsonValid(input)));
     else if (check === "ios_destination") out.push(...checkIosDestination(input));
+    else if (check === "floor") out.push(...(await checkFloor(input)));
   }
   return out;
 }

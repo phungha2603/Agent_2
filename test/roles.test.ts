@@ -123,6 +123,50 @@ describe("role checks", () => {
     expect(await runRoleChecks(["secrets"], { cwd, files: ["README.md"], commands: [] })).toEqual([]);
   });
 
+  it("floor: fails on what the attempt added (suppression, test switched off, empty catch), not on what was already there", async () => {
+    const baseDir = project({
+      "src/old.ts": "// eslint-disable-next-line no-console\nconsole.log(1);\n",
+      "test/a.test.ts": 'it("a", () => { expect(1).toBe(1); });\nit.skip("b", () => {});\n',
+    });
+    const cwd = project({
+      "src/old.ts": "// eslint-disable-next-line no-console\nconsole.log(2);\n",
+      "src/new.ts": "// @ts-ignore\nconst x: number = 'a';\ntry { f(); } catch (e) {}\n",
+      "src/ok.ts": "try { f(); } catch { /* best effort: the cache is optional */ }\n",
+      "src/b.py": "try:\n    f()\nexcept Exception:\n    pass\n",
+      "test/a.test.ts": 'it("a", () => { expect(1).toBe(1); });\nit.skip("b", () => {});\n',
+      "test/c.test.ts": 'it.only("c", () => { expect(1).toBe(1); });\n',
+    });
+    const files = ["src/old.ts", "src/new.ts", "src/ok.ts", "src/b.py", "test/a.test.ts", "test/c.test.ts"];
+    const out = await runRoleChecks(["floor"], { cwd, files, commands: [], baseDir });
+    expect(out.map((f) => f.level)).toEqual(["fail", "fail", "fail"]);
+    expect(out[0].text).toContain("src/new.ts");
+    expect(out[0].text).not.toContain("src/old.ts");
+    expect(out[1].text).toContain("test/c.test.ts");
+    expect(out[1].text).not.toContain("test/a.test.ts");
+    expect(out[2].text).toContain("src/new.ts, src/b.py");
+    expect(out[2].text).not.toContain("src/ok.ts");
+  });
+
+  it("floor: warns when an existing test lost cases or assertions, or was deleted; stays quiet without a copy of the old code", async () => {
+    const baseDir = project({
+      "test/a.test.ts": 'it("a", () => { expect(f()).toBe(1); expect(g()).toBe(2); });\nit("b", () => { expect(h()).toBe(3); });\n',
+      "test/gone.test.ts": 'it("x", () => { expect(1).toBe(1); });\n',
+      "test/same.test.ts": 'it("x", () => { expect(1).toBe(1); });\n',
+    });
+    const cwd = project({
+      "test/a.test.ts": 'it("a", () => { expect(f()).toBe(1); });\n',
+      "test/same.test.ts": 'it("x", () => { expect(2).toBe(2); });\nit("y", () => { expect(3).toBe(3); });\n',
+    });
+    const files = ["test/a.test.ts", "test/gone.test.ts", "test/same.test.ts"];
+    const out = await runRoleChecks(["floor"], { cwd, files, commands: [], baseDir });
+    expect(out).toHaveLength(1);
+    expect(out[0].level).toBe("warn");
+    expect(out[0].text).toContain("test/a.test.ts (test 2 → 1, câu kiểm 3 → 1)");
+    expect(out[0].text).toContain("test/gone.test.ts (bị xoá)");
+    expect(out[0].text).not.toContain("same.test.ts");
+    expect(await runRoleChecks(["floor"], { cwd, files, commands: [] })).toEqual([]);
+  });
+
   it("fails on stubs left in source, not in tests or on abstract-method idioms", async () => {
     const cwd = project({
       "src/a.swift": 'func f() -> Int { fatalError("TODO") }\n',
