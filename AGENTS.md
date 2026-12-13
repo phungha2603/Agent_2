@@ -96,6 +96,7 @@ docs/             tài liệu chi tiết (xem bên dưới)
 - Luật kịch bản mới cho phim phong cách phải có mặt ở đủ 4 chỗ: `scriptPrompt`, `styledCritiquePrompt`, `styledReviewPrompt`, `polishPrompt`.
 - Giữ `~/.claude/CLAUDE.md` ngắn: Claude CLI dựng phim chạy `--setting-sources user` nên file này được nạp vào mọi lượt của phiên dựng 55–400 lượt.
 - Giao diện: không emoji làm icon, không glow/gradient màu; chữ ≥ 12px; chi tiết ở [docs/dashboard-ui.md](docs/dashboard-ui.md).
+- Lấy ý từ repo ngoài (dù không cài): ghi nguồn vào `github-sources.json` (mục "Lấy ý", trường `ideas`) và [docs/external-repos.md](docs/external-repos.md).
 - Cài skill/plugin/repo từ ngoài: quét `skillevaluator tier1 <thư-mục> --no-llm` trước và báo kết quả cho người dùng (quy tắc toàn cục ở `~/.claude/CLAUDE.md`, hook `~/.claude/hooks/skill-scan-gate.sh` chặn `npx skills add`/`claude plugin install` tới khi quét xong). Không dùng `-y` để bỏ qua cảnh báo.
 - Chỉ commit/push khi được yêu cầu. Nhánh làm việc: `claude/eager-ramanujan-ek5fpm`, PR vào `main`. Commit viết tiếng Anh.
 

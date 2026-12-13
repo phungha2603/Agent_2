@@ -1914,6 +1914,7 @@ h2.panel-title, .vid-rv-head h2 { font-size: 16px; font-weight: 500; }
 .gh-chip.on { color: var(--accent-ink); border-color: var(--accent-ink); }
 .gh-list { display: grid; grid-template-columns: repeat(auto-fill, minmax(420px, 1fr)); gap: 14px; align-items: start; }
 .gh-card { background: var(--card-bg); border: 1px solid var(--card-border); border-radius: 8px; padding: 14px 16px; display: flex; flex-direction: column; gap: 8px; }
+.gh-ideas { margin: 0; padding-left: 16px; }
 .gh-card-head { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 8px; }
 .gh-name { font-family: var(--mono); font-size: 13px; font-weight: 500; color: var(--accent-ink); margin-right: auto; word-break: break-all; }
 .gh-purpose { margin: 0; font-size: 13px; line-height: 1.5; }

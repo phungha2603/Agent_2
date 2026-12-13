@@ -1,6 +1,6 @@
 {
   "note": "Nguồn dữ liệu của trang /github. Chi tiết cài đặt, số đo và lý do nằm ở docs/external-repos.md; thêm hoặc bỏ repo thì sửa cả hai.",
-  "updated": "2026-12-08",
+  "updated": "2026-12-13",
   "repos": [
     {
       "name": "duclm1x1/Muse-Chat-MCP",
@@ -274,6 +274,129 @@
       "license": "Unlicense",
       "version": "2026.12.06",
       "where": "Homebrew (brew install yt-dlp)",
+      "fork": ""
+    },
+    {
+      "name": "obra/superpowers",
+      "url": "https://github.com/obra/superpowers",
+      "area": "Công ty AI",
+      "process": "Lấy ý (không cài)",
+      "purpose": "Bộ kỹ năng quy trình viết phần mềm cho agent (gỡ lỗi theo nguyên nhân gốc, test trước, kế hoạch nhỏ).",
+      "how": "Không cài, không chép nguyên văn: đọc bản clone trong thư mục tạm sau khi quét skillevaluator, rồi viết lại ý bằng mã của repo này. Chi tiết: docs/plan-company-superpowers.md (việc 22)",
+      "ideas": [
+        "Muse nêu dòng ROOT CAUSE khi làm lại",
+        "Cảnh báo nếu test mới không đỏ trên code cũ",
+        "Bản ý tưởng/kế hoạch nêu 2–3 phương án",
+        "Tách vai review của Gemini và Claude"
+      ],
+      "files": [
+        "src/orchestrator/pipeline.ts",
+        "src/verify/roleChecks.ts"
+      ],
+      "license": "MIT",
+      "version": "",
+      "where": "Không có trên máy (clone tạm đã xoá)",
+      "fork": ""
+    },
+    {
+      "name": "blader/humanizer",
+      "url": "https://github.com/blader/humanizer",
+      "area": "Công ty AI",
+      "process": "Lấy ý (không cài)",
+      "purpose": "Skill gỡ giọng văn máy: bỏ thế đối, cụm sáo, văn khoa trương.",
+      "how": "Không cài, không chép nguyên văn: đọc bản clone trong thư mục tạm sau khi quét skillevaluator, rồi viết lại ý bằng mã của repo này. Chi tiết: docs/plan-humanizer-paperclip.md (việc 23)",
+      "ideas": [
+        "Luật nói thẳng PLAIN_RULE / PLAIN_RULE_VI cho kịch bản Auto Video",
+        "PLAIN_PROSE_RULE cho văn bản CEO đọc",
+        "scriptLint bắt thế đối và cụm sáo"
+      ],
+      "files": [
+        "src/orchestrator/pipeline.ts",
+        "src/integrations/video/script.ts"
+      ],
+      "license": "MIT",
+      "version": "commit a32f244",
+      "where": "Không có trên máy (clone tạm đã xoá)",
+      "fork": ""
+    },
+    {
+      "name": "paperclipai/paperclip",
+      "url": "https://github.com/paperclipai/paperclip",
+      "area": "Công ty AI",
+      "process": "Lấy ý (không cài)",
+      "purpose": "Nền tảng điều phối công ty gồm nhiều agent (không cài: trùng tab Công ty AI, cần Postgres và Node 24).",
+      "how": "Không cài, không chép nguyên văn: đọc bản clone trong thư mục tạm sau khi quét skillevaluator, rồi viết lại ý bằng mã của repo này. Chi tiết: docs/plan-humanizer-paperclip.md (việc 23)",
+      "ideas": [
+        "Hạn mức lượt gọi AI mỗi Goal (không đếm token)",
+        "Báo kế hoạch đứng yên (chỉ báo, không tự sửa)"
+      ],
+      "files": [
+        "src/orchestrator/scheduler.ts",
+        "src/dashboard/slots.ts"
+      ],
+      "license": "MIT",
+      "version": "",
+      "where": "Không có trên máy (clone tạm đã xoá)",
+      "fork": ""
+    },
+    {
+      "name": "mattpocock/skills",
+      "url": "https://github.com/mattpocock/skills",
+      "area": "Công ty AI",
+      "process": "Lấy ý (không cài)",
+      "purpose": "Bộ skill quy trình kỹ thuật: chia vé theo lát dọc, chẩn đoán lỗi bằng giả thuyết, TDD.",
+      "how": "Không cài, không chép nguyên văn: đọc bản clone trong thư mục tạm sau khi quét skillevaluator, rồi viết lại ý bằng mã của repo này. Chi tiết: docs/plan-company-skill-repos.md (việc 29)",
+      "ideas": [
+        "Lát dọc (tracer bullet) trong kế hoạch Goal",
+        "Giả thuyết xếp hạng, kiểm chứng được khi sửa lại lần nữa",
+        "Luật test tốt (TEST_RULE, TEST_REVIEW_RULE)"
+      ],
+      "files": [
+        "src/orchestrator/planner.ts",
+        "src/orchestrator/pipeline.ts"
+      ],
+      "license": "MIT",
+      "version": "commit 8497ce4",
+      "where": "Không có trên máy (clone tạm đã xoá)",
+      "fork": ""
+    },
+    {
+      "name": "addyosmani/agent-skills",
+      "url": "https://github.com/addyosmani/agent-skills",
+      "area": "Công ty AI",
+      "process": "Lấy ý (không cài)",
+      "purpose": "Bộ skill kỹ thuật phần mềm cho agent; lấy bước chặn hạ chuẩn của constraint-driven-development.",
+      "how": "Không cài, không chép nguyên văn: đọc bản clone trong thư mục tạm sau khi quét skillevaluator, rồi viết lại ý bằng mã của repo này. Chi tiết: docs/plan-company-skill-repos.md (việc 29)",
+      "ideas": [
+        "Kiểm tra floor: chặn thêm bỏ qua kiểm tra, test bị skip, catch rỗng, bớt test/assert"
+      ],
+      "files": [
+        "src/verify/roleChecks.ts",
+        "src/org/roles.ts"
+      ],
+      "license": "MIT",
+      "version": "commit 57d90c8",
+      "where": "Không có trên máy (clone tạm đã xoá)",
+      "fork": ""
+    },
+    {
+      "name": "JuliusBrussee/caveman",
+      "url": "https://github.com/JuliusBrussee/caveman",
+      "area": "Auto Video",
+      "process": "Lấy ý (không cài)",
+      "purpose": "Skill/proxy nói ngắn để giảm token; lấy ý đo chỗ token đi và đọc ít (không lấy phần nói ít vì chữ hiện ra chỉ ~5K ký tự/phiên).",
+      "how": "Không cài, không chép nguyên văn: đọc bản clone trong thư mục tạm sau khi quét skillevaluator, rồi viết lại ý bằng mã của repo này. Chi tiết: docs/plan-company-skill-repos.md (việc 29)",
+      "ideas": [
+        "npm run video:film-tokens: token của phiên dựng phim đi đâu",
+        "READ_RULE: đọc hẹp trong prompt dựng phim phong cách"
+      ],
+      "files": [
+        "src/integrations/video/filmTokens.ts",
+        "src/integrations/video/styledFilm.ts"
+      ],
+      "license": "Apache-2.0",
+      "version": "commit c5fea1e",
+      "where": "Không có trên máy (clone tạm đã xoá)",
       "fork": ""
     }
   ],

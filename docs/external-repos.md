@@ -26,6 +26,19 @@ Tab Auto Video chạy bằng các dự án mã nguồn mở dưới đây, đề
 | Kho prompt video làm bằng code | [yihui-dev/awesome-opus5-5-videos](https://github.com/yihui-dev/awesome-opus5-5-videos) | MIT (prompt thuộc tác giả từng bài: chỉ lấy ý) | `~/awesome-opus5-5-videos` | commit `92aee2f` | `promptLibrary.ts`: cả 703 prompt ghi vào `data/video/prompt-library.md`; Claude được vài prompt gần nhất + đường dẫn để tự tra khi viết sơ đồ HyperFrames hoặc phim phong cách |
 | Điều khiển app Gemini trên iPhone (vẽ ảnh) | [appium/WebDriverAgent](https://github.com/appium/WebDriverAgent) + [doronz88/pymobiledevice3](https://github.com/doronz88/pymobiledevice3) | BSD-3 · GPL-3.0 (chỉ gọi lệnh, không nhúng) | WDA `~/WebDriverAgent` (chép từ appium-webdriveragent 17.2.0, build ở `build-agent2/`, ký bằng Personal Team, bundle `com.agent2.wda.runner`); `~/.local/bin/pymobiledevice3` (`uv tool install pymobiledevice3`) | WDA 17.2.0 · pymobiledevice3 11.67.2 | `iphoneGemini.ts`: gọi HTTP thẳng vào WDA, không cần Appium. Lần đầu cần: Developer Mode trên iPhone, Apple ID trong Xcode, tin cậy chứng chỉ (Cài đặt → Cài đặt chung → Quản lý VPN & thiết bị). NordVPN/Threat Protection làm Xcode không thấy iPhone (CoreDevice lỗi 1014) — tắt khi ghép đôi |
 
+## Repo chỉ lấy ý (không cài)
+
+Repo nào cho ta một ý đã đưa vào mã thì phải ghi nguồn ở đây và ở `github-sources.json` (mục "Lấy ý (không cài)", trường `ideas`), kể cả khi không cài và không chép nguyên văn. Chi tiết từng lần ở file kế hoạch trỏ tới.
+
+| Repo | Giấy phép | Ý đã lấy | Chi tiết |
+|---|---|---|---|
+| [obra/superpowers](https://github.com/obra/superpowers) | MIT | `ROOT CAUSE:` khi làm lại, cảnh báo test không đỏ trên code cũ, 2–3 phương án, tách vai review | [plan-company-superpowers.md](plan-company-superpowers.md) |
+| [blader/humanizer](https://github.com/blader/humanizer) | MIT (commit `a32f244`) | Luật nói thẳng `PLAIN_RULE`, `PLAIN_PROSE_RULE`, `scriptLint` | [plan-humanizer-paperclip.md](plan-humanizer-paperclip.md) |
+| [paperclipai/paperclip](https://github.com/paperclipai/paperclip) | MIT | Hạn mức lượt gọi mỗi Goal, báo kế hoạch đứng yên | [plan-humanizer-paperclip.md](plan-humanizer-paperclip.md) |
+| [mattpocock/skills](https://github.com/mattpocock/skills) | MIT (commit `8497ce4`) | Lát dọc trong kế hoạch, giả thuyết xếp hạng, luật test tốt | [plan-company-skill-repos.md](plan-company-skill-repos.md) |
+| [addyosmani/agent-skills](https://github.com/addyosmani/agent-skills) | MIT (commit `57d90c8`) | Kiểm tra `floor` chặn hạ chuẩn | [plan-company-skill-repos.md](plan-company-skill-repos.md) |
+| [JuliusBrussee/caveman](https://github.com/JuliusBrussee/caveman) | Apache-2.0 (commit `c5fea1e`) | Đo token phim (`video:film-tokens`), `READ_RULE` | [plan-company-skill-repos.md](plan-company-skill-repos.md) |
+
 Đã cân nhắc và **không dùng**: Google TTS (tốn phí), Pexels (ngừng cấp key mới), edge-tts (dịch vụ Microsoft không chính thức), VieGem-ASR · viet-tts · v-tts · F5-TTS-Vietnamese · viXTTS · fish-speech · FLUX.2-klein-9B (model cấm thương mại), mflux + FLUX.2-klein-4B và ảnh thật Openverse (dùng đến 01/12/2026 cho kiểu ảnh + chuyển động, đã gỡ; model ~15 GB có thể vẫn nằm trong `~/.cache/huggingface/hub`), MusicGen/AudioCraft (weights CC-BY-NC), Freesound API trực tiếp (thương mại cần giấy phép riêng — dùng CC0 qua Openverse), Jamendo (phần lớn CC BY-NC).
 
 Dự phòng khi repo gốc đóng hoặc bị xoá:
