@@ -65,7 +65,8 @@ function geminiApiKeys(): string[] {
 /**
  * Who draws the AI-collab pictures in GEMINI_WEB_MODEL (mode + thinking level):
  * VIDEO_COLLAB_IMAGES=iphone — the Gemini app on a USB iPhone (WebDriverAgent);
- * =gemini-web — gemini.google.com in the profile signed in with `npm run gemini-web:login`.
+ * =gemini-web — gemini.google.com in the profile signed in with `npm run gemini-web:login`;
+ * =chrome — gemini.google.com in the CEO's own running Chrome (remote debugging on at chrome://inspect).
  * Unset (or what it needs missing) = Muse draws.
  */
 function geminiWebImages(): GeminiWebImages | undefined {
@@ -86,6 +87,10 @@ function geminiWebImages(): GeminiWebImages | undefined {
       port: num("IPHONE_WDA_PORT", 8100),
       pmd: process.env.PYMOBILEDEVICE3 || (existsSync(localPmd) ? localPmd : "pymobiledevice3"),
     });
+  }
+  if (process.env.VIDEO_COLLAB_IMAGES === "chrome" && model) {
+    const portFile = process.env.GEMINI_CHROME_PORT_FILE || path.join(process.env.HOME ?? "", "Library/Application Support/Google/Chrome/DevToolsActivePort");
+    return createGeminiWebImages({ attach: { portFile }, model, timeoutSec: num("GEMINI_WEB_TIMEOUT_SEC", 360) });
   }
   const profileDir = path.resolve(process.env.GEMINI_WEB_PROFILE_DIR || "data/gemini-web/profile");
   if (process.env.VIDEO_COLLAB_IMAGES !== "gemini-web" || !model || !existsSync(path.join(profileDir, "Default"))) return undefined;

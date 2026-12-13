@@ -87,7 +87,9 @@ export function videoModelMap(m: ModelInputs): ModelRow[] {
     ? { who: "Muse", ...muse, env: "VIDEO_COLLAB_IMAGES" }
     : m.imageDrawer === "Gemini iPhone"
       ? { who: "Gemini iPhone", model: m.geminiWeb, via: "App Gemini trên iPhone (USB + WebDriverAgent)", fallback: `Vẽ lại tối đa ${attempts} lần → cảnh đó báo lỗi; iPhone mất kết nối → video dừng và báo (Muse không vẽ thay)`, env: "GEMINI_WEB_MODEL" }
-      : { who: "Gemini web", model: m.geminiWeb, via: "gemini.google.com (Chrome + Playwright)", fallback: `Vẽ lại tối đa ${attempts} lần → cảnh đó báo lỗi; mất đăng nhập → video dừng và báo (Muse không vẽ thay)`, env: "GEMINI_WEB_MODEL" };
+      : m.imageDrawer === "Gemini Chrome"
+        ? { who: "Gemini Chrome", model: m.geminiWeb, via: "gemini.google.com trong Chrome đang mở của CEO (cổng gỡ lỗi + Playwright)", fallback: `Vẽ lại tối đa ${attempts} lần → cảnh đó báo lỗi; Chrome đóng, tắt cổng gỡ lỗi hoặc mất đăng nhập → video dừng và báo (Muse không vẽ thay)`, env: "GEMINI_WEB_MODEL" }
+        : { who: "Gemini web", model: m.geminiWeb, via: "gemini.google.com (Chrome + Playwright)", fallback: `Vẽ lại tối đa ${attempts} lần → cảnh đó báo lỗi; mất đăng nhập → video dừng và báo (Muse không vẽ thay)`, env: "GEMINI_WEB_MODEL" };
   const styledOn = Boolean(m.styled && m.collab);
   const styledReviewOn = Boolean(styledOn && m.styledReview);
   const styleGemini = m.visual

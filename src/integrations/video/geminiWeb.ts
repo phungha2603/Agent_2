@@ -1,10 +1,10 @@
-import { mkdir } from "node:fs/promises";
+import { mkdir, readFile, writeFile } from "node:fs/promises";
 import path from "node:path";
 import type { BrowserContext, Page } from "playwright";
 
 /** Draws pictures on gemini.google.com, in a Chrome profile signed in to the plan (`npm run gemini-web:login`). */
 export interface GeminiWebImages {
-  /** Who draws, for logs and the model table: "Gemini web" or "Gemini iPhone". */
+  /** Who draws, for logs and the model table: "Gemini web", "Gemini Chrome" or "Gemini iPhone". */
   readonly name: string;
   /** The mode it must run in, as the picker shows it, e.g. "Neon Trung bình". */
   readonly mode: string;
@@ -22,10 +22,33 @@ export interface GeminiWebImages {
 
 /** The profile has no Google session: retrying cannot help, only `npm run gemini-web:login` does. */
 export class GeminiWebSignedOut extends Error {
-  constructor() {
-    super("Chưa đăng nhập gemini.google.com trong profile — chạy npm run gemini-web:login.");
+  constructor(message = "Chưa đăng nhập gemini.google.com trong profile — chạy npm run gemini-web:login.") {
+    super(message);
     this.name = "GeminiWebSignedOut";
   }
+}
+
+/** The CEO's own Chrome can't be reached: retrying is pointless until it is open with remote debugging on. Same name as the iPhone's, so the service stops the stage. */
+class ChromeUnavailable extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = "DrawerUnavailable";
+  }
+}
+
+const CHROME_HOW = "mở Chrome, bật cổng gỡ lỗi ở chrome://inspect/#remote-debugging rồi bấm Chạy lại";
+
+/**
+ * The browser endpoint of a running Chrome whose remote debugging was turned on at chrome://inspect:
+ * Chrome writes the port and the browser path into DevToolsActivePort in its profile folder.
+ */
+export async function chromeEndpoint(portFile: string): Promise<string> {
+  const text = await readFile(portFile, "utf8").catch(() => "");
+  const [port, browserPath] = text.trim().split("\n").map((l) => l.trim());
+  if (!/^\d+$/.test(port ?? "") || !browserPath?.startsWith("/devtools/browser/")) {
+    throw new ChromeUnavailable(`Chrome chưa bật cổng gỡ lỗi (không đọc được ${portFile}): ${CHROME_HOW}.`);
+  }
+  return `ws://127.0.0.1:${port}${browserPath}`;
 }
 
 /** Chrome is closed after this long without a picture, so its cookies are written while nothing can interrupt it. */
@@ -51,10 +74,19 @@ export function webModeOf(model: string): { mode: string; family: string; level:
  * sending, the mode picker must read the requested model and thinking level,
  * or the picture is not drawn. Not the real keychain = Chrome can't decrypt
  * the profile's Google cookies, hence the default args dropped below.
+ *
+ * With `attach`, nothing is launched: it connects to the CEO's own running Chrome (signed in to the
+ * plan, remote debugging turned on), works in tabs of its own and only disconnects when idle, so the
+ * CEO's tabs and Chrome itself are never closed.
  */
-export function createGeminiWebImages(opts: { chrome: string; profileDir: string; model: string; timeoutSec: number; headless?: boolean }): GeminiWebImages {
+export function createGeminiWebImages(
+  opts: { model: string; timeoutSec: number; headless?: boolean } & ({ chrome: string; profileDir: string; attach?: undefined } | { attach: { portFile: string } }),
+): GeminiWebImages {
   const want = webModeOf(opts.model);
+  const attach = opts.attach;
   let ctx: Promise<BrowserContext> | undefined;
+  // Attached: closing means disconnecting, never closing the CEO's Chrome or its tabs.
+  let detach: (() => Promise<void>) | undefined;
   let closing: Promise<void> | undefined;
   let queue: Promise<unknown> = Promise.resolve();
   let pending = 0;
@@ -72,7 +104,7 @@ export function createGeminiWebImages(opts: { chrome: string; profileDir: string
     runClose = (async () => {
       const c = await target.catch(() => undefined);
       try {
-        await c?.close().catch(() => undefined);
+        if (c) await (detach ?? (() => c.close()))().catch(() => undefined);
       } finally {
         if (ctx === target) ctx = undefined;
         if (closing === runClose) closing = undefined;
@@ -88,6 +120,23 @@ export function createGeminiWebImages(opts: { chrome: string; profileDir: string
     if (ctx) return ctx;
     const created = (async () => {
       const { chromium } = await import("playwright");
+      if (opts.attach) {
+        const endpoint = await chromeEndpoint(opts.attach.portFile);
+        // Attaching walks every open tab of the CEO's Chrome: 4–11 s measured with 11 tabs, once over 30 s.
+        const b = await chromium.connectOverCDP(endpoint, { timeout: 90_000 }).catch((err: Error) => {
+          throw new ChromeUnavailable(`Không nối được vào Chrome đang mở (${err.message.split("\n")[0].slice(0, 160)}): ${CHROME_HOW}.`);
+        });
+        const c = b.contexts()[0];
+        if (!c) {
+          await b.close().catch(() => undefined);
+          throw new ChromeUnavailable(`Chrome đang mở không có cửa sổ nào: ${CHROME_HOW}.`);
+        }
+        detach = () => b.close();
+        b.on("disconnected", () => {
+          if (ctx === created) ctx = undefined;
+        });
+        return c;
+      }
       const c = await chromium.launchPersistentContext(opts.profileDir, {
         executablePath: opts.chrome,
         headless: opts.headless ?? false,
@@ -102,6 +151,7 @@ export function createGeminiWebImages(opts: { chrome: string; profileDir: string
       return c;
     })().catch((err) => {
       if (ctx === created) ctx = undefined;
+      if ((err as Error).name === "DrawerUnavailable") throw err;
       throw new Error(`Không mở được Chrome cho gemini.google.com (${(err as Error).message.split("\n")[0]}). Chrome của profile này có đang mở (npm run gemini-web:login)?`);
     });
     ctx = created;
@@ -125,15 +175,24 @@ export function createGeminiWebImages(opts: { chrome: string; profileDir: string
       await open();
     }
     const level = items.filter({ hasText: new RegExp(`^\\s*(${want.level.join("|")})\\b`) }).first();
-    if ((await level.getAttribute("aria-checked")) !== "true") {
+    // The levels are rendered only once the "Thinking level" submenu is open (seen 2026-12-13).
+    const showLevels = async () => {
+      if (await level.count()) return;
+      await open();
       await items.filter({ hasText: /Cấp độ tư duy|Thinking level/ }).first().click();
-      await page.waitForTimeout(600);
+      await page.waitForTimeout(800);
+    };
+    await showLevels();
+    if ((await level.getAttribute("aria-checked", { timeout: 10_000 })) !== "true") {
       await level.click();
       await page.waitForTimeout(800);
+      await showLevels();
     }
+    const levelOn = (await level.getAttribute("aria-checked", { timeout: 10_000 }).catch(() => null)) === "true";
     if (await page.locator("gem-menu-item:visible").count()) await page.keyboard.press("Escape");
+    // The picker's label names the level on some pages ("Neon Cao") and only the family on others ("Hydrogen").
     const label = (await picker.getAttribute("aria-label")) ?? "";
-    if (!label.includes(want.family) || !want.level.some((l) => label.includes(l))) {
+    if (!label.includes(want.family) || !(levelOn || want.level.some((l) => label.includes(l)))) {
       throw new Error(`gemini.google.com không chọn được ${opts.model} (đang là: ${label || "không rõ"}) — không vẽ.`);
     }
   }
@@ -154,7 +213,7 @@ export function createGeminiWebImages(opts: { chrome: string; profileDir: string
     const signIn = page.locator("button, a").filter({ hasText: /^\s*(Đăng nhập|Sign in)\s*$/ });
     const account = page.locator("a[href*='accounts.google.com/SignOutOptions'], [aria-label*='Tài khoản Google'], [aria-label*='Google Account']");
     for (let i = 0; i < 8 && !(await signIn.count()) && !(await account.count()); i++) await page.waitForTimeout(750);
-    if (await signIn.count()) throw new GeminiWebSignedOut();
+    if (await signIn.count()) throw attach ? new GeminiWebSignedOut("Chrome đang mở chưa đăng nhập gemini.google.com — đăng nhập tài khoản Gemini trong Chrome đó rồi bấm Chạy lại.") : new GeminiWebSignedOut();
     const temporary = page.locator("button[aria-label*='tạm thời'], button[aria-label*='emporary']").first();
     if (await temporary.count()) {
       await temporary.click();
@@ -215,12 +274,31 @@ export function createGeminiWebImages(opts: { chrome: string; profileDir: string
         await page.waitForTimeout(2000);
       }
       await page.waitForTimeout(1500);
+      await mkdir(dir, { recursive: true });
+      // In the CEO's own Chrome the download button saved nothing (measured 2026-12-13); the shown picture is the full
+      // 1530×2720 one, a same-origin blob, so it is copied out through a canvas. A picture the canvas can't read falls back to the button.
+      if (attach) {
+        const dataUrl = await image
+          .first()
+          .evaluate((img: HTMLImageElement) => {
+            const c = document.createElement("canvas");
+            c.width = img.naturalWidth;
+            c.height = img.naturalHeight;
+            c.getContext("2d")!.drawImage(img, 0, 0);
+            return c.toDataURL("image/png");
+          })
+          .catch(() => "");
+        if (dataUrl.startsWith("data:image/png;base64,")) {
+          const name = `${baseName}.png`;
+          await writeFile(path.join(dir, name), Buffer.from(dataUrl.slice(dataUrl.indexOf(",") + 1), "base64"));
+          return name;
+        }
+      }
       const [download] = await Promise.all([
         page.waitForEvent("download", { timeout: 120_000 }),
         response.locator("download-generated-image-button button, button[aria-label*='kích thước đầy đủ'], button[aria-label*='full size']").first().click(),
       ]);
       const ext = path.extname(download.suggestedFilename()).toLowerCase() || ".png";
-      await mkdir(dir, { recursive: true });
       const name = `${baseName}${ext}`;
       await download.saveAs(path.join(dir, name));
       return name;
@@ -304,8 +382,10 @@ export function createGeminiWebImages(opts: { chrome: string; profileDir: string
   }
 
   return {
-    name: "Gemini web",
+    name: attach ? "Gemini Chrome" : "Gemini web",
     mode: `${want.family} ${want.level[0]}`,
+    // Attached: before a batch, make sure the CEO's Chrome can be reached at all (a closed Chrome stops the stage instead of failing every scene).
+    ...(attach ? { check: () => inQueue(async () => void (await browser())) } : {}),
     draw(prompt, dir, baseName, refs, signal) {
       return inQueue(() => drawOne(prompt, dir, baseName, refs, signal));
     },
