@@ -24,11 +24,12 @@ const BASIS = { lineups: "đội hình chính thức", injuries: "danh sách v�
 const QUOTE_STATUS = { open: "Đang mở", settled: "Đã kết toán", no_result: "Không có kết quả", void: "Đã huỷ" };
 const STATE = { win: "Thắng", halfWin: "Thắng nửa", push: "Hoà tiền", halfLoss: "Thua nửa", loss: "Thua" };
 const WARNING = { new_team: "Đội mới, ít trận", stale_data: "Dữ liệu cũ", no_kickoff_time: "Chưa có giờ đá", no_data: "Chưa có dữ liệu" };
+const LEDGER_STATUSES = ["all", "open", "settled", "win", "push", "loss", "no_result", "void"];
 const FILTER_KEY = "fb-filter";
 const EXPANDED_KEY = "fb-expanded";
 
 const TABS = { matches: "Trận sắp đá", ledger: "Sổ kèo", backtest: "Độ tin cậy", runs: "Lượt chạy" };
-const state = { data: null, league: "", open: "", tab: "matches", advice: [], onlyNews: false, ledgerStatus: "all", ledgerLeague: "", btLeague: "", ledgerPicked: false, onlySettledCells: false, ledgerShown: 50, keys: {}, listStale: false, loading: false, again: false, expanded: {}, startedOpen: false, nextAt: null, clock: "", nextHtml: null };
+const state = { data: undefined, league: "", open: "", tab: "matches", advice: [], onlyNews: false, ledgerStatus: "all", ledgerLeague: "", btLeague: "", onlySettledCells: false, ledgerShown: 50, search: "", ledgerSearch: "", onlyOfficialLineup: false, ledgerMarket: "", ledgerPeriod: "", ledgerView: "by_day", ledgerAll: false, ledgerDay: "", ledgerDays: 14, ledgerOpen: new Set(), keys: {}, listStale: false, loading: false, again: false, expanded: {}, startedOpen: false, nextAt: null, clock: "", nextHtml: null };
 
 // ---------- remembered choices ----------
 function readJson(key, fallback) {
@@ -45,10 +46,13 @@ function loadPrefs() {
   if (Array.isArray(p.advice)) state.advice = ["bet", "consider"].filter((v) => p.advice.includes(v));
   if (typeof p.onlyNews === "boolean") state.onlyNews = p.onlyNews;
   if (p.tab in TABS) state.tab = p.tab;
-  if (["all", "open", "settled", "no_result", "void"].includes(p.ledgerStatus)) state.ledgerStatus = p.ledgerStatus;
+  if (LEDGER_STATUSES.includes(p.ledgerStatus)) state.ledgerStatus = p.ledgerStatus;
   if (league(p.ledgerLeague)) state.ledgerLeague = p.ledgerLeague;
   if (league(p.btLeague)) state.btLeague = p.btLeague;
-  for (const k of ["ledgerPicked", "onlySettledCells"]) if (typeof p[k] === "boolean") state[k] = p[k];
+  if (p.ledgerMarket === "" || p.ledgerMarket in MARKETS) state.ledgerMarket = p.ledgerMarket ?? state.ledgerMarket;
+  if (p.ledgerPeriod === "" || p.ledgerPeriod in PERIODS) state.ledgerPeriod = p.ledgerPeriod ?? state.ledgerPeriod;
+  if (["by_day", "by_league", "by_market", "cells"].includes(p.ledgerView)) state.ledgerView = p.ledgerView;
+  for (const k of ["onlySettledCells", "onlyOfficialLineup", "ledgerAll"]) if (typeof p[k] === "boolean") state[k] = p[k];
   const e = readJson(EXPANDED_KEY, {});
   if (e && typeof e === "object") for (const [id, v] of Object.entries(e)) if (typeof v === "boolean") state.expanded[id] = v;
 }
@@ -59,8 +63,8 @@ function saveExpanded() {
   localStorage.setItem(EXPANDED_KEY, JSON.stringify(state.expanded));
 }
 function savePrefs() {
-  const { league, advice, onlyNews, tab, ledgerStatus, ledgerLeague, btLeague, ledgerPicked, onlySettledCells } = state;
-  localStorage.setItem(FILTER_KEY, JSON.stringify({ league, advice, onlyNews, tab, ledgerStatus, ledgerLeague, btLeague, ledgerPicked, onlySettledCells }));
+  const { league, advice, onlyNews, tab, ledgerStatus, ledgerLeague, btLeague, onlySettledCells, onlyOfficialLineup, ledgerMarket, ledgerPeriod, ledgerView, ledgerAll } = state;
+  localStorage.setItem(FILTER_KEY, JSON.stringify({ league, advice, onlyNews, tab, ledgerStatus, ledgerLeague, btLeague, onlySettledCells, onlyOfficialLineup, ledgerMarket, ledgerPeriod, ledgerView, ledgerAll }));
 }
 loadPrefs();
 
@@ -76,6 +80,57 @@ const lineText = (line, side) => {
   }
   return String(line);
 };
+const LEAGUE_SHORT = { E0: "EPL", D1: "BUN", I1: "SA" };
+const MARKET_SHORT = { ah: "Chấp", ou_goals: "T/X bàn", ou_corners: "T/X góc" };
+const PERIOD_SHORT = { ht: "H1", ft: "FT" };
+const REASON_SHORT = {
+  no_edge: "EV chưa đủ ngưỡng", lineup_against: "đội hình làm mất EV", new_team: "đội mới ít dữ liệu",
+  stale_data: "dữ liệu giải cũ", degraded_cell: "tỷ lệ giả định", ledger_negative: "sổ kèo đang lỗ",
+  backtest_negative: "backtest lỗ", ledger_positive: "sổ kèo lãi rõ", backtest_positive: "backtest lãi rõ",
+  unproven: "chưa đủ mẫu chứng minh",
+};
+const leagueBadge = (k) => `<span class="fb-league" title="${esc(LEAGUES[k] ?? k)}">${esc(LEAGUE_SHORT[k] ?? k)}</span>`;
+/** A profit in units with a sign and a comma; tiny sums print as 0,00, never -0,00. */
+const units = (x) => (x == null ? "—" : Math.abs(x) < 0.005 ? "0,00" : `${x > 0 ? "+" : ""}${dec(x, 2)}`);
+const signClass = (x) => (x > 0.005 ? "fb-good" : x < -0.005 ? "fb-bad" : "");
+/** The settled result of the side the model picked, or null. */
+const pickResult = (q) => (q.status === "settled" && q.evaluation?.pick ? q.settlement?.sides.find((s) => s.side === q.evaluation.pick) ?? null : null);
+const isPicked = (q) => q.status !== "void" && Boolean(q.evaluation?.pick);
+/** Lower case without Vietnamese marks, so "munchen" finds "München" and "da" finds "Đà". */
+const fold = (s) => String(s ?? "").normalize("NFD").replace(/\p{M}/gu, "").replace(/đ/gi, "d").toLocaleLowerCase("vi");
+/** True when the search box is empty or the home or away name contains it. */
+const teamMatch = (x, query) => !query || fold(x.home).includes(fold(query)) || fold(x.away).includes(fold(query));
+/** Wires a search box once: waits out Vietnamese composition, then stores the text in state[key] and redraws. */
+function bindSearch(input, key) {
+  const apply = debounce(() => {
+    state[key] = input.value.trim();
+    render();
+  }, 150);
+  input.addEventListener("input", (e) => { if (!e.isComposing) apply(); });
+  input.addEventListener("compositionend", apply);
+}
+/** Counts and sums the picked quotes the tool settled; it only adds what the tool wrote. */
+function tally(quotes) {
+  const t = { n: quotes.length, settled: 0, open: 0, noResult: 0, win: 0, halfWin: 0, push: 0, halfLoss: 0, loss: 0, profit: 0, winRate: null, roi: null, margin: null };
+  const margins = [];
+  for (const q of quotes) {
+    if (q.status === "open") t.open++;
+    else if (q.status === "no_result") t.noResult++;
+    if (q.margin != null) margins.push(q.margin);
+    const r = pickResult(q);
+    if (!r) continue;
+    t.settled++;
+    t[r.state]++;
+    t.profit += r.profit;
+  }
+  const won = 2 * t.win + t.halfWin;
+  const lost = 2 * t.loss + t.halfLoss;
+  t.winRate = won + lost > 0 ? won / (won + lost) : null;
+  t.roi = t.settled > 0 ? t.profit / t.settled : null;
+  t.margin = margins.length ? margins.reduce((a, b) => a + b, 0) / margins.length : null;
+  return t;
+}
+
 const seasonText = (s) => `20${s.slice(0, 2)}/${s.slice(2)}`;
 const dayText = (iso, weekday = "short") => new Date(`${iso}T12:00:00Z`).toLocaleDateString("vi-VN", { weekday, day: "2-digit", month: "2-digit" });
 const vnTime = (iso) => new Date(iso).toLocaleTimeString("vi-VN", { timeZone: "Asia/Ho_Chi_Minh", hour: "2-digit", minute: "2-digit" });
@@ -112,7 +167,7 @@ async function loadFb() {
   }
   state.loading = true;
   try {
-    state.data = await (await fetch("/api/fbpredict")).json();
+    state.data = (await (await fetch("/api/fbpredict")).json()) ?? null;
     render();
   } finally {
     state.loading = false;
@@ -133,24 +188,38 @@ async function act(btn, fn) {
   }
 }
 
+function dataKey() {
+  const d = state.data;
+  const q = d.ledger.quotes;
+  return `${d.rev ?? ""}|${d.predictions?.generatedAt}|${d.sample}|${q.length}|${q.filter((x) => x.status !== "open").length}`;
+}
+const ledgerKey = () => `${dataKey()}|${state.ledgerStatus}|${state.ledgerLeague}|${state.onlySettledCells}|${state.ledgerShown}|${state.ledgerSearch}|${state.ledgerMarket}|${state.ledgerPeriod}|${state.ledgerView}|${state.ledgerAll}|${state.ledgerDay}|${state.ledgerDays}|${[...state.ledgerOpen].join()}`;
+
 function render() {
   const el = $("#view-fb");
   const d = state.data;
-  if (!d) {
+  if (d === undefined) {
+    el.innerHTML = `<p class="fb-empty">Đang tải dữ liệu FbPredict…</p>`;
+    return;
+  }
+  if (d === null) {
     el.innerHTML = `<div class="view-intro">Chưa cấu hình. Thêm <code>FBPREDICT_DIR=/đường/dẫn/tới/footpredict-maxwell</code> vào <code>.env</code> của dashboard rồi khởi động lại.</div>`;
     return;
   }
   if (!$("#fb-tabs")) {
+    // First draw after the loading line: build the page frame once.
     const tabs = Object.entries(TABS).map(([k, label]) => `<button class="tab" id="fb-tab-${k}" role="tab" aria-controls="fb-pane-${k}" aria-selected="false" tabindex="-1" data-action="fb-tab" data-tab="${k}">${label}<span class="fb-tab-n"></span></button>`).join("");
     const pane = (k, inner) => `<section id="fb-pane-${k}" class="fb-pane" role="tabpanel" aria-labelledby="fb-tab-${k}" hidden>${inner}</section>`;
     el.innerHTML = `
       <div id="fb-status" class="fb-status"></div>
       <div id="fb-notes"></div>
       <div id="fb-tabs" class="tabs fb-tabs" role="tablist" aria-label="Các phần của trang">${tabs}</div>
-      ${pane("matches", `<div id="fb-next" class="fb-next" aria-label="Trận kế tiếp"></div><div id="fb-filters" class="fb-chips" role="group" aria-label="Lọc trận"></div><div id="fb-list" class="fb-days"></div>`)}
-      ${pane("ledger", `<p id="fb-ledger-head" class="fb-note-line"></p><div id="fb-ledger-filters" class="fb-chips" role="group" aria-label="Lọc sổ kèo"></div><div id="fb-summary"></div><div id="fb-ledger"></div>`)}
+      ${pane("matches", `<div id="fb-next" class="fb-next" aria-label="Trận kế tiếp"></div><div class="fb-filter-bar"><div class="fb-filter-row"><div id="fb-filters-league" class="fb-chips" role="group" aria-label="Lọc theo giải"></div><input id="fb-search" class="fb-search" type="search" placeholder="Tìm đội bóng…" aria-label="Tìm đội bóng" autocomplete="off" /></div><div id="fb-filters" class="fb-chips" role="group" aria-label="Lọc trận"></div><details class="fb-legend"><summary>Quy tắc đề xuất và đối chứng backtest</summary><div id="fb-legend"></div></details></div><div id="fb-list" class="fb-days"></div>`)}
+      ${pane("ledger", `<div class="fb-filter-row"><div id="fb-ledger-filters" class="fb-filter-bar" role="group" aria-label="Lọc sổ kèo"></div><input id="fb-lsearch" class="fb-search" type="search" placeholder="Tìm đội bóng…" aria-label="Tìm đội bóng trong sổ kèo" autocomplete="off" /></div><p id="fb-ledger-head" class="fb-note-line"></p><div id="fb-kpis" class="fb-kpis"></div><div id="fb-subtabs" class="fb-chips" role="group" aria-label="Cách xem hiệu quả"></div><div id="fb-breakdown"></div><div id="fb-summary"></div><div id="fb-ledger-list-filters" class="fb-chips" role="group" aria-label="Lọc danh sách kèo"></div><div id="fb-ledger"></div>`)}
       ${pane("backtest", `<div id="fb-backtest"></div>`)}
-      ${pane("runs", `<div id="fb-check-card" class="fb-note-line"></div><div id="fb-runs"></div>`)}`;
+      ${pane("runs", `<div id="fb-check-card"></div><div id="fb-runs"></div>`)}`;
+    bindSearch($("#fb-lsearch"), "ledgerSearch");
+    bindSearch($("#fb-search"), "search");
     el.addEventListener("click", onClick);
     el.addEventListener("submit", onSubmit);
     el.addEventListener("input", onInput);
@@ -163,14 +232,13 @@ function render() {
       }
     });
   }
-  const q = d.ledger.quotes;
-  const dk = `${d.rev ?? ""}|${d.predictions?.generatedAt}|${d.sample}|${q.length}|${q.filter((x) => x.status !== "open").length}`;
+  const dk = dataKey();
   renderStatus();
   renderNotes();
   renderTabs();
   renderCheckCard();
   renderRuns();
-  const fk = `${dk}|${state.league}|${state.advice.join()}|${state.onlyNews}`;
+  const fk = `${dk}|${state.league}|${state.advice.join()}|${state.onlyNews}|${state.search}|${state.onlyOfficialLineup}`;
   if (fk !== state.keys.filters) {
     state.keys.filters = fk;
     renderFilters();
@@ -179,7 +247,7 @@ function render() {
   const mk = `${fk}|${state.clock}|${state.startedOpen}`;
   if (mk !== state.keys.list && renderList()) state.keys.list = mk;
   renderNext();
-  const lk = `${dk}|${state.ledgerStatus}|${state.ledgerLeague}|${state.ledgerPicked}|${state.onlySettledCells}|${state.ledgerShown}`;
+  const lk = ledgerKey();
   if (lk !== state.keys.ledger) {
     state.keys.ledger = lk;
     renderLedger();
@@ -220,7 +288,14 @@ function renderStatus() {
   const d = state.data;
   const run = d.current;
   const through = d.predictions?.dataThrough ?? {};
-  const stats = Object.entries(LEAGUES).map(([k, name]) => `<span class="fb-stat">${esc(name)} tới <b>${through[k] ? esc(dayText(through[k])) : "—"}</b></span>`).join("");
+  const today = d.predictions?.today || vnDay(Date.now());
+  const stats = Object.keys(LEAGUES)
+    .map((k) => {
+      const age = through[k] ? Math.round((Date.parse(today) - Date.parse(through[k])) / DAY_MS) : null;
+      const old = age != null && age > 8;
+      return `<span class="fb-stat${old ? " fb-bad" : ""}"${old ? ` title="Dữ liệu cũ ${age} ngày"` : ""}>${leagueBadge(k)} tới <b>${through[k] ? esc(dayText(through[k])) : "—"}</b></span>`;
+    })
+    .join("");
   const list = !run ? [] : run.kind === "backtest" ? ["backtest"] : run.kind === "lineup" ? ["api", "predict"] : ["update", ...(d.api ? ["api"] : []), "settle", "predict", ...(run.step === "backtest" ? ["backtest"] : [])];
   const at = run ? list.indexOf(run.step) : -1;
   const steps = run
@@ -261,19 +336,18 @@ function renderNotes() {
   if (apiRun?.api.budgetExhausted) notes.push(note("alert", `Lượt ${apiRun.kind === "lineup" ? "đội hình" : "cập nhật"} lúc ${stamp(apiRun.startedAt)} hết hạn mức API-Football, các chặng sau bị bỏ.`));
   const unmapped = apiRun?.api.unmapped ?? [];
   if (unmapped.length) notes.push(note("alert", `Có ${unmapped.length} đội từ API-Football chưa có trong <code>config/teams.json</code> của công cụ: ${unmapped.slice(0, 5).map((u) => esc(u.split(":").slice(2).join(":") || u)).join(", ")}.`));
-  notes.push(note("scale", `${backtestSentence(d.backtest)}Ô đề xuất của từng kèo chỉ ghi "Nên đánh" khi sổ kèo hoặc backtest của ô đó lãi có ý nghĩa thống kê; "Cân nhắc" nghĩa là mô hình thấy lợi thế nhưng chưa có bằng chứng lãi.`));
   $("#fb-notes").innerHTML = notes.join("");
 }
 
-const chip = (action, label, on, data = "", n = null) => `<button class="fb-chip${on ? " on" : ""}" data-action="${action}" ${data} aria-pressed="${on}">${esc(label)}${n == null ? "" : ` <span class="fb-num">${n}</span>`}</button>`;
+const chip = (action, label, on, data = "", n = null, icon = "") => `<button class="fb-chip${on ? " on" : ""}" data-action="${action}" ${data} aria-pressed="${on}">${esc(label)}${n == null ? "" : ` <span class="fb-num">${n}</span>`}${icon ? ico(icon) : ""}</button>`;
 const verdictOf = (c) => pricedOf(c)?.block.advice?.verdict;
 const cellsOf = (m) => Object.keys(MARKETS).flatMap((market) => Object.keys(PERIODS).map((period) => m.markets[market][period])).filter((c) => c.status !== "unavailable");
-const isDefaultFilter = () => !state.league && !state.advice.length && !state.onlyNews;
+const isDefaultFilter = () => !state.league && !state.advice.length && !state.onlyNews && !state.search && !state.onlyOfficialLineup;
 
 /** The matches the chips leave in: league, team news, and at least one cell with a chosen verdict. */
 function filterMatches() {
   return (state.data.predictions?.matches ?? []).filter(
-    (m) => (!state.league || m.league === state.league) && (!state.onlyNews || m.lineups) && (!state.advice.length || cellsOf(m).some((c) => state.advice.includes(verdictOf(c)))),
+    (m) => (!state.league || m.league === state.league) && (!state.onlyNews || m.lineups) && (!state.onlyOfficialLineup || m.lineups?.basis === "lineups") && teamMatch(m, state.search) && (!state.advice.length || cellsOf(m).some((c) => state.advice.includes(verdictOf(c)))),
   );
 }
 
@@ -282,15 +356,16 @@ function renderFilters() {
   const inLeague = all.filter((m) => !state.league || m.league === state.league);
   const verdicts = inLeague.flatMap((m) => cellsOf(m).map(verdictOf));
   const league = (key, label, n) => chip("fb-league", label, state.league === key, `data-league="${key}"`, n);
+  $("#fb-filters-league").innerHTML = league("", "Tất cả", all.length) + Object.entries(LEAGUES).map(([k, name]) => league(k, name, all.filter((m) => m.league === k).length)).join("");
   $("#fb-filters").innerHTML =
-    league("", "Tất cả", all.length) +
-    Object.entries(LEAGUES).map(([k, name]) => league(k, name, all.filter((m) => m.league === k).length)).join("") +
     chip("fb-advice", "Nên đánh · ô", state.advice.includes("bet"), 'data-advice="bet"', verdicts.filter((v) => v === "bet").length) +
     chip("fb-advice", "Cân nhắc · ô", state.advice.includes("consider"), 'data-advice="consider"', verdicts.filter((v) => v === "consider").length) +
-    chip("fb-news", "Có tin đội hình · trận", state.onlyNews, "", inLeague.filter((m) => m.lineups).length) +
+    chip("fb-official", "Đội hình chính thức · trận", state.onlyOfficialLineup, "", inLeague.filter((m) => m.lineups?.basis === "lineups").length) +
+    chip("fb-news", "Có tin lực lượng · trận", state.onlyNews, "", inLeague.filter((m) => m.lineups).length) +
     `<span class="fb-count fb-dim">Đang hiện ${filterMatches().length}/${all.length} trận</span>` +
     `<button class="btn btn-ghost fb-reset" data-action="fb-all" data-open="1">Mở tất cả</button><button class="btn btn-ghost fb-reset" data-action="fb-all" data-open="">Gập tất cả</button>` +
     (isDefaultFilter() ? "" : `<button class="btn btn-ghost fb-reset" data-action="fb-reset" aria-label="Đặt lại bộ lọc">${ico("x")}Đặt lại</button>`);
+  $("#fb-legend").innerHTML = note("scale", `${backtestSentence(state.data.backtest)}Ô đề xuất của từng kèo chỉ ghi "Nên đánh" khi sổ kèo hoặc backtest của ô đó lãi có ý nghĩa thống kê; "Cân nhắc" nghĩa là mô hình thấy lợi thế nhưng chưa có bằng chứng lãi.`);
 }
 
 const cellKey = (m, market, period) => `${m.id}|${market}|${period}`;
@@ -310,51 +385,62 @@ function adviceHtml(block, market, from) {
   return `<span class="fb-advice fb-advice-${a.verdict}"><b>${ADVICE[a.verdict]}${side}</b><span class="fb-num">EV ${signedPct(a.ev)}${block.sides?.some((x) => x.evLineup != null) ? ` <span class="fb-dim">(đã tính tin đội hình)</span>` : ""}</span><span class="fb-advice-why">${esc(why)}${from ? ` · ${esc(from)}` : ""}</span></span>`;
 }
 
-/** Where the team news moves the cell: fair prices at the cell's balanced line, and that line itself. */
-function shiftHtml(c, market) {
+/** Where the team news moves the cell, short: the expected value before and after, or that prices stay. */
+function shiftShort(c, market) {
+  const l = c.lineup;
+  if (!l) return "";
+  const lineMoved = l.mainLine != null && l.mainLine !== c.mainLine;
+  const still = l.sides.every((s) => !s.fairShift) && !lineMoved;
+  return `<span class="fb-shift fb-num">Đội hình: ${still ? "không đổi giá" : `kỳ vọng ${dec(c.expected, 2)} → <b>${dec(l.expected, 2)}</b>`}</span>`;
+}
+/** The same shift with each side's fair price at the cell's balanced line, for the opened cell. */
+function shiftDetail(c, market) {
   const l = c.lineup;
   if (!l) return "";
   const main = c.lines.find((x) => x.line === c.mainLine);
-  const moved = l.sides
-    .map((s) => {
-      const before = main?.sides.find((x) => x.side === s.side)?.fair;
-      return `${SIDES[s.side]} ${esc(lineText(c.mainLine, s.side))} ${price(before)}→<b>${price(s.fair)}</b>`;
-    })
-    .join(" · ");
+  const moved = l.sides.map((s) => `${SIDES[s.side]} ${esc(lineText(c.mainLine, s.side))} ${price(main?.sides.find((x) => x.side === s.side)?.fair)}→<b>${price(s.fair)}</b>`).join(" · ");
   const line = l.mainLine != null && l.mainLine !== c.mainLine ? ` · mốc cân bằng ${esc(lineText(c.mainLine, SIDES_OF[market][0]))}→<b>${esc(lineText(l.mainLine, SIDES_OF[market][0]))}</b>` : "";
-  const still = l.sides.every((s) => !s.fairShift) && !line;
-  return `<span class="fb-shift fb-num">Đội hình: ${still ? "không đổi giá" : `${moved}${line}`}</span>`;
+  return `<span class="fb-shift fb-num">Giá hợp lý trước → sau tin đội hình: ${moved}${line}</span>`;
 }
 
 function cellHtml(m, market, period) {
   const c = m.markets[market][period];
   const key = cellKey(m, market, period);
   if (c.status === "unavailable") return `<td class="fb-cell is-off" data-period="${PERIODS[period]}"><span class="fb-dim">Chưa có dự đoán</span></td>`;
-  const line = c.market?.line ?? c.mainLine;
-  const row = c.lines.find((l) => l.line === line);
-  const quotes = quotesOf(m, market, period).length;
   const priced = pricedOf(c);
   const pb = priced?.block;
-  const quoteLine = pb?.book ? `<span class="fb-quote-line fb-num">${esc(pb.book)}: ${SIDES_OF[market].filter((x) => pb.prices?.[x]).map((x) => `${SIDES[x]} ${esc(lineText(pb.line, x))} ${price(pb.prices[x])}`).join(" · ")}</span>` : "";
+  // one reference for the whole price row: the quoted line when there is one, else the balanced line
+  const displayLine = pb ? pb.line : c.mainLine;
+  const rowSides = pb ? pb.sides : c.lines.find((l) => l.line === c.mainLine)?.sides;
+  const colName = pb ? pb.book || "TT" : "Giá";
+  const nq = quotesOf(m, market, period).length;
+  const minEdge = state.data.predictions?.minEdge ?? 0;
+  const a = pb?.advice;
+  const tagText = { market: "Có kèo LS", baseline: "Baseline", derived: "Suy ra" };
+  const source = pb ? (pb.book ? esc(pb.book) : "Thị trường") : "Chỉ mô hình";
+  const head = `<span class="fb-odds-h">Cửa</span><span class="fb-odds-h fb-r">Hợp lý</span><span class="fb-odds-h fb-r">${esc(colName)}</span><span class="fb-odds-h fb-r">EV</span>`;
+  const odds = SIDES_OF[market]
+    .map((side) => {
+      const s = rowSides?.find((x) => x.side === side);
+      const ev = pb ? s?.evLineup ?? s?.ev : null;
+      const evClass = ev == null ? "" : ev >= minEdge ? "fb-good" : ev < 0 ? "fb-dim" : "";
+      return `<span class="${a?.side === side ? "is-pick" : ""}">${SIDES[side]} ${esc(lineText(displayLine, side))}</span><span class="fb-num fb-r">${price(s?.fair)}</span><span class="fb-num fb-r">${pb ? price(pb.prices?.[side]) : "—"}</span><span class="fb-num fb-r ${evClass}">${signedPct(ev)}</span>`;
+    })
+    .join("");
+  const adviceLine = a
+    ? `<span class="fb-advice fb-advice-${a.verdict}" title="${esc(a.reasons.map((r) => REASON[r] ?? r).join("; "))}"><b>${ADVICE[a.verdict]}${a.verdict !== "skip" && a.side ? ` ${SIDES[a.side]} ${esc(lineText(pb.line, a.side))} @${price(pb.prices[a.side])}` : ""}</b><span class="fb-num">${signedPct(a.ev)}</span>${pb.sides?.some((x) => x.evLineup != null) ? '<span class="fb-dim">(đội hình)</span>' : ""}${a.verdict === "skip" && a.reasons[0] ? `<span class="fb-dim">${esc(REASON_SHORT[a.reasons[0]] ?? a.reasons[0])}</span>` : ""}</span>`
+    : "";
+  const mainNote = pb && c.mainLine != null && c.mainLine !== displayLine ? `<span class="fb-dim">Mốc cân ${esc(lineText(c.mainLine, SIDES_OF[market][0]))}</span>` : "";
   const shown = new Set((c.quotes ?? []).map((x) => x.id));
   const fresh = quotesOf(m, market, period).filter((x) => !shown.has(x.id)).sort((x, y) => (x.takenAt < y.takenAt ? 1 : -1))[0];
   const freshLine = fresh ? `<span class="fb-dim">Kèo ${esc(fresh.book)} mốc ${esc(lineText(fresh.line, SIDES_OF[market][0]))} vừa lưu: đề xuất có sau lượt Dự đoán kế tiếp</span>` : "";
-  const sides = SIDES_OF[market]
-    .map((side) => {
-      const s = (c.market?.sides ?? []).find((x) => x.side === side) ?? row?.sides.find((x) => x.side === side);
-      const odds = c.market?.prices[side];
-      return `<span class="fb-side"><span class="fb-side-name">${SIDES[side]} ${esc(lineText(line, side))}</span><b class="fb-num">${price(s?.fair)}</b>${odds ? `<span class="fb-dim fb-num">thị trường ${price(odds)} · ${signedPct(s?.ev)}</span>` : ""}</span>`;
-    })
-    .join("");
-  const faded = state.advice.length && !state.advice.includes(verdictOf(c)) ? " is-faded" : "";
-  return `<td class="fb-cell${state.open === key ? " is-open" : ""}${faded}" data-period="${PERIODS[period]}">
+  const verdict = a?.verdict;
+  const faded = state.advice.length && !state.advice.includes(verdict) ? " is-faded" : "";
+  return `<td class="fb-cell${state.open === key ? " is-open" : ""}${faded}${verdict ? ` is-${verdict}` : ""}" data-period="${PERIODS[period]}">
     <button class="fb-cell-btn" data-action="fb-open" data-key="${esc(key)}" aria-expanded="${state.open === key}">
-      ${sides}
-      ${shiftHtml(c, market)}
-      ${quoteLine}
-      ${priced ? adviceHtml(priced.block, market, priced.from) : ""}
-      ${freshLine}
-      <span class="fb-tags"><span class="fb-tag fb-ev-${c.evidence}" title="${EVIDENCE[c.evidence]}">${EVIDENCE[c.evidence]}</span>${quotes ? `<span class="fb-tag fb-has-quote">${quotes} kèo đã nhập</span>` : ""}</span>
+      <span class="fb-cell-top"><span>${source}${nq ? ` · ${nq} kèo` : ""}</span><span class="fb-tag fb-ev-${c.evidence}" title="${EVIDENCE[c.evidence]}">${tagText[c.evidence]}</span></span>
+      <span class="fb-odds">${head}${odds}</span>
+      ${adviceLine}${mainNote}${shiftShort(c, market)}${freshLine}
     </button></td>`;
 }
 
@@ -366,7 +452,9 @@ function detailHtml(m, market, period) {
     .map((l) => {
       const sa = l.sides.find((s) => s.side === a);
       const sb = l.sides.find((s) => s.side === b);
-      return `<tr class="${l.line === c.mainLine ? "is-main" : ""}"><td class="num">${esc(lineText(l.line, a))}</td>${probs(sa)}<td class="num"><b>${price(sb.fair)}</b></td></tr>`;
+      const quoted = l.line === pricedOf(c)?.block.line;
+      const marks = `${l.line === c.mainLine ? '<span class="fb-line-mark">cân</span>' : ""}${quoted ? `<span class="fb-line-mark">${esc(pricedOf(c).block.book || "TT")}</span>` : ""}`;
+      return `<tr class="${l.line === c.mainLine ? "is-main" : ""}${quoted ? " is-quoted" : ""}"><td class="num"><button type="button" class="fb-line-btn fb-num" data-action="fb-pick-line" data-line="${l.line}" title="Điền mốc này vào biểu mẫu">${esc(lineText(l.line, a))}</button>${marks}</td>${probs(sa)}<td class="num"><b>${price(sb.fair)}</b></td></tr>`;
     })
     .join("");
   const quotes = quotesOf(m, market, period)
@@ -386,8 +474,11 @@ function detailHtml(m, market, period) {
     ? `<p class="fb-detail-title fb-num">Sau tin đội hình (${BASIS[news.basis]}, lấy lúc ${stamp(news.fetchedAt)}): kỳ vọng ${dec(c.expected, 2)} → <b>${dec(c.lineup.expected, 2)}</b> (${signed(c.lineup.shift)})${c.lineup.mainLine != null && c.lineup.mainLine !== c.mainLine ? ` · mốc cân bằng ${esc(lineText(c.mainLine, a))} → <b>${esc(lineText(c.lineup.mainLine, a))}</b>` : ""}. Bảng bên dưới và giá hợp lý của ô chưa tính phần này.</p>`
     : "";
   const key = cellKey(m, market, period);
+  const priced0 = pricedOf(c);
   return `<tr class="fb-detail-row"><td colspan="3"><div class="fb-detail">
     <p class="fb-detail-title"><b>${MARKETS[market]} · ${PERIODS[period]}</b> — kỳ vọng ${market === "ah" ? "hiệu số" : "tổng"} <span class="fb-num">${dec(c.expected, 2)}</span>${c.reason === "no_half_time_corner_labels" ? ` · <span class="fb-bad">góc Hiệp 1 lấy bằng 45% góc cả trận, chưa có nhãn thật để kiểm</span>` : ""}</p>
+    ${priced0?.block.advice ? `<p class="fb-detail-title">${adviceHtml(priced0.block, market, priced0.from)}</p>` : ""}
+    ${c.lineup ? `<p class="fb-detail-title">${shiftDetail(c, market)}</p>` : ""}
     ${shift}
     ${c.market?.advice ? `<p class="fb-detail-title">Theo giá trung bình thị trường (mốc ${esc(lineText(c.market.line, a))}): ${adviceHtml(c.market, market, "")}</p>` : ""}
     <div class="fb-scroll"><table class="fb-table"><thead><tr><th class="num">Mốc (${SIDES[a]})</th><th class="num">Thắng</th><th class="num">Thắng nửa</th><th class="num">Hoà tiền</th><th class="num">Thua nửa</th><th class="num">Thua</th><th class="num">Giá hợp lý ${SIDES[a]}</th><th class="num">Giá hợp lý ${SIDES[b]}</th></tr></thead><tbody>${rows}</tbody></table></div>
@@ -404,6 +495,27 @@ function detailHtml(m, market, period) {
   </div></td></tr>`;
 }
 
+/** The cells of a match the tool advises on, best first, for the folded card. */
+function matchHighlights(m) {
+  const out = [];
+  for (const market of Object.keys(MARKETS)) {
+    for (const period of Object.keys(PERIODS)) {
+      const c = m.markets[market][period];
+      if (c.status === "unavailable") continue;
+      const priced = pricedOf(c);
+      const a = priced?.block.advice;
+      if (a && (a.verdict === "bet" || a.verdict === "consider") && a.side) out.push({ market, period, verdict: a.verdict, side: a.side, line: priced.block.line, odds: priced.block.prices[a.side], ev: a.ev });
+    }
+  }
+  return out.sort((x, y) => (x.verdict === y.verdict ? (y.ev ?? 0) - (x.ev ?? 0) : x.verdict === "bet" ? -1 : 1));
+}
+function previewHtml(m) {
+  const h = matchHighlights(m);
+  if (!h.length) return "";
+  const picks = h.slice(0, 3).map((x) => `<span class="fb-pick is-${x.verdict}">${MARKET_SHORT[x.market]} ${PERIOD_SHORT[x.period]}: <b>${SIDES[x.side]} ${esc(lineText(x.line, x.side))}</b> @${price(x.odds)} <span class="fb-num">${signedPct(x.ev)}</span></span>`).join("");
+  return `<span class="fb-match-preview">${picks}${h.length > 3 ? `<span class="fb-dim">+${h.length - 3} khác</span>` : ""}</span>`;
+}
+
 function matchHtml(m) {
   const [, openMarket, openPeriod] = state.open.startsWith(`${m.id}|`) ? state.open.split("|") : [];
   const warnings = m.warnings.map((w) => {
@@ -414,10 +526,10 @@ function matchHtml(m) {
   const open = isOpen(m);
   const verdicts = cellsOf(m).map(verdictOf);
   const sum = [["bet", "Nên đánh"], ["consider", "Cân nhắc"]].map(([v, label]) => [v, label, verdicts.filter((x) => x === v).length]).filter(([, , n]) => n).map(([v, label, n]) => `<span class="fb-tag fb-sum-${v}">${label} ${n}</span>`);
-  if (m.lineups) sum.push(`<span class="fb-tag">Có tin đội hình</span>`);
+  if (m.lineups) sum.push(m.lineups.basis === "lineups" ? `<span class="fb-tag fb-tag-lineup">Đội hình chính thức</span>` : `<span class="fb-tag">Tin vắng mặt</span>`);
   const absent = (team, t) => (t.missing.length ? `${esc(team)}: ${t.missing.slice(0, 4).map((p) => `${esc(p.name)} (${pct(p.share, 0)})`).join(", ")}` : "");
   const news = m.lineups
-    ? `<p class="fb-news">${ico("info")}<span>Tin ${BASIS[m.lineups.basis]} lúc ${stamp(m.lineups.fetchedAt)}. ${[absent(m.home, m.lineups.home), absent(m.away, m.lineups.away)].filter(Boolean).join(" · ") || "Không cầu thủ thường đá nào vắng."} <span class="fb-dim">(% = phần số phút đã đá trong 10 trận gần nhất)</span></span></p>`
+    ? `<p class="fb-news">${ico("info")}<span>${m.lineups.basis === "lineups" ? "Đội hình chính thức" : "Danh sách vắng mặt"} lúc ${stamp(m.lineups.fetchedAt)}. ${[absent(m.home, m.lineups.home), absent(m.away, m.lineups.away)].filter(Boolean).join(" · ") || "Không cầu thủ thường đá nào vắng."} <span class="fb-dim">(% = phần số phút đã đá trong 10 trận gần nhất)</span></span></p>`
     : "";
   const rows = Object.keys(MARKETS)
     .map((market) => `<tr><th scope="row">${MARKETS[market]}</th>${cellHtml(m, market, "ht")}${cellHtml(m, market, "ft")}</tr>${openMarket === market ? detailHtml(m, market, openPeriod) : ""}`)
@@ -426,8 +538,9 @@ function matchHtml(m) {
     <h4 class="fb-match-h"><button class="fb-match-head" data-action="fb-toggle" data-id="${esc(m.id)}" aria-expanded="${open}">
       <span class="fb-time fb-num">${m.kickoffUtc ? esc(vnTime(m.kickoffUtc)) : "—"}</span>
       <span class="fb-title">${esc(m.home)} – ${esc(m.away)}</span>
-      <span class="fb-dim">${esc(LEAGUES[m.league] ?? m.league)}${started ? ` · ${esc(dayText(dayOf(m)))}` : ""}</span>
+      <span class="fb-dim">${leagueBadge(m.league)}${started ? ` · ${esc(dayText(dayOf(m)))}` : ""}</span>
       <span class="fb-tags">${sum.join("")}${warnings.join("")}</span>
+      ${open ? "" : previewHtml(m)}
       ${ico(open ? "chev-up" : "chev-down")}
     </button></h4>
     ${open ? `<div class="fb-match-body">${news}<div class="fb-scroll"><table class="fb-grid"><thead><tr><th class="fb-grid-label"></th><th>Hiệp 1</th><th>Cả trận</th></tr></thead><tbody>${rows}</tbody></table></div></div>` : ""}
@@ -453,7 +566,12 @@ const clockKey = (now = Date.now()) => `${vnDay(now)}|${(state.data?.predictions
 function renderNext() {
   const now = Date.now();
   const slots = slotsOf(splitMatches(now).upcoming);
-  const btn = (m) => `<button class="fb-next-match" data-action="fb-goto" data-id="${esc(m.id)}">${esc(m.home)} – ${esc(m.away)}<span class="fb-dim">${esc(LEAGUES[m.league] ?? m.league)}</span></button>`;
+  const btn = (m) => {
+    const v = cellsOf(m).map(verdictOf);
+    const bet = v.filter((x) => x === "bet").length;
+    const consider = v.filter((x) => x === "consider").length;
+    return `<button class="fb-next-match" data-action="fb-goto" data-id="${esc(m.id)}">${esc(m.home)} – ${esc(m.away)}${leagueBadge(m.league)}${bet ? `<span class="fb-good">· ${bet} nên đánh</span>` : ""}${consider ? `<span class="fb-yellow">· ${consider} cân nhắc</span>` : ""}${m.lineups?.basis === "lineups" ? '<span class="fb-tag-lineup">· Đội hình CT</span>' : ""}</button>`;
+  };
   const row = (s, label, first) =>
     `<div class="fb-next-row${first ? " is-first" : ""}"><span class="fb-next-label">${label}</span><b class="fb-next-time fb-num">${esc(vnTime(s.at))}</b><span class="fb-next-when">${esc(whenWords(s.at, now))}${first ? ` · <b>${countdown(s.at, now)}</b>` : ""}${s.matches.length > 1 ? ` · ${s.matches.length} trận` : ""}</span><span class="fb-next-matches">${s.matches.map(btn).join("")}</span></div>`;
   const filtered = isDefaultFilter() ? "" : " (theo bộ lọc)";
@@ -528,71 +646,256 @@ function renderBacktest() {
     return;
   }
   const span = (list) => (list.length ? `${esc(seasonText(list[0]))}–${esc(seasonText(list[list.length - 1]))}` : "—");
-  const cells = b.cells.filter((c) => !state.btLeague || c.league === state.btLeague);
-  const rows = cells
+  const inLeague = b.cells.filter((c) => !state.btLeague || c.league === state.btLeague);
+  const withMarket = b.cells.filter((c) => c.vsMarket);
+  const beatsB1 = b.cells.filter((c) => c.verdict === "better_than_baseline1").length;
+  const beatsMarket = withMarket.filter((c) => c.vsMarket.model < c.vsMarket.market).length;
+  const kpi = (label, num, sub) => `<div class="fb-kpi"><span class="fb-kpi-label">${label}</span><b class="fb-kpi-num fb-num">${num}</b><span class="fb-kpi-sub">${sub}</span></div>`;
+  const kpis = `<div class="fb-kpis fb-kpis-3">${kpi("Hơn Baseline 1", `${beatsB1}/${b.cells.length}`, "ô")}${kpi("Log-loss thấp hơn thị trường", `${beatsMarket}/${withMarket.length}`, `Mùa đánh giá ${span(b.evalSeasons)} · test ${span(b.testSeasons)}`)}${kpi("Tính lúc", stamp(b.generatedAt), button)}</div>`;
+  const ci = (ec) => {
+    const clamp = (x) => Math.max(-0.5, Math.min(0.5, x));
+    const at = (x) => ((clamp(x) + 0.5) * 100).toFixed(1);
+    const lo = ec.roiLow != null ? at(ec.roiLow) : at(ec.roi);
+    const hi = ec.roiHigh != null ? at(ec.roiHigh) : at(ec.roi);
+    return `<span class="fb-ci" title="[${pct(ec.roiLow)}; ${pct(ec.roiHigh)}]"><span class="fb-ci-bar"><span class="fb-ci-zero"></span><span class="fb-ci-range" style="left:${lo}%;width:${(hi - lo).toFixed(1)}%"></span><span class="fb-ci-dot ${signClass(ec.roi)}" style="left:${at(ec.roi)}%"></span></span><span class="fb-num ${signClass(ec.roi)}">${signedPct(ec.roi)}</span><span class="fb-dim">${ec.bets} kèo</span></span>`;
+  };
+  const rows = inLeague
     .map((c) => {
       const ll = c.pmfLogLoss;
       const vm = c.vsMarket;
       const ec = c.economics;
       const lt = c.pmfLogLossTest;
       const good = c.verdict === "better_than_baseline1";
-      return `<tr><td>${esc(LEAGUES[c.league])}</td><td>${MARKETS[c.market]}</td><td>${PERIODS[c.period]}</td><td class="num">${c.n || "—"}</td>
-        <td class="num">${dec(ll?.model)}</td><td class="num">${dec(ll?.baseline1)}</td><td class="num">${dec(ll?.baseline0)}</td>
-        <td class="num">${lt ? `${dec(lt.model)} / ${dec(lt.baseline1)} <span class="fb-dim">(${lt.n})</span>` : "—"}</td><td class="num">${dec(c.ece)}</td>
-        <td class="num">${vm ? `${dec(vm.model)} / ${dec(vm.market)}` : "—"}</td>
-        <td class="num">${ec && ec.roi != null ? `${signedPct(ec.roi)} <span class="fb-dim">[${pct(ec.roiLow)}; ${pct(ec.roiHigh)}] · ${ec.bets} kèo</span>` : "—"}</td>
+      const diff = ll?.model != null && ll?.baseline1 != null ? ll.model - ll.baseline1 : null;
+      const ltClass = lt ? (lt.model < lt.baseline1 ? "fb-good" : lt.model > lt.baseline1 ? "fb-bad" : "") : "";
+      return `<tr><td>${leagueBadge(c.league)}</td><td>${MARKET_SHORT[c.market]} · ${PERIOD_SHORT[c.period]}</td><td class="num">${c.n || "—"}</td>
+        <td class="num" title="Baseline 0: ${dec(ll?.baseline0)}"><b>${dec(ll?.model)}</b><br /><span class="fb-sub">B1 ${dec(ll?.baseline1)}${diff == null ? "" : ` <span class="${diff < 0 ? "fb-good" : "fb-bad"}">${diff > 0 ? "+" : ""}${dec(diff)}</span>`}</span></td>
+        <td class="num ${ltClass}">${lt ? `${dec(lt.model)} / ${dec(lt.baseline1)} <span class="fb-dim">(${lt.n})</span>` : "—"}</td><td class="num">${dec(c.ece)}</td>
+        <td class="num ${vm ? (vm.model < vm.market ? "fb-good" : vm.model > vm.market ? "fb-bad" : "") : ""}">${vm ? `${dec(vm.model)} / ${dec(vm.market)}` : "—"}</td>
+        <td>${ec && ec.roi != null ? ci(ec) : "—"}</td>
         <td><span class="${good ? "fb-good" : "fb-dim"}">${esc(VERDICT[c.verdict] ?? c.verdict)}</span>${vm ? `<br /><span class="${vm.model > vm.market ? "fb-bad" : "fb-dim"}">${vm.model > vm.market ? "Kém thị trường" : "Không kém thị trường"}</span>` : ""}</td></tr>`;
     })
     .join("");
-  const chips = chip("fb-bleague", "Tất cả", !state.btLeague, 'data-league=""') + Object.entries(LEAGUES).map(([k, name]) => chip("fb-bleague", name, state.btLeague === k, `data-league="${k}"`)).join("");
-  $("#fb-backtest").innerHTML = `<p class="fb-note-line fb-num">${b.evalSeasons.length} mùa đánh giá ${span(b.evalSeasons)} · ${b.testSeasons.length} mùa test ${span(b.testSeasons)} · tính lúc ${stamp(b.generatedAt)}</p>
-    <div class="fb-actions-bar">${button}</div>
-    <p class="fb-dim">Log-loss càng thấp càng tốt. Baseline 0 = tần suất của giải; Baseline 1 = sức mạnh đội thuần, không cơ chế nào. ROI = đặt 1 đơn vị vào cửa có EV ≥ ngưỡng ở giá trung bình thị trường, kèm khoảng tin cậy 95%.</p>
+  const count = (k) => b.cells.filter((c) => !k || c.league === k).length;
+  const chips = chip("fb-bleague", "Tất cả", !state.btLeague, 'data-league=""', count("")) + Object.entries(LEAGUES).map(([k, name]) => chip("fb-bleague", name, state.btLeague === k, `data-league="${k}"`, count(k))).join("");
+  $("#fb-backtest").innerHTML = `${kpis}
+    <details class="fb-box"><summary>Giải thích các cột (log-loss, Baseline 0/1, ECE, ROI)</summary><div><p>Log-loss càng thấp càng tốt. Baseline 0 = tần suất của giải; Baseline 1 = sức mạnh đội thuần, không cơ chế nào. ROI = đặt 1 đơn vị vào cửa có EV ≥ ngưỡng ở giá trung bình thị trường, kèm khoảng tin cậy 95%.</p></div></details>
     <div class="fb-chips" role="group" aria-label="Lọc theo giải">${chips}</div>
-    <div class="fb-scroll"><table class="fb-table"><thead><tr><th>Giải</th><th>Loại cược</th><th>Hiệp</th><th class="num">Số trận</th><th class="num">Mô hình</th><th class="num">Baseline 1</th><th class="num">Baseline 0</th><th class="num">Mùa test: mô hình / Baseline 1</th><th class="num">ECE</th><th class="num">Theo mốc: mô hình / thị trường</th><th class="num">ROI theo "giá trị"</th><th>Kết luận</th></tr></thead><tbody>${rows}</tbody></table></div>`;
+    <div class="fb-scroll"><table class="fb-table"><thead><tr><th>Giải</th><th>Loại &amp; hiệp</th><th class="num">Số trận</th><th class="num">Log-loss</th><th class="num">Mùa test: mô hình / B1</th><th class="num">ECE</th><th class="num">So thị trường</th><th>ROI 95%</th><th>Kết luận</th></tr></thead><tbody>${rows}</tbody></table></div>`;
 }
-function renderLedger() {
-  const { quotes, summary } = state.data.ledger;
-  const live = quotes.filter((q) => q.status !== "void");
-  const profit = summary.reduce((t, r) => t + r.profit, 0);
-  $("#fb-ledger-head").textContent = `${live.length} kèo · ${live.filter((q) => q.status === "settled").length} đã kết toán · lãi ${dec(profit, 2)} đơn vị`;
-  if (!quotes.length) {
-    $("#fb-ledger-filters").innerHTML = "";
-    $("#fb-summary").innerHTML = "";
-    $("#fb-ledger").innerHTML = `<p class="fb-dim">Chưa có kèo nào. Mở một ô của một trận, nhập mốc và giá nhà cái rồi bấm "Lưu vào sổ kèo": công cụ ghi lại đánh giá của mô hình tại lúc đó và kết toán khi trận có kết quả. Đây là cách duy nhất để kiểm các ô không có kèo lịch sử (Hiệp 1, phạt góc).</p>`;
-    return;
-  }
-  const status = Object.entries({ all: "Tất cả", ...QUOTE_STATUS }).map(([k, label]) => chip("fb-lstatus", label, state.ledgerStatus === k, `data-status="${k}"`)).join("");
-  const leagues = chip("fb-lleague", "Mọi giải", !state.ledgerLeague, 'data-league=""') + Object.entries(LEAGUES).map(([k, name]) => chip("fb-lleague", name, state.ledgerLeague === k, `data-league="${k}"`)).join("");
-  $("#fb-ledger-filters").innerHTML = status + leagues + chip("fb-lpicked", "Chỉ kèo mô hình chọn", state.ledgerPicked) + chip("fb-lsettled", "Chỉ ô đã có kết toán", state.onlySettledCells);
-  const better = (r) => (r.logLoss && r.logLoss.model < r.logLoss.market ? "fb-good" : "");
-  const sign = (x) => (x > 0 ? "fb-good" : x < 0 ? "fb-bad" : "");
-  const sum = summary
-    .filter((r) => !state.onlySettledCells || r.settled > 0)
-    .map((r) => `<tr><td>${esc(LEAGUES[r.league])}</td><td>${MARKETS[r.market]}</td><td>${PERIODS[r.period]}</td><td class="num">${r.quotes}</td><td class="num">${r.settled}</td><td class="num">${r.picks}</td><td class="num ${sign(r.profit)}">${dec(r.profit, 2)}</td><td class="num ${sign(r.roi)}">${r.roi == null ? "—" : `${signedPct(r.roi)}${r.roiLow == null ? "" : ` <span class="fb-dim">[${pct(r.roiLow)}; ${pct(r.roiHigh)}]</span>`}`}</td><td class="num">${pct(r.margin)}</td><td class="num ${better(r)}">${r.logLoss ? `${dec(r.logLoss.model)} / ${dec(r.logLoss.market)} <span class="fb-dim">(${r.logLoss.n})</span>` : "—"}</td></tr>`)
-    .join("");
-  $("#fb-summary").innerHTML = sum ? `<div class="fb-scroll"><table class="fb-table"><thead><tr><th>Giải</th><th>Loại cược</th><th>Hiệp</th><th class="num">Kèo</th><th class="num">Đã kết toán</th><th class="num">Cửa mô hình chọn</th><th class="num">Lãi (đơn vị)</th><th class="num">ROI</th><th class="num">Biên nhà cái</th><th class="num">Log-loss: mô hình / nhà cái</th></tr></thead><tbody>${sum}</tbody></table></div>` : "";
-  const picked = quotes.filter((q) => (state.ledgerStatus === "all" || q.status === state.ledgerStatus) && (!state.ledgerLeague || q.league === state.ledgerLeague) && (!state.ledgerPicked || q.evaluation?.pick));
-  const rows = picked
-    .slice(0, state.ledgerShown)
+/** The ledger quotes the chips and the team search leave in (not yet by day, status or mode). */
+function ledgerScope() {
+  const s = state;
+  return s.data.ledger.quotes.filter((q) => (!s.ledgerLeague || q.league === s.ledgerLeague) && (!s.ledgerMarket || q.market === s.ledgerMarket) && (!s.ledgerPeriod || q.period === s.ledgerPeriod) && teamMatch(q, s.ledgerSearch));
+}
+const STATE_CLASS = { win: "fb-good", halfWin: "fb-good", push: "fb-dim", halfLoss: "fb-bad", loss: "fb-bad" };
+const STATE_VAR = { win: "var(--green)", halfWin: "var(--green)", push: "var(--gray)", halfLoss: "var(--red-soft)", loss: "var(--red-soft)" };
+const STATE_FADE = { halfWin: 1, halfLoss: 1 };
+const thb = (t) => `<span title="${Object.keys(STATE).map((k) => `${STATE[k]}: ${t[k]}`).join(" · ")}">${t.win + t.halfWin} – ${t.push} – ${t.halfLoss + t.loss}</span>`;
+
+function distBar(t) {
+  const segs = Object.keys(STATE).filter((k) => t[k] > 0).map((k) => `<i title="${STATE[k]}: ${t[k]}" style="flex-grow:${t[k]};background:${STATE_VAR[k]}${STATE_FADE[k] ? ";opacity:.55" : ""}"></i>`).join("");
+  return `<span class="fb-dist">${segs}</span>`;
+}
+
+function kpisHtml(picked) {
+  if (!picked.length) return `<p class="fb-empty">Không có kèo đề xuất nào khớp bộ lọc</p>`;
+  const t = tally(picked);
+  const formula = "Tính theo nửa kèo: (2×Thắng + Thắng nửa) / (2×Thắng + Thắng nửa + Thua nửa + 2×Thua); hoà tiền không tính";
+  const recent = picked.filter((q) => pickResult(q)).sort((a, b) => (a.date + a.takenAt < b.date + b.takenAt ? -1 : 1)).slice(-20);
+  const dots = recent
     .map((q) => {
-      const [a] = SIDES_OF[q.market];
-      const prices = SIDES_OF[q.market].filter((s) => q.prices[s]).map((s) => `${SIDES[s]} ${price(q.prices[s])}`).join(" · ");
-      const ev = (q.evaluation?.sides ?? []).map((s) => `${SIDES[s.side]} ${signedPct(s.ev)}`).join(" · ");
-      const result = q.settlement ? q.settlement.sides.map((s) => `${SIDES[s.side]}: ${STATE[s.state] ?? esc(s.state)} (${s.profit > 0 ? "+" : ""}${dec(s.profit, 2)})`).join(" · ") : "";
-      return `<tr class="${q.status === "void" ? "is-void" : ""}"><td>${esc(dayText(q.date))}</td><td>${esc(q.home)} – ${esc(q.away)}</td><td>${MARKETS[q.market]} · ${PERIODS[q.period]}</td><td class="num">${esc(lineText(q.line, a))}</td><td>${prices} <span class="fb-dim">${esc(q.book)}</span></td><td>${ev || "—"}${q.evaluation?.pick ? ` <span class="fb-dim">→ ${SIDES[q.evaluation.pick]}</span>` : ""}</td><td>${QUOTE_STATUS[q.status]}${result ? `<br /><span class="fb-dim">${result}</span>` : ""}</td><td>${q.status === "open" && !state.data.sample ? `<button class="btn btn-ghost btn-small" data-action="fb-void" data-id="${esc(q.id)}" aria-label="Huỷ kèo này">${ico("x")}Huỷ</button>` : ""}</td></tr>`;
+      const r = pickResult(q);
+      const text = `${dayText(q.date)} · ${q.home} – ${q.away} · ${MARKET_SHORT[q.market]} ${PERIOD_SHORT[q.period]} · ${SIDES[q.evaluation.pick]} ${lineText(q.line, q.evaluation.pick)} @${price(q.prices[q.evaluation.pick])} · ${STATE[r.state]} (${units(r.profit)})`;
+      return `<button type="button" class="fb-form-dot" data-action="fb-lday" data-set="1" data-day="${esc(q.date)}" style="background:${STATE_VAR[r.state]}${STATE_FADE[r.state] ? ";opacity:.55" : ""}" title="${esc(text)}" aria-label="${esc(text)}"></button>`;
     })
     .join("");
-  $("#fb-ledger").innerHTML = `
-    <div class="fb-scroll"><table class="fb-table"><thead><tr><th>Ngày</th><th>Trận</th><th>Ô</th><th class="num">Mốc</th><th>Giá</th><th>EV lúc nhập</th><th>Trạng thái</th><th></th></tr></thead><tbody>${rows}</tbody></table></div>
-    <div class="fb-more"><span class="fb-dim">Đang hiện ${Math.min(state.ledgerShown, picked.length)}/${picked.length} kèo</span>${picked.length > state.ledgerShown ? `<button class="btn btn-ghost" data-action="fb-more">Xem thêm ${Math.min(50, picked.length - state.ledgerShown)} kèo</button>` : ""}</div>`;
+  const last10 = recent.slice(-10).reduce((a, q) => a + pickResult(q).profit, 0);
+  const kpi = (label, num, sub, title = "") => `<div class="fb-kpi"><span class="fb-kpi-label">${label}</span><b class="fb-kpi-num fb-num"${title ? ` title="${esc(title)}"` : ""}>${num}</b><span class="fb-kpi-sub">${sub}</span></div>`;
+  return (
+    kpi("Kèo đã đề xuất", t.n, `${t.settled} đã kết toán · ${t.open} đang mở${t.noResult ? ` · ${t.noResult} không có kết quả` : ""}`) +
+    kpi("Tỷ lệ thắng", pct(t.winRate), `${distBar(t)}<span>${t.win + t.halfWin} thắng · ${t.push} hoà · ${t.halfLoss + t.loss} thua</span>`, formula) +
+    kpi("Lãi / lỗ", `<span class="${signClass(t.profit)}">${units(t.profit)} đv</span>`, `ROI ${signedPct(t.roi)} · biên nhà cái TB ${pct(t.margin)}`) +
+    kpi("Phong độ gần đây", recent.length ? `<span class="fb-form-strip">${dots}</span>` : "—", recent.length ? `${recent.length} kèo kết toán gần nhất · 10 kèo gần nhất: ${units(last10)} đv` : "Chưa có kèo kết toán")
+  );
+}
+
+function profitBar(x, maxAbs) {
+  if (x == null) return "";
+  const w = maxAbs > 0 ? (Math.abs(x) / maxAbs) * 100 : 0;
+  return `<span class="fb-bar" title="${units(x)} đv"><span class="fb-bar-neg"><i style="width:${x < 0 ? w : 0}%"></i></span><span class="fb-bar-pos"><i style="width:${x > 0 ? w : 0}%"></i></span></span>`;
+}
+
+/** Weighted mean of the tool's log-loss rows that fall in a group; "—" while a team search is on, as the tool counts per cell. */
+function logLossOf(test) {
+  if (state.ledgerSearch) return "—";
+  const rows = state.data.ledger.summary.filter((r) => r.logLoss && (!state.ledgerLeague || r.league === state.ledgerLeague) && (!state.ledgerMarket || r.market === state.ledgerMarket) && (!state.ledgerPeriod || r.period === state.ledgerPeriod) && test(r));
+  const n = rows.reduce((a, r) => a + r.logLoss.n, 0);
+  if (!n) return "—";
+  const model = rows.reduce((a, r) => a + r.logLoss.n * r.logLoss.model, 0) / n;
+  const market = rows.reduce((a, r) => a + r.logLoss.n * r.logLoss.market, 0) / n;
+  return `<span class="${model < market ? "fb-good" : ""}">${dec(model)} / ${dec(market)}</span> <span class="fb-dim">(${n})</span>`;
+}
+
+function breakdownHtml(picked) {
+  if (!picked.length) return "";
+  const group = (keyOf) => {
+    const g = new Map();
+    for (const q of picked) g.set(keyOf(q), [...(g.get(keyOf(q)) ?? []), q]);
+    return g;
+  };
+  const wide = (rows, first, withLl) => {
+    const tallies = rows.map((r) => ({ ...r, t: tally(r.quotes) }));
+    const maxAbs = Math.max(0, ...tallies.map((r) => Math.abs(r.t.profit)));
+    const total = { label: "Tổng", t: tally(picked), ll: withLl.total };
+    const line = (r, bold) => `<tr${bold ? ' class="fb-total"' : ""}><td>${r.label}</td><td class="num">${r.t.settled}/${r.t.n}</td><td class="num">${thb(r.t)}</td><td class="num">${pct(r.t.winRate)}</td><td>${bold ? "" : profitBar(r.t.profit, maxAbs)}</td><td class="num ${signClass(r.t.profit)}">${units(r.t.profit)}</td><td class="num ${signClass(r.t.roi)}">${signedPct(r.t.roi)}</td><td class="num">${r.ll}</td></tr>`;
+    return `<div class="fb-scroll"><table class="fb-table"><thead><tr><th>${first}</th><th class="num">Đề xuất</th><th class="num">T – H – B</th><th class="num">Tỷ lệ thắng</th><th>Lãi/lỗ</th><th class="num">Lãi (đv)</th><th class="num">ROI</th><th class="num" title="Trung bình theo số kèo n mà công cụ dùng để tính">Log-loss mô hình / nhà cái</th></tr></thead><tbody>${tallies.map((r) => line(r, false)).join("")}${line(total, true)}</tbody></table></div>`;
+  };
+  if (state.ledgerView === "by_day") {
+    const days = [...group((q) => q.date)].sort((a, b) => b[0].localeCompare(a[0]));
+    const shown = days.slice(0, state.ledgerDays);
+    const tallies = shown.map(([date, quotes]) => ({ date, t: tally(quotes) }));
+    const maxAbs = Math.max(0, ...tallies.map((r) => Math.abs(r.t.profit)));
+    const rows = tallies
+      .map(({ date, t }) => {
+        const on = state.ledgerDay === date;
+        return `<tr class="${on ? "is-on" : ""}"><td><button type="button" class="fb-row-btn" data-action="fb-lday" data-day="${esc(date)}" aria-pressed="${on}">${esc(dayText(date, "long"))}</button></td><td class="num">${t.settled}/${t.n}</td><td class="num">${thb(t)}</td><td>${profitBar(t.profit, maxAbs)}</td><td class="num ${signClass(t.profit)}">${units(t.profit)}</td><td class="num ${signClass(t.roi)}">${signedPct(t.roi)}</td></tr>`;
+      })
+      .join("");
+    const more = days.length > shown.length ? `<div class="fb-more"><button class="btn btn-ghost" data-action="fb-lmoredays">Xem thêm ngày</button><span class="fb-dim">Đang hiện ${shown.length}/${days.length} ngày</span></div>` : "";
+    return `<div class="fb-scroll"><table class="fb-table"><thead><tr><th>Ngày</th><th class="num">Đề xuất</th><th class="num">T – H – B</th><th>Lãi/lỗ</th><th class="num">Lãi (đv)</th><th class="num">ROI</th></tr></thead><tbody>${rows}</tbody></table></div>${more}`;
+  }
+  if (state.ledgerView === "by_league") {
+    const g = group((q) => q.league);
+    const rows = Object.keys(LEAGUES).filter((k) => g.has(k)).map((k) => ({ label: leagueBadge(k) + " " + esc(LEAGUES[k]), quotes: g.get(k), ll: logLossOf((r) => r.league === k) }));
+    return wide(rows, "Giải", { total: logLossOf(() => true) });
+  }
+  const g = group((q) => `${q.market}|${q.period}`);
+  const rows = [];
+  for (const m of Object.keys(MARKETS)) for (const p of Object.keys(PERIODS)) if (g.has(`${m}|${p}`)) rows.push({ label: `${esc(MARKETS[m])} · ${esc(PERIODS[p])}`, quotes: g.get(`${m}|${p}`), ll: logLossOf((r) => r.market === m && r.period === p) });
+  return wide(rows, "Loại & hiệp", { total: logLossOf(() => true) });
+}
+
+function cellsHtml() {
+  const better = (r) => (r.logLoss ? (r.logLoss.model < r.logLoss.market ? "fb-good" : r.logLoss.model > r.logLoss.market ? "fb-bad" : "") : "");
+  const rows = state.data.ledger.summary.filter((r) => (!state.ledgerLeague || r.league === state.ledgerLeague) && (!state.ledgerMarket || r.market === state.ledgerMarket) && (!state.ledgerPeriod || r.period === state.ledgerPeriod) && (!state.onlySettledCells || r.settled > 0));
+  const sum = (k) => rows.reduce((a, r) => a + r[k], 0);
+  const body = rows
+    .map((r) => `<tr><td>${leagueBadge(r.league)}</td><td>${esc(MARKETS[r.market])}</td><td>${esc(PERIODS[r.period])}</td><td class="num">${r.quotes}</td><td class="num">${r.settled}</td><td class="num">${r.picks}</td><td class="num ${signClass(r.profit)}">${units(r.profit)}</td><td class="num ${signClass(r.roi)}">${r.roi == null ? "—" : `${signedPct(r.roi)}${r.roiLow == null ? "" : ` <span class="fb-dim">[${pct(r.roiLow)}; ${pct(r.roiHigh)}]</span>`}`}</td><td class="num">${pct(r.margin)}</td><td class="num ${better(r)}">${r.logLoss ? `${dec(r.logLoss.model)} / ${dec(r.logLoss.market)} <span class="fb-dim">(${r.logLoss.n})</span>` : "—"}</td></tr>`)
+    .join("");
+  const profit = sum("profit");
+  const total = rows.length ? `<tr class="fb-total"><td colspan="3">Tổng</td><td class="num">${sum("quotes")}</td><td class="num">${sum("settled")}</td><td class="num">${sum("picks")}</td><td class="num ${signClass(profit)}">${units(profit)}</td><td class="num">${sum("picks") > 0 ? signedPct(profit / sum("picks")) : "—"}</td><td class="num">—</td><td class="num">—</td></tr>` : "";
+  const settledChip = `<div class="fb-chips">${chip("fb-lsettled", "Chỉ ô đã có kết toán", state.onlySettledCells)}</div>`;
+  const note = state.ledgerSearch ? `<p class="fb-dim">Bảng này là số của công cụ cho cả ô, không lọc theo đội.</p>` : "";
+  return `${settledChip}${note}<div class="fb-scroll"><table class="fb-table"><thead><tr><th>Giải</th><th>Loại cược</th><th>Hiệp</th><th class="num">Kèo</th><th class="num">Đã kết toán</th><th class="num">Cửa mô hình chọn</th><th class="num">Lãi (đơn vị)</th><th class="num">ROI</th><th class="num">Biên nhà cái</th><th class="num">Log-loss: mô hình / nhà cái</th></tr></thead><tbody>${body}${total}</tbody></table></div>`;
+}
+
+function matchResult(q) {
+  const v = q.settlement?.value;
+  if (v == null) return "—";
+  if (q.market === "ah") return `${v > 0 ? `Chủ hơn ${v}` : v < 0 ? `Khách hơn ${-v}` : "Hoà"} ${PERIOD_SHORT[q.period]}`;
+  return `${v} ${q.market === "ou_goals" ? "bàn" : "góc"}`;
+}
+
+function quoteRowHtml(q, hideDay) {
+  const pick = q.evaluation?.pick;
+  const ev = (s) => q.evaluation?.sides.find((x) => x.side === s);
+  let offer;
+  if (pick) {
+    const e = ev(pick);
+    offer = `<b>${SIDES[pick]} ${esc(lineText(q.line, pick))} @${price(q.prices[pick])}</b> <span class="fb-dim">${esc(q.book)}</span><br /><span class="fb-sub fb-num">Hợp lý ${price(e?.fair)} · EV <span class="${e?.ev > 0 ? "fb-good" : ""}">${signedPct(e?.ev)}</span></span>`;
+  } else {
+    const max = Math.max(...(q.evaluation?.sides ?? []).map((s) => s.ev).filter((x) => x != null));
+    offer = `${SIDES_OF[q.market].filter((s) => q.prices[s]).map((s) => `${SIDES[s].toLowerCase()} ${esc(lineText(q.line, s))} ${price(q.prices[s])}`).join(" · ")} <span class="fb-dim">${esc(q.book)}</span><br /><span class="fb-sub fb-num">${q.evaluation && Number.isFinite(max) ? `Không chọn cửa · EV cao nhất ${signedPct(max)}` : "Chưa được đánh giá"}</span>`;
+  }
+  const r = pickResult(q);
+  let settle;
+  if (r) settle = `<span class="fb-res fb-res-${r.state}">${STATE[r.state]}</span> <b class="fb-num ${signClass(r.profit)}">${units(r.profit)}</b>`;
+  else if (q.settlement) settle = q.settlement.sides.map((s) => `<span class="fb-sub fb-num">${SIDES[s.side]} ${STATE[s.state] ?? esc(s.state)} ${units(s.profit)}</span>`).join("<br />");
+  else settle = `<span class="fb-dim">${QUOTE_STATUS[q.status]}</span>`;
+  const open = state.ledgerOpen.has(q.id);
+  const [a] = SIDES_OF[q.market];
+  return `<tr class="${q.status === "void" ? "is-void" : ""}" data-qid="${esc(q.id)}">${hideDay ? "" : `<td>${esc(dayText(q.date))}</td>`}<td>${esc(q.home)} – ${esc(q.away)} ${leagueBadge(q.league)}</td><td>${MARKET_SHORT[q.market]} · ${PERIOD_SHORT[q.period]}</td><td>${offer}</td><td class="fb-num">${esc(matchResult(q))}</td><td>${settle}</td><td class="fb-acts"><button type="button" class="btn btn-ghost btn-small" data-action="fb-qopen" data-id="${esc(q.id)}" aria-expanded="${open}" aria-label="Xem chi tiết kèo">${ico(open ? "chev-up" : "chev-down")}</button>${q.status === "open" && !state.data.sample ? `<button class="btn btn-ghost btn-small" data-action="fb-void" data-id="${esc(q.id)}" aria-label="Huỷ kèo này">${ico("x")}Huỷ</button>` : ""}</td></tr>${open ? quoteDetailHtml(q, hideDay ? 6 : 7) : ""}`;
+}
+
+function quoteDetailHtml(q, cols) {
+  const ev = q.evaluation;
+  const table = ev
+    ? `<div class="fb-scroll"><table class="fb-table"><thead><tr><th>Cửa</th><th class="num">Giá</th><th class="num">Thắng</th><th class="num">Thắng nửa</th><th class="num">Hoà tiền</th><th class="num">Thua nửa</th><th class="num">Thua</th><th class="num">Hợp lý</th><th class="num">EV</th><th>Kết toán</th></tr></thead><tbody>${ev.sides
+        .map((s) => {
+          const r = q.settlement?.sides.find((x) => x.side === s.side);
+          return `<tr><td>${SIDES[s.side]} ${esc(lineText(q.line, s.side))}${ev.pick === s.side ? " <b>(chọn)</b>" : ""}</td><td class="num">${price(q.prices[s.side])}</td><td class="num">${pct(s.win)}</td><td class="num">${pct(s.halfWin)}</td><td class="num">${pct(s.push)}</td><td class="num">${pct(s.halfLoss)}</td><td class="num">${pct(s.loss)}</td><td class="num">${price(s.fair)}</td><td class="num ${s.ev > 0 ? "fb-good" : ""}">${signedPct(s.ev)}</td><td>${r ? `${STATE[r.state] ?? esc(r.state)} ${units(r.profit)}` : "—"}</td></tr>`;
+        })
+        .join("")}</tbody></table></div>`
+    : `<p class="fb-dim">Chưa được đánh giá</p>`;
+  const foot = `Biên ${pct(q.margin)}${ev ? ` · dữ liệu tới ${dayText(ev.dataThrough)}` : ""} · vào sổ ${stamp(q.takenAt)} · kết toán ${stamp(q.settlement?.settledAt)}${ev?.late ? " · nhập muộn" : ""}`;
+  return `<tr class="fb-quote-detail"><td colspan="${cols}"><div class="fb-detail">${table}<p class="fb-sub">${foot}</p></div></td></tr>`;
+}
+
+function renderLedger() {
+  const { quotes } = state.data.ledger;
+  const s = state;
+  const empty = !quotes.length;
+  const sync = (id, html) => ($(id).innerHTML = html);
+  if (empty) {
+    for (const id of ["#fb-ledger-filters", "#fb-kpis", "#fb-subtabs", "#fb-breakdown", "#fb-summary", "#fb-ledger-list-filters", "#fb-ledger-head"]) sync(id, "");
+    sync("#fb-ledger", `<p class="fb-dim">Chưa có kèo nào. Mở một ô của một trận, nhập mốc và giá nhà cái rồi bấm "Lưu vào sổ kèo": công cụ ghi lại đánh giá của mô hình tại lúc đó và kết toán khi trận có kết quả. Đây là cách duy nhất để kiểm các ô không có kèo lịch sử (Hiệp 1, phạt góc).</p>`);
+    return;
+  }
+  // league counts follow the market and period chips only
+  const forCount = quotes.filter((q) => (!s.ledgerMarket || q.market === s.ledgerMarket) && (!s.ledgerPeriod || q.period === s.ledgerPeriod) && isPicked(q));
+  const leagues = chip("fb-lleague", "Mọi giải", !s.ledgerLeague, 'data-league=""', forCount.length) + Object.entries(LEAGUES).map(([k, name]) => chip("fb-lleague", name, s.ledgerLeague === k, `data-league="${k}"`, forCount.filter((q) => q.league === k).length)).join("");
+  const markets = chip("fb-lmarket", "Cả 3 loại", !s.ledgerMarket, 'data-market=""') + Object.entries(MARKETS).map(([k, name]) => chip("fb-lmarket", name, s.ledgerMarket === k, `data-market="${k}"`)).join("");
+  const periods = chip("fb-lperiod", "Cả 2 hiệp", !s.ledgerPeriod, 'data-period=""') + Object.entries(PERIODS).map(([k, name]) => chip("fb-lperiod", name, s.ledgerPeriod === k, `data-period="${k}"`)).join("");
+  const dirty = s.ledgerLeague || s.ledgerMarket || s.ledgerPeriod || s.ledgerDay || s.ledgerSearch;
+  sync("#fb-ledger-filters", `<span class="fb-chips">${leagues}</span><span class="fb-chips">${markets}</span><span class="fb-chips">${periods}</span>${dirty ? `<button class="btn btn-ghost fb-reset" data-action="fb-lreset" aria-label="Đặt lại bộ lọc">${ico("x")}Đặt lại</button>` : ""}`);
+  const minEdge = s.data.predictions?.minEdge;
+  $("#fb-ledger-head").textContent = `Thống kê kèo trong sổ có cửa được mô hình chọn${minEdge != null ? ` (EV lúc vào sổ ≥ ${pct(minEdge, 0)})` : ""}; mỗi kèo tính 1 đơn vị theo kết toán của công cụ.${s.ledgerSearch ? ` · đội khớp "${s.ledgerSearch}"` : ""}`;
+  const scope = ledgerScope();
+  const picked = scope.filter(isPicked);
+  sync("#fb-kpis", kpisHtml(picked));
+  $("#fb-kpis").classList.toggle("is-empty", !picked.length);
+  const views = { by_day: "Theo ngày", by_league: "Theo giải", by_market: "Theo loại & hiệp", cells: "18 ô chi tiết" };
+  sync("#fb-subtabs", Object.entries(views).map(([k, label]) => chip("fb-lview", label, s.ledgerView === k, `data-view="${k}"`)).join(""));
+  sync("#fb-breakdown", s.ledgerView === "cells" ? "" : breakdownHtml(picked));
+  sync("#fb-summary", s.ledgerView === "cells" ? cellsHtml() : "");
+
+  // the list: day, then mode, then status; each status chip counts what the filters before it leave
+  const byDay = s.ledgerDay ? scope.filter((q) => q.date === s.ledgerDay) : scope;
+  const modeN = (all) => (all ? byDay.length : byDay.filter(isPicked).length);
+  const base = s.ledgerAll ? byDay : byDay.filter(isPicked);
+  const resultIn = (q, ...states) => states.includes(pickResult(q)?.state);
+  const tests = {
+    all: () => true,
+    open: (q) => q.status === "open",
+    settled: (q) => q.status === "settled",
+    win: (q) => resultIn(q, "win", "halfWin"),
+    push: (q) => resultIn(q, "push"),
+    loss: (q) => resultIn(q, "halfLoss", "loss"),
+    no_result: (q) => q.status === "no_result",
+    void: (q) => q.status === "void",
+  };
+  const labels = { all: "Tất cả", open: "Đang mở", settled: "Đã kết toán", win: "Thắng", push: "Hoà tiền", loss: "Thua", no_result: "Không có kết quả", void: "Đã huỷ" };
+  const statusChips = Object.keys(tests).filter((k) => s.ledgerAll || k !== "void").map((k) => chip("fb-lstatus", labels[k], s.ledgerStatus === k, `data-status="${k}"`, base.filter(tests[k]).length)).join("");
+  const modeChips = chip("fb-lall", "Kèo đề xuất", !s.ledgerAll, 'data-all=""', modeN(false)) + chip("fb-lall", "Toàn bộ sổ", s.ledgerAll, 'data-all="1"', modeN(true));
+  const dayChip = s.ledgerDay ? chip("fb-lday", `Ngày ${dayText(s.ledgerDay)}`, true, `data-day="${esc(s.ledgerDay)}"`, null, "x") : "";
+  sync("#fb-ledger-list-filters", `<span class="fb-chips">${modeChips}</span><span class="fb-chips">${statusChips}${dayChip}</span>`);
+  const list = base.filter(tests[s.ledgerStatus in tests ? s.ledgerStatus : "all"]).sort((a, b) => (a.date + a.takenAt < b.date + b.takenAt ? 1 : -1));
+  const hideDay = Boolean(s.ledgerDay);
+  const rows = list.slice(0, s.ledgerShown).map((q) => quoteRowHtml(q, hideDay)).join("");
+  sync(
+    "#fb-ledger",
+    `<div class="fb-scroll"><table class="fb-table fb-ledger-table"><thead><tr>${hideDay ? "" : "<th>Ngày</th>"}<th>Trận</th><th>Loại</th><th>Đề xuất &amp; giá</th><th>KQ trận</th><th>Kết toán</th><th></th></tr></thead><tbody>${rows}</tbody></table></div>
+    <div class="fb-more"><span class="fb-dim">Đang hiện ${Math.min(s.ledgerShown, list.length)}/${list.length} kèo</span>${list.length > s.ledgerShown ? `<button class="btn btn-ghost" data-action="fb-more">Xem thêm ${Math.min(50, list.length - s.ledgerShown)} kèo</button>` : ""}</div>`,
+  );
 }
 
 function renderCheckCard() {
   const d = state.data;
   const c = d.check;
-  const checked = c ? `${c.ok ? '<span class="fb-good">OK</span>' : '<span class="fb-bad">lỗi</span>'} lúc ${stamp(c.checkedAt)}` : "chưa kiểm tra";
-  $("#fb-check-card").innerHTML = `Kiểm tra cấu hình: ${checked} · thư mục <code>${esc(d.dir)}</code> · lịch ${d.slots.length ? esc(d.slots.join(", ")) : "tắt"} · API-Football ${d.api ? "bật" : "tắt"}${c && !c.ok ? `<br /><span class="fb-bad">${c.problems.map(esc).join("; ")}</span>` : ""}`;
+  const cell = (label, html) => `<div class="fb-kpi"><span class="fb-kpi-label">${label}</span><b class="fb-kpi-num fb-num">${html}</b></div>`;
+  const checked = c ? `${c.ok ? '<span class="fb-good">OK</span>' : '<span class="fb-bad">Lỗi</span>'} <span class="fb-sub">${stamp(c.checkedAt)}</span>` : "Chưa kiểm tra";
+  $("#fb-check-card").innerHTML = `<div class="fb-check-grid">${cell("Kiểm tra cấu hình", checked)}${cell("Lịch tự động", d.slots.length ? esc(d.slots.join(", ")) : "Tắt")}${cell("API-Football", d.api ? "Bật" : "Tắt")}${cell("Thư mục công cụ", `<code>${esc(d.dir)}</code>`)}</div>${c && !c.ok ? `<p class="fb-bad fb-note-line">${c.problems.map(esc).join("; ")}</p>` : ""}`;
 }
 function apiCell(r) {
   const a = r.api;
@@ -606,7 +909,7 @@ function renderRuns() {
   const runs = state.data.runs;
   $("#fb-runs").innerHTML = runs.length
     ? `<table class="fb-table"><thead><tr><th>Bắt đầu</th><th>Loại</th><th>Kết quả</th><th>API-Football</th><th class="num">Thời gian</th><th class="num">Số trận</th><th>Ghi chú</th></tr></thead><tbody>${runs
-        .map((r) => `<tr><td>${stamp(r.startedAt)}</td><td>${r.kind === "backtest" ? "Backtest" : r.kind === "lineup" ? "Đội hình trước trận" : "Cập nhật"} · ${r.trigger === "timer" ? "hẹn giờ" : "bấm tay"}${r.kickoffs?.length ? ` <span class="fb-dim">(trận ${r.kickoffs.map(vnTime).join(", ")})</span>` : ""}</td><td>${r.ok ? "Xong" : `<span class="${r.userStopped ? "fb-dim" : "fb-bad"}">${esc(r.error ?? "")}</span>`}</td><td>${apiCell(r)}</td><td class="num">${r.endedAt ? fmtDur(new Date(r.endedAt) - new Date(r.startedAt)) : "—"}</td><td class="num">${r.matches ?? "—"}</td><td>${esc((r.failedFiles ?? []).join(", "))}</td></tr>`)
+        .map((r) => `<tr><td>${stamp(r.startedAt)}</td><td><span class="fb-tag">${r.kind === "backtest" ? "Backtest" : r.kind === "lineup" ? "Đội hình" : "Cập nhật"}</span> <span class="fb-dim">${r.trigger === "timer" ? "hẹn giờ" : "bấm tay"}</span>${r.kickoffs?.length ? ` <span class="fb-dim">(trận ${r.kickoffs.map(vnTime).join(", ")})</span>` : ""}</td><td>${r.ok ? '<span class="fb-res fb-res-win">Xong</span>' : `<span class="fb-res ${r.userStopped ? "fb-res-push" : "fb-res-loss"}">${r.userStopped ? "Đã dừng" : "Lỗi"}</span>${r.error ? `<br /><span class="fb-sub">${esc(r.error)}</span>` : ""}`}</td><td>${apiCell(r)}</td><td class="num">${r.endedAt ? fmtDur(new Date(r.endedAt) - new Date(r.startedAt)) : "—"}</td><td class="num">${r.matches ?? "—"}</td><td>${esc((r.failedFiles ?? []).join(", "))}</td></tr>`)
         .join("")}</tbody></table>`
     : `<p class="fb-dim">Chưa có lượt chạy nào.</p>`;
 }
@@ -654,10 +957,45 @@ async function onClick(e) {
   else if (action === "fb-league") set({ league: btn.dataset.league });
   else if (action === "fb-advice") set({ advice: state.advice.includes(btn.dataset.advice) ? state.advice.filter((v) => v !== btn.dataset.advice) : [...state.advice, btn.dataset.advice] });
   else if (action === "fb-news") set({ onlyNews: !state.onlyNews });
-  else if (action === "fb-reset") set({ league: "", advice: [], onlyNews: false });
+  else if (action === "fb-official") set({ onlyOfficialLineup: !state.onlyOfficialLineup });
+  else if (action === "fb-reset") {
+    const box = $("#fb-search");
+    if (box) box.value = "";
+    set({ league: "", advice: [], onlyNews: false, search: "", onlyOfficialLineup: false });
+  } else if (action === "fb-pick-line") {
+    const form = btn.closest(".fb-detail")?.querySelector(".fb-form");
+    if (!form) return;
+    form.elements.line.value = btn.dataset.line;
+    onInput({ target: form.elements.line });
+    form.elements.a.focus();
+  }
   else if (action === "fb-lstatus") set({ ledgerStatus: btn.dataset.status });
   else if (action === "fb-lleague") set({ ledgerLeague: btn.dataset.league });
-  else if (action === "fb-lpicked") set({ ledgerPicked: !state.ledgerPicked });
+  else if (action === "fb-lmarket") set({ ledgerMarket: btn.dataset.market });
+  else if (action === "fb-lperiod") set({ ledgerPeriod: btn.dataset.period });
+  else if (action === "fb-lview") set({ ledgerView: btn.dataset.view });
+  else if (action === "fb-lall") set({ ledgerAll: Boolean(btn.dataset.all) });
+  else if (action === "fb-lday") set({ ledgerDay: state.ledgerDay === btn.dataset.day && !btn.dataset.set ? "" : btn.dataset.day });
+  else if (action === "fb-lmoredays") set({ ledgerDays: state.ledgerDays + 14 });
+  else if (action === "fb-lreset") {
+    const box = $("#fb-lsearch");
+    if (box) box.value = "";
+    set({ ledgerLeague: "", ledgerMarket: "", ledgerPeriod: "", ledgerDay: "", ledgerSearch: "" });
+  } else if (action === "fb-qopen") {
+    const id = btn.dataset.id;
+    const row = btn.closest("tr");
+    if (state.ledgerOpen.delete(id)) {
+      if (row.nextElementSibling?.classList.contains("fb-quote-detail")) row.nextElementSibling.remove();
+    } else {
+      const q = state.data.ledger.quotes.find((x) => x.id === id);
+      if (!q) return;
+      state.ledgerOpen.add(id);
+      row.insertAdjacentHTML("afterend", quoteDetailHtml(q, row.children.length));
+    }
+    btn.setAttribute("aria-expanded", String(state.ledgerOpen.has(id)));
+    btn.innerHTML = ico(state.ledgerOpen.has(id) ? "chev-up" : "chev-down");
+    state.keys.ledger = ledgerKey();
+  }
   else if (action === "fb-lsettled") set({ onlySettledCells: !state.onlySettledCells });
   else if (action === "fb-bleague") set({ btLeague: btn.dataset.league });
   else if (action === "fb-toggle") {
@@ -752,6 +1090,7 @@ setInterval(() => {
   else renderNext();
 }, 30000);
 
+render();
 $("#theme-btn").addEventListener("click", () => applyTheme(document.documentElement.dataset.theme === "light" ? "dark" : "light"));
 liveEvents(
   "fbpredict",
