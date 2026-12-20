@@ -97,22 +97,6 @@
 .fb-table th.num, .fb-table td.num { text-align: right; white-space: nowrap; }
 .fb-table tr.is-void td { color: var(--text-muted); text-decoration: line-through; }
 
-@media (max-width: 720px) {
-  .topbar-sub { display: none; }
-  .fb-status .fb-actions-bar { margin-left: 0; }
-  .fb-grid { min-width: 0; }
-  .fb-grid thead { display: none; }
-  .fb-grid, .fb-grid tbody, .fb-grid tr, .fb-grid th, .fb-grid td { display: block; width: auto; }
-  .fb-grid th[scope="row"] { padding: 10px 8px 2px; font-size: 13px; color: var(--text); }
-  td.fb-cell::before { content: attr(data-period); display: block; font-size: 12px; color: var(--text-dim); padding: 0 4px 2px; }
-  .fb-form input { font-size: 16px; min-height: 40px; }
-  .fb-status .btn, .fb-form .btn { min-height: 40px; }
-  .fb-chip { padding: 6px 12px; }
-  .fb-match-head, .fb-next-match { min-height: 44px; }
-  .fb-next-matches { flex-basis: 100%; }
-  .fb-next-match { flex: 1 1 100%; }
-}
-
 .fb-quote-line { display: block; font-size: 12px; color: var(--text-soft); }
 .fb-more { display: flex; align-items: center; gap: 12px; padding-top: 8px; font-size: 13px; }
 
@@ -146,3 +130,114 @@
 .fb-chip[aria-pressed="true"] { color: var(--accent-ink); border-color: var(--accent-ink); }
 .fb-cell.is-faded { opacity: 0.5; }
 .fb-note-line { margin: 0; font-size: 13px; line-height: 1.55; color: var(--text-soft); }
+
+/* league badge, result badge, shared by every tab */
+.fb-league { display: inline-flex; font-size: 12px; font-weight: 500; color: var(--text-dim); background: var(--panel); border: 1px solid var(--card-border); border-radius: 6px; padding: 0 6px; }
+.fb-res { display: inline-flex; font-size: 12px; border-radius: 6px; padding: 1px 8px; background: var(--panel); }
+.fb-res-win, .fb-res-halfWin { color: var(--green); }
+.fb-res-push { color: var(--text-dim); }
+.fb-res-halfLoss, .fb-res-loss { color: var(--red-soft); }
+.fb-sub { font-size: 12px; color: var(--text-dim); }
+.fb-sub .fb-good { color: var(--green); }
+
+/* filters and search */
+.fb-filter-bar { display: flex; flex-direction: column; gap: 8px; flex: 1 1 auto; min-width: 0; }
+#fb-ledger-filters { flex-direction: row; flex-wrap: wrap; align-items: center; gap: 8px 16px; }
+.fb-filter-row { display: flex; align-items: flex-start; gap: 8px 12px; }
+.fb-filter-row > .fb-chips { flex: 1 1 auto; }
+.fb-search { font: inherit; font-size: 13px; width: 220px; flex: none; color: var(--text); background: var(--card-bg); border: 1px solid var(--card-border); border-radius: 6px; padding: 5px 10px; }
+.fb-search:focus-visible { border-color: var(--accent-ink); outline: none; }
+.fb-legend { background: var(--card-bg); border: 1px solid var(--card-border); border-radius: 8px; padding: 6px 12px; }
+.fb-legend summary { cursor: pointer; font-size: 13px; color: var(--text-dim); }
+.fb-legend > div { margin-top: 6px; }
+
+/* ledger: KPIs, distribution, form strip, profit bars */
+.fb-kpis, .fb-check-grid { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 8px; }
+.fb-kpis:empty { display: none; }
+.fb-kpis.is-empty { display: block; }
+.fb-kpi { display: flex; flex-direction: column; gap: 4px; min-width: 0; background: var(--card-bg); border: 1px solid var(--card-border); border-radius: 8px; padding: 10px 14px; }
+.fb-kpi-label { font-size: 12px; color: var(--text-dim); }
+.fb-kpi-num { font-family: var(--mono); font-size: 20px; font-weight: 600; color: var(--text); overflow-wrap: anywhere; }
+.fb-kpi-sub { display: flex; flex-direction: column; gap: 4px; font-size: 13px; color: var(--text-dim); }
+.fb-check-grid .fb-kpi-num { font-size: 15px; }
+.fb-dist { display: flex; gap: 1px; height: 6px; border-radius: 999px; overflow: hidden; background: var(--track); }
+.fb-dist i { display: block; min-width: 2px; }
+.fb-form-strip { display: flex; flex-wrap: wrap; gap: 2px; }
+.fb-form-dot { width: 10px; height: 20px; border: 0; border-radius: 3px; padding: 0; cursor: pointer; }
+.fb-form-dot:focus-visible { outline: 2px solid var(--accent-ink); outline-offset: 1px; }
+.fb-bar { display: inline-flex; gap: 1px; background: var(--card-border); vertical-align: middle; }
+.fb-bar > span { display: flex; width: 60px; height: 10px; background: var(--card-bg); }
+.fb-bar-neg { justify-content: flex-end; }
+.fb-bar i { display: block; height: 100%; }
+.fb-bar-neg i { background: var(--red-soft); }
+.fb-bar-pos i { background: var(--green); }
+.fb-row-btn { font: inherit; color: var(--text); background: none; border: 0; padding: 0; cursor: pointer; text-align: left; }
+.fb-row-btn:hover { text-decoration: underline; text-underline-offset: 3px; }
+.fb-table tr.is-on td { background: var(--panel); }
+.fb-table tr.is-on .fb-row-btn { color: var(--accent-ink); }
+.fb-table tr.fb-total td { font-weight: 600; }
+.fb-ledger-table td.fb-acts { white-space: nowrap; }
+.fb-quote-detail > td { padding: 0; }
+.fb-quote-detail .fb-detail { margin: 4px 0 6px; }
+
+/* matches: cell with one line, odds grid, highlights */
+.fb-cell-top { display: flex; justify-content: space-between; align-items: baseline; gap: 8px; font-size: 12px; color: var(--text-dim); }
+.fb-odds { display: grid; grid-template-columns: minmax(0, 1fr) auto auto auto; gap: 2px 10px; align-items: baseline; font-size: 13px; }
+.fb-odds > .fb-odds-h { font-size: 12px; color: var(--text-muted); }
+.fb-odds > .fb-r { text-align: right; }
+.fb-odds .is-pick { font-weight: 600; color: var(--text); }
+.fb-cell.is-bet .fb-cell-btn { border-color: var(--green); }
+.fb-cell.is-consider .fb-cell-btn { border-color: var(--border-hover); }
+.fb-cell.is-skip .fb-cell-btn { opacity: 0.8; }
+.fb-cell.is-skip .fb-cell-btn:hover, .fb-cell.is-skip .fb-cell-btn:focus-visible, .fb-cell.is-skip.is-open .fb-cell-btn { opacity: 1; }
+.fb-tag.fb-tag-lineup { color: var(--accent-ink); }
+.fb-match-preview { flex-basis: 100%; display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px 8px; font-size: 12px; }
+.fb-pick { background: var(--panel); border-radius: 6px; padding: 1px 8px; color: var(--text-soft); }
+.fb-pick.is-bet b { color: var(--green); }
+.fb-pick.is-consider b { color: var(--yellow-soft); }
+.fb-next-match .fb-yellow { color: var(--yellow-soft); }
+.fb-line-btn { font: inherit; color: inherit; background: none; border: 0; padding: 0; cursor: pointer; text-decoration: underline; text-underline-offset: 3px; text-decoration-color: var(--text-muted); }
+.fb-line-btn:hover { color: var(--accent-ink); }
+.fb-line-mark { font-size: 12px; color: var(--text-dim); margin-left: 4px; }
+.fb-detail .fb-table tr.is-quoted td { color: var(--text); background: var(--accent-tint); }
+#fb-notes:empty { display: none; }
+
+/* reliability: range bar */
+.fb-ci { display: inline-flex; align-items: center; gap: 8px; }
+.fb-ci-bar { position: relative; width: 80px; height: 8px; background: var(--track); border-radius: 999px; flex: none; }
+.fb-ci-range { position: absolute; top: 3px; height: 2px; background: var(--text-dim); }
+.fb-ci-zero { position: absolute; top: 0; bottom: 0; left: 50%; width: 1px; background: var(--text-muted); }
+.fb-ci-dot { position: absolute; top: 1px; width: 6px; height: 6px; margin-left: -3px; border-radius: 50%; background: var(--text-dim); }
+.fb-ci-dot.fb-good { background: var(--green); }
+.fb-ci-dot.fb-bad { background: var(--red-soft); }
+.fb-kpi .btn { align-self: flex-start; }
+.fb-stat .fb-league { margin-right: 4px; }
+.fb-kpis-3 { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+.fb-kpi code { overflow-wrap: anywhere; font-weight: 400; }
+
+@media (max-width: 720px) {
+  .topbar-sub { display: none; }
+  .fb-status .fb-actions-bar { margin-left: 0; }
+  .fb-grid { min-width: 0; }
+  .fb-grid thead { display: none; }
+  .fb-grid, .fb-grid tbody, .fb-grid tr, .fb-grid th, .fb-grid td { display: block; width: auto; }
+  .fb-grid th[scope="row"] { padding: 10px 8px 2px; font-size: 13px; color: var(--text); }
+  td.fb-cell::before { content: attr(data-period); display: block; font-size: 12px; color: var(--text-dim); padding: 0 4px 2px; }
+  .fb-form input { font-size: 16px; min-height: 40px; }
+  .fb-status .btn, .fb-form .btn { min-height: 40px; }
+  .fb-chip { padding: 6px 12px; }
+  .fb-match-head, .fb-next-match { min-height: 44px; }
+  .fb-next-matches { flex-basis: 100%; }
+  .fb-next-match { flex: 1 1 100%; }
+  .fb-kpis, .fb-check-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .fb-filter-row { flex-wrap: wrap; }
+  .fb-search { width: 100%; font-size: 16px; min-height: 40px; }
+  .fb-ledger-table .btn, .fb-row-btn, .fb-line-btn { min-height: 40px; }
+  .fb-table th, .fb-table td { padding: 6px; }
+  .fb-bar > span { width: 40px; }
+  .fb-side-name, .fb-odds > span { overflow-wrap: anywhere; }
+}
+@media (max-width: 480px) {
+  .fb-check-grid { grid-template-columns: minmax(0, 1fr); }
+}
+@media (max-width: 720px) { .fb-kpis-3 { grid-template-columns: repeat(2, minmax(0, 1fr)); } }

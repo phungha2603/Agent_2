@@ -29,6 +29,7 @@ describe("videoModelMap", () => {
     expect(row(videoModelMap(base), "Vẽ ảnh")).toMatchObject({ who: "Gemini web", model: "gemini-4-neon-high", env: "GEMINI_WEB_MODEL" });
     expect(row(videoModelMap({ ...base, geminiWeb: undefined }), "Vẽ ảnh")).toMatchObject({ who: "Muse", env: "VIDEO_COLLAB_IMAGES" });
     expect(row(videoModelMap({ ...base, imageDrawer: "Gemini iPhone" }), "Vẽ ảnh")).toMatchObject({ who: "Gemini iPhone", model: "gemini-4-neon-high", via: expect.stringContaining("iPhone") });
+    expect(row(videoModelMap({ ...base, imageDrawer: "Gemini Chrome" }), "Vẽ ảnh")).toMatchObject({ who: "Gemini Chrome", model: "gemini-4-neon-high", via: expect.stringContaining("Chrome đang mở") });
   });
 
   it("marks steps that are not connected", () => {

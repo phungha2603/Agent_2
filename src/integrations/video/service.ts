@@ -2835,7 +2835,7 @@ export class VideoService extends EventEmitter {
 
   private drawerDown(e: Error): DrawerDown {
     const who = this.deps.geminiWeb!.name;
-    const fix = e.name === "GeminiWebSignedOut" ? "Gemini web chưa đăng nhập (phiên Google trong profile đã mất): tắt dashboard, chạy `npm run gemini-web:login`, đăng nhập lại rồi bật lại dashboard" : `${who} không dùng được: ${e.message.slice(0, 300)}`;
+    const fix = e.name === "GeminiWebSignedOut" && who === "Gemini Chrome" ? e.message.replace(/\.$/, "") : e.name === "GeminiWebSignedOut" ? "Gemini web chưa đăng nhập (phiên Google trong profile đã mất): tắt dashboard, chạy `npm run gemini-web:login`, đăng nhập lại rồi bật lại dashboard" : `${who} không dùng được: ${e.message.slice(0, 300)}`;
     return new DrawerDown(`${fix}. Đã ngưng vẽ ảnh, Muse không vẽ thay — xử lý xong bấm Chạy lại, ảnh đã vẽ được giữ nguyên.`);
   }
 
